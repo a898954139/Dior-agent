@@ -42,7 +42,7 @@ export interface WorkerToHostPayloads {
   [WorkerToHostType.AgentStart]: { info: WorkflowAgentInfo }
   /** The call identity plus its outcome. */
   [WorkerToHostType.AgentEnd]: { info: WorkflowAgentEndInfo }
-  /** The RPC correlation id and the prompt plus validated options. */
+  /** The RPC correlation id and prompt plus validated provider/model/reasoning options. */
   [WorkerToHostType.ChildStart]: { callId: number; request: ChildStartRequest }
   /** The RPC correlation id of the child to dispose. */
   [WorkerToHostType.ChildDispose]: { callId: number }

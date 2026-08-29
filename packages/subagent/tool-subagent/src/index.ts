@@ -21,7 +21,12 @@ import {
   parentAgentOptionsForDelegation,
   settleRun,
 } from '@deepseek-ai/dsh-subagent'
-import type { SubagentProvider, SubagentResult, SubagentRun } from '@deepseek-ai/dsh-subagent'
+import type {
+  SubagentAgentOptionKey,
+  SubagentProvider,
+  SubagentResult,
+  SubagentRun,
+} from '@deepseek-ai/dsh-subagent'
 import type { JobOutcome } from '@deepseek-ai/dsh-jobs'
 import { FIRST_PARTY_SECTION_ORDER } from '@deepseek-ai/dsh-system-prompt'
 import {
@@ -305,6 +310,23 @@ function resolveDelegationRun(
   }
 }
 
+/** Reject configured child options omitted by a provider's optional whitelist. */
+function assertConfiguredAgentOptionsSupported(
+  provider: SubagentProvider,
+  options: AgentOptions | undefined,
+): void {
+  const supported = provider.capabilities.supportedAgentOptions
+  if (options === undefined || supported === undefined) return
+  const unsupported = Object.keys(options).find(key => (
+    !supported.includes(key as SubagentAgentOptionKey)
+  ))
+  if (unsupported !== undefined) {
+    throw new Error(
+      `tool-subagent: provider "${provider.name}" does not support configured agentOptions.${unsupported}`,
+    )
+  }
+}
+
 export function apply(ctx: Context, config: Config): void {
   // Direct apply() bypasses Schemastery's numeric constraints. A direct-apply
   // omission stays capless (the schema default only runs through the loader).
@@ -331,10 +353,19 @@ export function apply(ctx: Context, config: Config): void {
         `tool-subagent: provider "${subagentProvider.name}" does not support child agentOptions`,
       )
     }
+    assertConfiguredAgentOptionsSupported(subagentProvider, config.agentOptions)
     if (modelSelectionCapable && !subagentProvider.capabilities.agentOptions) {
       throw new Error(
         `tool-subagent: provider "${subagentProvider.name}" does not support child model selection`,
       )
+    }
+    if (modelSelectionCapable && subagentProvider.capabilities.supportedAgentOptions !== undefined) {
+      const supported = subagentProvider.capabilities.supportedAgentOptions
+      if (!supported.includes('provider') || !supported.includes('model')) {
+        throw new Error(
+          `tool-subagent: provider "${subagentProvider.name}" cannot accept provider and model agent options required by model selection`,
+        )
+      }
     }
     if (continuable && subagentProvider.prepareContinuable === undefined) {
       throw new Error(

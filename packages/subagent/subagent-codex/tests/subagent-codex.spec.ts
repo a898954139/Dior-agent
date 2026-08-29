@@ -6,10 +6,10 @@ import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import * as yaml from 'js-yaml'
 import { describe, expect, it, vi } from 'vitest'
-import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import type { InvariantInstaller } from '@deepseek-ai/dsh-invariants'
-import type { ContentBlock } from '@deepseek-ai/dsh-llm'
-import SubagentRuntime from '@deepseek-ai/dsh-subagent'
+import { ReasoningEffortId, type ContentBlock } from '@deepseek-ai/dsh-llm'
+import SubagentRuntime, { SUBAGENT_DESCRIPTOR_VERSION } from '@deepseek-ai/dsh-subagent'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import type {
   SubprocessHandle,
@@ -83,8 +83,14 @@ const fakeParent = {
 function request(
   prompt: ContentBlock[] = [{ type: 'text', text: 'do the task' }],
   signal = new AbortController().signal,
+  agentOptions?: AgentOptions,
 ) {
-  return { prompt, parent: fakeParent, signal }
+  return {
+    prompt,
+    parent: fakeParent,
+    signal,
+    ...agentOptions === undefined ? {} : { agentOptions },
+  }
 }
 
 async function nextTask(): Promise<void> {
@@ -436,6 +442,8 @@ describe('task admission and package contracts', () => {
     expect(provider).toMatchObject({
       name: 'codex',
       capabilities: {
+        agentOptions: true,
+        supportedAgentOptions: ['model', 'reasoningEffort'],
         outputSchema: false,
         depthLimit: false,
         toolFilter: false,
@@ -443,6 +451,7 @@ describe('task admission and package contracts', () => {
       },
       inheritsParentContext: false,
     })
+    expect(Object.isFrozen(provider.capabilities.supportedAgentOptions)).toBe(true)
     expect(ctx.subagents.list()).toEqual(['codex'])
     await fiber.dispose()
     expect(ctx.subagents.list()).toEqual([])
@@ -576,14 +585,19 @@ describe('task admission and package contracts', () => {
     await ctx.fiber.dispose()
   })
 
-  it('accepts an optional non-empty model and the three fixed permission modes', () => {
+  it('accepts optional model and reasoning defaults plus the three fixed permission modes', () => {
     expect(codex.Config({}).providerName).toBe('codex')
     expect(codex.Config({}).model).toBeUndefined()
+    expect(codex.Config({}).reasoningEffort).toBeUndefined()
     expect(codex.Config({ providerName: 'codex-safe' }).providerName)
       .toBe('codex-safe')
     expect(() => codex.Config({ providerName: '' })).toThrow()
     expect(codex.Config({ model: 'gpt-codex' }).model).toBe('gpt-codex')
     expect(() => codex.Config({ model: '' })).toThrow()
+    const highReasoningEffort = ReasoningEffortId('high')
+    expect(codex.Config({ reasoningEffort: highReasoningEffort }).reasoningEffort)
+      .toBe(highReasoningEffort)
+    expect(() => codex.Config({ reasoningEffort: '' as never })).toThrow()
     expect(codex.Config({}).permissionMode).toBe(DEFAULT_CODEX_PERMISSION_MODE)
     for (const permissionMode of CODEX_PERMISSION_MODES) {
       expect(codex.Config({ permissionMode }).permissionMode).toBe(permissionMode)
@@ -610,6 +624,7 @@ describe('task admission and package contracts', () => {
     child.peer.respond(threadStart, { thread: { id: 'thread-1', ephemeral: true } })
     const run = await starting
     const turnStart = await child.peer.nextMethod('turn/start')
+    expect(turnStart.params).not.toHaveProperty('effort')
     child.peer.send(
       { id: turnStart.id, result: { turn: { id: 'turn-1' } } },
       agentMessage('native model answer', 'final_answer'),
@@ -620,6 +635,220 @@ describe('task admission and package contracts', () => {
       stopReason: 'completed',
     })
     await run.dispose()
+    await ctx.fiber.dispose()
+  })
+
+  it('uses per-run model and reasoning overrides over provider defaults', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SubagentRuntime)
+    await ctx.plugin(LocalSubprocessRuntime)
+    const child = fakeChild()
+    vi.spyOn(ctx.subprocess, 'spawn').mockReturnValue(child.handle)
+    await ctx.plugin(codex, {
+      model: 'configured-model',
+      reasoningEffort: ReasoningEffortId('low'),
+    })
+
+    const starting = ctx.subagents.start('codex', request(
+      undefined,
+      new AbortController().signal,
+      {
+        model: 'request-model',
+        reasoningEffort: ReasoningEffortId('high'),
+      },
+    ))
+    const initialize = await child.peer.nextMethod('initialize')
+    child.peer.respond(initialize, { userAgent: 'codex-cli 0.149.1' })
+    await child.peer.nextMethod('initialized')
+    const threadStart = await child.peer.nextMethod('thread/start')
+    expect(threadStart.params).toMatchObject({ model: 'request-model' })
+    child.peer.respond(threadStart, { thread: { id: 'thread-1', ephemeral: true } })
+    const run = await starting
+    const turnStart = await child.peer.nextMethod('turn/start')
+    expect(turnStart.params).toMatchObject({ effort: 'high' })
+    child.peer.send(
+      { id: turnStart.id, result: { turn: { id: 'turn-1' } } },
+      agentMessage('request override answer', 'final_answer'),
+      turnCompleted('completed'),
+    )
+    await expect(run.result).resolves.toEqual({
+      output: [{ type: 'text', text: 'request override answer' }],
+      stopReason: 'completed',
+    })
+    await run.dispose()
+    await ctx.fiber.dispose()
+  })
+
+  it('uses the configured reasoning default when only the per-run model is overridden', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SubagentRuntime)
+    await ctx.plugin(LocalSubprocessRuntime)
+    const child = fakeChild()
+    vi.spyOn(ctx.subprocess, 'spawn').mockReturnValue(child.handle)
+    await ctx.plugin(codex, {
+      model: 'configured-model',
+      reasoningEffort: ReasoningEffortId('high'),
+    })
+
+    const starting = ctx.subagents.start('codex', request(
+      undefined,
+      new AbortController().signal,
+      { model: 'request-model' },
+    ))
+    const initialize = await child.peer.nextMethod('initialize')
+    child.peer.respond(initialize, { userAgent: 'codex-cli 0.149.1' })
+    await child.peer.nextMethod('initialized')
+    const threadStart = await child.peer.nextMethod('thread/start')
+    expect(threadStart.params).toMatchObject({ model: 'request-model' })
+    child.peer.respond(threadStart, { thread: { id: 'thread-1', ephemeral: true } })
+    const run = await starting
+    const turnStart = await child.peer.nextMethod('turn/start')
+    expect(turnStart.params).toMatchObject({ effort: 'high' })
+    child.peer.send(
+      { id: turnStart.id, result: { turn: { id: 'turn-1' } } },
+      agentMessage('model-only answer', 'final_answer'),
+      turnCompleted('completed'),
+    )
+    await expect(run.result).resolves.toMatchObject({ stopReason: 'completed' })
+    await run.dispose()
+    await ctx.fiber.dispose()
+  })
+
+  it('uses the configured model default when only the per-run reasoning effort is overridden', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SubagentRuntime)
+    await ctx.plugin(LocalSubprocessRuntime)
+    const child = fakeChild()
+    vi.spyOn(ctx.subprocess, 'spawn').mockReturnValue(child.handle)
+    await ctx.plugin(codex, {
+      model: 'configured-model',
+      reasoningEffort: ReasoningEffortId('low'),
+    })
+
+    const starting = ctx.subagents.start('codex', request(
+      undefined,
+      new AbortController().signal,
+      { reasoningEffort: ReasoningEffortId('high') },
+    ))
+    const initialize = await child.peer.nextMethod('initialize')
+    child.peer.respond(initialize, { userAgent: 'codex-cli 0.149.1' })
+    await child.peer.nextMethod('initialized')
+    const threadStart = await child.peer.nextMethod('thread/start')
+    expect(threadStart.params).toMatchObject({ model: 'configured-model' })
+    child.peer.respond(threadStart, { thread: { id: 'thread-1', ephemeral: true } })
+    const run = await starting
+    const turnStart = await child.peer.nextMethod('turn/start')
+    expect(turnStart.params).toMatchObject({ effort: 'high' })
+    child.peer.send(
+      { id: turnStart.id, result: { turn: { id: 'turn-1' } } },
+      agentMessage('reasoning-only answer', 'final_answer'),
+      turnCompleted('completed'),
+    )
+    await expect(run.result).resolves.toMatchObject({ stopReason: 'completed' })
+    await run.dispose()
+    await ctx.fiber.dispose()
+  })
+
+  it('uses configured model and reasoning defaults when a run omits agentOptions', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SubagentRuntime)
+    await ctx.plugin(LocalSubprocessRuntime)
+    const child = fakeChild()
+    vi.spyOn(ctx.subprocess, 'spawn').mockReturnValue(child.handle)
+    await ctx.plugin(codex, {
+      model: 'configured-model',
+      reasoningEffort: ReasoningEffortId('high'),
+    })
+
+    const starting = ctx.subagents.start('codex', request())
+    const initialize = await child.peer.nextMethod('initialize')
+    child.peer.respond(initialize, { userAgent: 'codex-cli 0.149.1' })
+    await child.peer.nextMethod('initialized')
+    const threadStart = await child.peer.nextMethod('thread/start')
+    expect(threadStart.params).toMatchObject({ model: 'configured-model' })
+    child.peer.respond(threadStart, { thread: { id: 'thread-1', ephemeral: true } })
+    const run = await starting
+    const turnStart = await child.peer.nextMethod('turn/start')
+    expect(turnStart.params).toMatchObject({ effort: 'high' })
+    child.peer.send(
+      { id: turnStart.id, result: { turn: { id: 'turn-1' } } },
+      agentMessage('configured default answer', 'final_answer'),
+      turnCompleted('completed'),
+    )
+    await expect(run.result).resolves.toEqual({
+      output: [{ type: 'text', text: 'configured default answer' }],
+      stopReason: 'completed',
+    })
+    await run.dispose()
+    await ctx.fiber.dispose()
+  })
+
+  it.each([
+    ['provider', { provider: 'other-provider' }],
+    ['maxTokens', { maxTokens: 123 }],
+  ] as const)('rejects unsupported request agentOptions.%s before spawning', async (field, agentOptions) => {
+    const ctx = new Context()
+    await ctx.plugin(SubagentRuntime)
+    await ctx.plugin(LocalSubprocessRuntime)
+    const spawn = vi.spyOn(ctx.subprocess, 'spawn')
+    await ctx.plugin(codex, {})
+
+    await expect(ctx.subagents.start('codex', request(
+      undefined,
+      new AbortController().signal,
+      agentOptions,
+    ))).rejects.toThrow(`agentOptions.${field}`)
+    expect(spawn).not.toHaveBeenCalled()
+    await ctx.fiber.dispose()
+  })
+
+  it('rejects unknown request agentOptions before spawning', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SubagentRuntime)
+    await ctx.plugin(LocalSubprocessRuntime)
+    const spawn = vi.spyOn(ctx.subprocess, 'spawn')
+    await ctx.plugin(codex, {})
+
+    await expect(ctx.subagents.start('codex', request(
+      undefined,
+      new AbortController().signal,
+      { unsupported: true } as never,
+    ))).rejects.toThrow('agentOptions.unsupported')
+    expect(spawn).not.toHaveBeenCalled()
+    await ctx.fiber.dispose()
+  })
+
+  it('lets a pre-aborted provider request win before option and cwd validation', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SubagentRuntime)
+    await ctx.plugin(LocalSubprocessRuntime)
+    const spawn = vi.spyOn(ctx.subprocess, 'spawn')
+    await ctx.plugin(codex, {})
+    const provider = ctx.subagents.getProvider('codex')!
+    const invalidCwdParent = {
+      ...fakeParent,
+      session: { header: { cwd: 'relative/invalid-cwd' } },
+    } as unknown as Agent
+    const descriptor = {
+      version: SUBAGENT_DESCRIPTOR_VERSION,
+      mode: 'one-shot' as const,
+      provider: 'codex',
+    }
+
+    for (const agentOptions of [
+      { provider: 'other-provider' },
+      { unsupported: true },
+    ] as never[]) {
+      const controller = new AbortController()
+      controller.abort()
+      const starting = Promise.resolve().then(() => provider.start({
+        ...request(undefined, controller.signal, agentOptions),
+        parent: invalidCwdParent,
+        descriptor,
+      }))
+      await expect(starting).rejects.toThrow('subagent-codex: request was aborted before app-server startup')
+    }
+    expect(spawn).not.toHaveBeenCalled()
     await ctx.fiber.dispose()
   })
 

@@ -414,7 +414,8 @@ function unwrapExpr(expr: ts.Expression): ts.Expression {
  * packages whose schemas an intersect composes. A key path is the top-level
  * key or a nested path through object/array compositions (`agents[].id`).
  * Handles the declaration forms the repo uses — `z.object({…})` (possibly behind
- * chained calls) and `z.intersect([X.Config, …])` — and hard-errors on
+ * chained calls or a static `z.transform(inner, callback)`) and
+ * `z.intersect([X.Config, …])` — and hard-errors on
  * anything else, so a schema the walk cannot see fails the gate instead of
  * silently thinning it. Nested values that are neither `object` nor `array`
  * compositions (primitives, unions, dynamic-key dicts) contribute no paths.
@@ -487,6 +488,11 @@ function walkSchemaExpr(
         const part = unwrapExpr(el)
         if (ts.isCallExpression(part)) { visit(part); continue }
       }
+      return
+    }
+    // A static Schemastery transform retains the input schema's accepted keys.
+    if (method === 'transform' && call.arguments[0]) {
+      visit(call.arguments[0])
       return
     }
     // A chained refinement (`z.object({…}).default(…)` etc.): the keys live on

@@ -17,7 +17,7 @@ import {
   resolveClientBuildEnvironment,
   writeClientBuildRecord,
 } from './client-build-environment.ts'
-import { clientBundle } from '../packages/client/tsdown.client.ts'
+import { clientBundle, hostOnly } from '../packages/client/tsdown.client.ts'
 
 const root = resolve(import.meta.dirname, '..')
 const PROBE_NAME = 'DSH_CLIENT_BUILD_TEST'
@@ -257,6 +257,17 @@ describe('client build environment', () => {
       'process.env': '{}',
       [PROBE_KEY]: '"shared-value"',
     })
+  })
+
+  it('skips Host-only configs during the Client build face', () => {
+    const configs = [{ entry: ['lib/types/index.js'] }]
+    expect(hostOnly(configs)({ env: { DSH_BUILD_FACE: 'client' } })).toEqual([{ entry: '' }])
+  })
+
+  it('emits Host-only configs during Host and default build faces', () => {
+    const configs = [{ entry: ['lib/types/index.js'] }]
+    expect(hostOnly(configs)({ env: { DSH_BUILD_FACE: 'host' } })).toEqual(configs)
+    expect(hostOnly(configs)({ env: {} })).toEqual(configs)
   })
 
   it('binds the recorded environment to a complete set of client artifacts', () => {

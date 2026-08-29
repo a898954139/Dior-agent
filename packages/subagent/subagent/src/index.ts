@@ -52,6 +52,7 @@ import type {
   ContinuableCreateRequest,
   ContinuableCreateSpec,
   ResolvedSubagentStartRequest,
+  SubagentAgentOptionKey,
   SubagentCapabilities,
   SubagentProvider,
   SubagentRun,
@@ -85,6 +86,7 @@ export type {
   ContinuableCreateRequest,
   ContinuableCreateSpec,
   ResolvedSubagentStartRequest,
+  SubagentAgentOptionKey,
   SubagentCapabilities,
   SubagentProvider,
   SubagentResult,
@@ -551,6 +553,14 @@ export class SubagentRuntime extends TypertRemoteService {
    */
   async start(name: string, request: SubagentStartRequest): Promise<SubagentRun> {
     const provider = this.expectProvider(name)
+    const hasStartOptions = request.agentOptions !== undefined
+      || request.outputSchema !== undefined
+      || request.maxDepth !== undefined
+      || request.toolFilter !== undefined
+      || request.persona !== undefined
+    // Bare starts retain a product provider's canonical pre-abort message;
+    // option-bearing starts must not let validation mask cancellation.
+    if (request.signal.aborted && hasStartOptions) request.signal.throwIfAborted()
     this.assertCapabilities(provider, request)
     assertSubagentMaxDepth(request.maxDepth)
     if (request.outputSchema !== undefined) assertObjectJsonSchema(request.outputSchema)
@@ -617,8 +627,25 @@ export class SubagentRuntime extends TypertRemoteService {
 
   /** Reject the first requested capability that the provider lacks. */
   private assertCapabilities(provider: SubagentProvider, request: SubagentStartRequest): void {
+    if (request.agentOptions !== undefined && !provider.capabilities.agentOptions) {
+      throw new SubagentError(
+        `subagent provider "${provider.name}" does not support the "agentOptions" capability`,
+        'UNSUPPORTED_CAPABILITY',
+      )
+    }
+    const supportedAgentOptions = provider.capabilities.supportedAgentOptions
+    if (request.agentOptions !== undefined && supportedAgentOptions !== undefined) {
+      const unsupported = Object.keys(request.agentOptions).find(key => (
+        !supportedAgentOptions.includes(key as SubagentAgentOptionKey)
+      ))
+      if (unsupported !== undefined) {
+        throw new SubagentError(
+          `subagent provider "${provider.name}" does not support agentOptions.${unsupported}`,
+          'UNSUPPORTED_CAPABILITY',
+        )
+      }
+    }
     const needs: { when: boolean; cap: keyof SubagentCapabilities }[] = [
-      { when: request.agentOptions !== undefined, cap: 'agentOptions' },
       { when: request.outputSchema !== undefined, cap: 'outputSchema' },
       { when: request.maxDepth !== undefined, cap: 'depthLimit' },
       { when: request.toolFilter !== undefined, cap: 'toolFilter' },

@@ -35,7 +35,13 @@ interface FakeHost {
 
 interface FakeHostOptions {
   /** Auto-respond to child-start: reply started + settled per child index. Omit a reply to leave the child pending. */
-  reply?: (request: { prompt: string; schema?: unknown; provider?: string; model?: string }, index: number) => ChildResult | undefined
+  reply?: (request: {
+    prompt: string
+    schema?: unknown
+    provider?: string
+    model?: string
+    reasoningEffort?: string
+  }, index: number) => ChildResult | undefined
   /** Reject the start instead (child-start-error) when returning a string. */
   refuse?: (index: number) => string | undefined
   /** Auto-send `go` on `ready` (default true). */
@@ -149,6 +155,41 @@ describe('runWorkerSession over an in-process MessageChannel', () => {
     const start = host.ofType(WorkerToHostType.ChildStart)[0]!
     expect(start.request.provider).toBe('openai')
     expect(start.request.model).toBeUndefined()
+    host.close()
+  })
+
+  it('agent({provider, model, reasoningEffort}) forwards the complete child route', async () => {
+    const host = fakeHost({ reply: () => text('ok') })
+    void runWorkerSession(host.port, init("return await agent('route me', { provider: 'openai', model: 'gpt-5', reasoningEffort: 'high' })"))
+    const result = await host.result()
+    expect(result.value).toBe('ok')
+    const start = host.ofType(WorkerToHostType.ChildStart)[0]!
+    expect(start.request.provider).toBe('openai')
+    expect(start.request.model).toBe('gpt-5')
+    expect(start.request.reasoningEffort).toBe('high')
+    host.close()
+  })
+
+  it('agent() omits reasoningEffort when the option is absent', async () => {
+    const host = fakeHost({ reply: () => text('ok') })
+    void runWorkerSession(host.port, init("return await agent('route me', { provider: 'openai', model: 'gpt-5' })"))
+    const result = await host.result()
+    expect(result.value).toBe('ok')
+    const start = host.ofType(WorkerToHostType.ChildStart)[0]!
+    expect('reasoningEffort' in start.request).toBe(false)
+    host.close()
+  })
+
+  it.each([
+    ['non-string', '42', 'agent() option "reasoningEffort" must be a string'],
+    ['empty', "''", 'agent() option "reasoningEffort" must be a non-empty string'],
+  ])('rejects %s reasoningEffort input before starting a child', async (_label, value, message) => {
+    const host = fakeHost({ reply: () => text('must not run') })
+    void runWorkerSession(host.port, init(`return await agent('route me', { reasoningEffort: ${value} })`))
+    const result = await host.result()
+    expect(result.stopReason).toBe('error')
+    expect(result.error).toContain(message)
+    expect(host.ofType(WorkerToHostType.ChildStart)).toHaveLength(0)
     host.close()
   })
 
@@ -338,7 +379,7 @@ describe('runWorkerSession over an in-process MessageChannel', () => {
       ["return await agent('p', { label: 3 })", '"label" must be a string'],
       ["return await agent('p', { get label() { throw new Error('read failed') } })", 'options must be plain JSON data'],
       ["return await agent('p', { bogus: true })", '"bogus" is not recognized'],
-      ["return await agent('p', { effort: 'high' })", '"effort" is deferred and not supported by this engine (supported: label, phase, schema, provider, model)'],
+      ["return await agent('p', { effort: 'high' })", '"effort" is deferred and not supported by this engine (supported: label, phase, schema, provider, model, reasoningEffort)'],
       ["return await agent('p', { schema: { type: 'object', oneOf: [] } })", 'outside the supported subset'],
       ['return await parallel([() => 1, () => 2, () => 3])', 'over the per-call cap (2)'],
       ['return await pipeline([1, 2, 3], (x) => x)', 'maxItemsPerCall'],

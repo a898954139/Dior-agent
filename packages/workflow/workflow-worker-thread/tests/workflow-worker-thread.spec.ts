@@ -244,6 +244,39 @@ describe('dsh-workflow-worker-thread', { timeout: 120_000 }, () => {
       expect(provider.runs[0]!.request.agentOptions).toEqual({ provider: 'openai' })
     })
 
+    it('agent({provider, model, reasoningEffort}) forwards the complete child route', async () => {
+      const { ctx, parent, provider } = await setup()
+      const result = await run(ctx, parent, scripted("return await agent('route me', { provider: 'openai', model: 'gpt-5', reasoningEffort: 'high' })"))
+
+      expect(result.value).toBe('stub reply')
+      expect(provider.runs[0]!.request.agentOptions).toEqual({
+        provider: 'openai',
+        model: 'gpt-5',
+        reasoningEffort: 'high',
+      })
+    })
+
+    it('agent() omits reasoningEffort when the option is absent', async () => {
+      const { ctx, parent, provider } = await setup()
+      const result = await run(ctx, parent, scripted("return await agent('route me', { provider: 'openai', model: 'gpt-5' })"))
+
+      expect(result.value).toBe('stub reply')
+      expect(provider.runs[0]!.request.agentOptions).toEqual({ provider: 'openai', model: 'gpt-5' })
+      expect('reasoningEffort' in (provider.runs[0]!.request.agentOptions ?? {})).toBe(false)
+    })
+
+    it.each([
+      ['non-string', '42', 'agent() option "reasoningEffort" must be a string'],
+      ['empty', "''", 'agent() option "reasoningEffort" must be a non-empty string'],
+    ])('rejects %s reasoningEffort input before provider dispatch', async (_label, value, message) => {
+      const { ctx, parent, provider } = await setup()
+      const result = await run(ctx, parent, scripted(`return await agent('route me', { reasoningEffort: ${value} })`))
+
+      expect(result.stopReason).toBe('error')
+      expect(result.error).toContain(message)
+      expect(provider.runs).toHaveLength(0)
+    })
+
     it('a start-request provider override selects every child without changing the engine default', async () => {
       const { ctx, parent, provider } = await setup()
       const selected = new StubProvider('selected', () => text('selected reply'))

@@ -63,6 +63,70 @@ describe('dsh-tool-subagent', () => {
     )).rejects.toThrow('does not support child agentOptions')
   })
 
+  it('rejects configured agent options outside a provider metadata subset at mount', async () => {
+    await expect(setup(
+      {
+        provider: 'mock',
+        maxDepth: 'provider-managed',
+        agentOptions: { maxTokens: 123 },
+      },
+      {
+        capabilities: {
+          supportedAgentOptions: Object.freeze(['model', 'reasoningEffort'] as const),
+        },
+      },
+    )).rejects.toThrow('agentOptions.maxTokens')
+  })
+
+  it('rejects model selection at load when provider metadata cannot accept provider and model', async () => {
+    await expect(setup(
+      {
+        provider: 'mock',
+        withModelSelection: true,
+        maxDepth: 'provider-managed',
+      },
+      {
+        capabilities: {
+          supportedAgentOptions: Object.freeze(['model', 'reasoningEffort'] as const),
+        },
+      },
+    )).rejects.toThrow(/cannot accept provider and model.*model selection|model selection.*cannot accept provider and model/i)
+  })
+
+  it('forwards static model and reasoning options through the real tool pipeline', async () => {
+    let seen: SubagentStartRequest | undefined
+    const ctx = await setup({
+      provider: 'mock',
+      agentOptions: {
+        model: 'configured-model',
+        reasoningEffort: ReasoningEffortId('high'),
+      },
+      maxDepth: 'provider-managed',
+    }, {
+      capabilities: {
+        supportedAgentOptions: Object.freeze(['model', 'reasoningEffort'] as const),
+      },
+      onStart: (request) => { seen = request },
+    })
+    ctx.llm.registerAdapter(['alpha'], new MockAdapter([], {
+      efforts: [{ id: ReasoningEffortId('high'), name: 'High' }],
+    }))
+    const parent = {
+      ...fakeAgent('static-route-parent'),
+      options: { provider: 'alpha', model: 'configured-model' },
+    } as Agent
+
+    const result = await callSubagent(ctx, {
+      description: 'static route',
+      prompt: 'do it',
+    }, { agent: parent })
+    expect(result.isError).toBe(false)
+    expect(seen?.agentOptions).toEqual({
+      model: 'configured-model',
+      reasoningEffort: 'high',
+    })
+  })
+
   it('registers a `subagent` tool that delegates to the configured provider and returns its output', async () => {
     const ctx = await setup({ provider: 'mock' }, { reply: 'child says hi' })
     const result = await callSubagent(ctx, {

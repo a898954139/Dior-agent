@@ -20,7 +20,7 @@ import {
 } from '../src/index.ts'
 
 describe('NO_START_CAPABILITIES', () => {
-  it('advertises nothing and is frozen (shared by every out-of-process backend)', () => {
+  it('advertises the frozen all-false default for backends without start-option support', () => {
     expect(NO_START_CAPABILITIES).toEqual({
       agentOptions: false,
       outputSchema: false,
@@ -29,6 +29,21 @@ describe('NO_START_CAPABILITIES', () => {
       persona: false,
     })
     expect(Object.isFrozen(NO_START_CAPABILITIES)).toBe(true)
+  })
+
+  it('can be selectively overlaid by a concrete backend without mutating the default', () => {
+    const routeOnlyCapabilities = {
+      ...NO_START_CAPABILITIES,
+      agentOptions: true,
+    }
+    expect(routeOnlyCapabilities).toEqual({
+      agentOptions: true,
+      outputSchema: false,
+      depthLimit: false,
+      toolFilter: false,
+      persona: false,
+    })
+    expect(NO_START_CAPABILITIES.agentOptions).toBe(false)
   })
 })
 

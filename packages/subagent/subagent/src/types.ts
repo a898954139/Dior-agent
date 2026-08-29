@@ -28,6 +28,13 @@ export function SubagentRunId(id: string): SubagentRunId {
   return id as SubagentRunId
 }
 
+/** One key from the shared {@link AgentOptions} route surface. */
+export type SubagentAgentOptionKey =
+  | 'provider'
+  | 'model'
+  | 'reasoningEffort'
+  | 'maxTokens'
+
 /**
  * Observe-only identifying detail for a published subagent run, carried by
  * `subagent/start`. One-shot runs and continuable Activation epochs share this
@@ -85,6 +92,12 @@ export interface SubagentRunEndInfo {
  */
 export interface SubagentCapabilities {
   readonly agentOptions: boolean
+  /**
+   * Optional exact subset of {@link AgentOptions} keys accepted by this
+   * provider. Omission preserves the historical meaning that an
+   * `agentOptions: true` provider accepts the full shared surface.
+   */
+  readonly supportedAgentOptions?: readonly SubagentAgentOptionKey[]
   readonly outputSchema: boolean
   readonly depthLimit: boolean
   readonly toolFilter: boolean

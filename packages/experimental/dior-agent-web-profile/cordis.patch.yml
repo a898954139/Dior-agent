@@ -1,0 +1,6 @@
+# Private Dior-agent Web layer. Apply after dsh-web-app and the Host Dior-agent
+# layer so the browser mounts only when the controller Remote is present.
+
+- insert:
+    - id: ui-dior-agent
+      name: '@deepseek-ai/dsh-experimental-client-ui-dior-agent'

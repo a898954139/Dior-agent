@@ -384,6 +384,69 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 
 来源：[`packages/compaction/compaction/src/types.ts:33`](../packages/compaction/compaction/src/types.ts)
 
+### `dior/*`
+
+<a id="diorcontrol--log-only"></a>
+
+#### `dior/control` — log-only
+
+```ts persistence-catalog
+/** Whole current Dior control-plane state, stored on the root Session. */
+'dior/control': DiorControllerChange
+```
+
+来源：[`packages/experimental/dior-controller/src/types.ts:218`](../packages/experimental/dior-controller/src/types.ts)
+
+<a id="diormemorycandidate--log-only"></a>
+
+#### `dior/memory/candidate` — log-only
+
+```ts persistence-catalog
+/**
+ * Complete current learning-candidate value for creation or one CAS transition.
+ * @param data - candidate snapshot and optional guarded-write evidence.
+ */
+'dior/memory/candidate': DiorMemoryCandidateEvent
+```
+
+来源：[`packages/experimental/dior-memory/src/types.ts:197`](../packages/experimental/dior-memory/src/types.ts)
+
+<a id="diormemoryrecall--log-only"></a>
+
+#### `dior/memory/recall` — log-only
+
+```ts persistence-catalog
+/**
+ * Exact bounded memory context prepared for a later Agent injection.
+ * @param data - recall provenance and model-visible content.
+ */
+'dior/memory/recall': DiorMemoryRecallEvent
+```
+
+来源：[`packages/experimental/dior-memory/src/types.ts:192`](../packages/experimental/dior-memory/src/types.ts)
+
+<a id="diorphase-run--log-only"></a>
+
+#### `dior/phase-run` — log-only
+
+```ts persistence-catalog
+/** Log-only phase execution lifecycle snapshot. */
+'dior/phase-run': DiorPhaseRunChange
+```
+
+来源：[`packages/experimental/dior-phase-runner/src/types.ts:175`](../packages/experimental/dior-phase-runner/src/types.ts)
+
+<a id="diorrun--log-only"></a>
+
+#### `dior/run` — log-only
+
+```ts persistence-catalog
+/** Whole current Dior provisioning snapshot, recorded on its root Session. */
+'dior/run': { readonly version: 1; readonly run: DiorRunSnapshot }
+```
+
+来源：[`packages/experimental/dior-agent/src/types.ts:201`](../packages/experimental/dior-agent/src/types.ts)
+
 ### `feedback/*`
 
 <a id="feedbackrecord--log-only"></a>

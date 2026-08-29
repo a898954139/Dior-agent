@@ -1,0 +1,3 @@
+name: Dior-agent Plan Auditor
+description: Read-only audit of a proposed plan for scope, dependencies, risks, and verification coverage.
+order: 2

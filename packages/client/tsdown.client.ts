@@ -195,6 +195,17 @@ export function clientOnly(configs: readonly UserConfig[]): BuildFaceConfig {
     : [...configs]
 }
 
+/**
+ * Select arbitrary package-local configs only during the Host pass.
+ * @param configs - Node-side configs emitted after Host tsc.
+ * @returns ENV-selected tsdown config for the Host build face.
+ */
+export function hostOnly(configs: readonly UserConfig[]): BuildFaceConfig {
+  return ({ env }) => buildFace(env?.DSH_BUILD_FACE) === 'client'
+    ? [SKIP_WORKSPACE_BUILD]
+    : [...configs]
+}
+
 interface ClientBundleOptions {
   /** Emit the Node-side artifacts during the Host pass instead of the Client pass. */
   readonly hostPhase?: boolean

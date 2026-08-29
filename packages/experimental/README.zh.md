@@ -28,6 +28,16 @@ kind: "package-group"
 | [`agent-team`](agent-team/README.zh.md) | 具名 teammate，成员之间持久消息与共享任务板 | `ctx.agentTeams` |
 | [`agent-team-web-profile`](agent-team-web-profile/README.zh.md) | Agent Teams 的显式源码 checkout Web 层 | — |
 | [`client-ui-agent-team`](client-ui-agent-team/README.zh.md) | Web Team roster、任务板与 teammate 导航 | — |
+| [`client-ui-dior-agent`](client-ui-dior-agent/README.zh.md) | Web 中按 Session 作用域显示 Dior-agent board、control、trace 与 Host evidence | — |
+| [`command-dior-agent`](command-dior-agent/README.zh.md) | 用于 provisioning 一个 Dior-agent run 的人工 `/create-task` 入口 | 消费 `ctx.diorOrchestration` |
+| [`dior-agent`](dior-agent/README.zh.md) | 基于 Goal 与 Agent Teams 的五阶段 Dior-agent run provisioning | `ctx.diorOrchestration` |
+| [`dior-agent-presets`](dior-agent-presets/README.zh.md) | Dior-agent phase agent 的静态 role-scoped preset tree | config tree，不使用 ctx key |
+| [`dior-agent-profile`](dior-agent-profile/README.zh.md) | 完整 Dior-agent runtime 的有序私有 Host layer | — |
+| [`dior-agent-web-profile`](dior-agent-web-profile/README.zh.md) | Dior-agent Client UI 的有序私有 Web layer | — |
+| [`dior-controller`](dior-controller/README.zh.md) | Dior-agent phase control plane 以及 Goal/Team/HostVerify 协调 | `ctx.diorController` |
+| [`dior-memory`](dior-memory/README.zh.md) | 有界 untrusted memory recall 与显式 learning candidate | `ctx.diorMemory` |
+| [`dior-phase-runner`](dior-phase-runner/README.zh.md) | 对一个已授权 Dior phase 执行有界 leader 加 workflow | `ctx.diorPhaseRunner` |
+| [`dior-worktree-verifier`](dior-worktree-verifier/README.zh.md) | HostVerify 使用的只读 Git worktree 与 artifact verification | `ctx.diorWorktreeVerifier` |
 | [`inspector`](inspector/README.zh.md) | 用于 Host 调试、Client Runtime 检查、网络采集与 Cordis 树的跨 realm CDP hub | `ctx.inspector` |
 | [`tool-agent-team`](tool-agent-team/README.zh.md) | 让模型创建、发消息与协调 teammate 的十个工具 | 按作用域注册工具到 `ctx.tools` |
 | [`webworker-packer`](webworker-packer/README.zh.md) | 构建浏览器 worker 预览所消费的 gzip 压缩 VFS 镜像 | 库与 CLI，不使用 ctx key |
@@ -40,6 +50,7 @@ kind: "package-group"
 
 - [实验包决策](../../.agents/notes/implemented/architecture/2026-08-18-experimental-agent-teams-packages.zh.md)——位置、发布排除与依赖隔离。
 - [Agent Teams 子系统](../../docs/subsystems/agent-team.zh.md)——持久 Team 类型与 `ctx.agentTeams` 服务 API。
+- [Dior-agent 子系统](../../docs/subsystems/dior.zh.md)——当前 Dior-agent 服务拆分与五阶段架构。
 - [实验子树规则](AGENTS.md)——实验状态放宽了什么、不放宽什么。
 
 -----

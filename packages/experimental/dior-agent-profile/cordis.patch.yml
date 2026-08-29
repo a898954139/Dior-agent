@@ -1,0 +1,67 @@
+# Private Dior-agent Host layer. Apply after dsh-base and the Host Agent Teams
+# layer. Agent Teams and Workflow rows are deliberately inherited from those
+# earlier layers; this patch inserts only Dior-owned Host registrations.
+
+- insert:
+    # Product providers stay dormant until Dior or another configured consumer
+    # starts a run. Their native modes never wait for a human interaction.
+    - id: dior-codex
+      name: '@deepseek-ai/dsh-subagent-codex'
+      config:
+        providerName: dior-codex
+        permissionMode: never
+
+    - id: dior-claude
+      name: '@deepseek-ai/dsh-subagent-claude-code'
+      config:
+        providerName: dior-claude
+        permissionMode: dontAsk
+
+    - id: dior-memory
+      name: '@deepseek-ai/dsh-experimental-dior-memory'
+      config:
+        root: !!js dshHomePath('dior-agent')
+
+    - id: dior-worktree-verifier
+      name: '@deepseek-ai/dsh-experimental-dior-worktree-verifier'
+      config:
+        gitPath: !!js process.env.DIOR_GIT_PATH || (() => { throw new Error('DIOR_GIT_PATH is required') })()
+
+    - id: dior-agent
+      name: '@deepseek-ai/dsh-experimental-dior-agent'
+
+    - id: dior-phase-runner
+      name: '@deepseek-ai/dsh-experimental-dior-phase-runner'
+
+    - id: dior-controller
+      name: '@deepseek-ai/dsh-experimental-dior-controller'
+
+    - id: command-dior-agent
+      name: '@deepseek-ai/dsh-experimental-command-dior-agent'
+      config:
+        profiles:
+          plan:
+            providerName: dior-claude
+            model: !!js process.env.DIOR_PLAN_MODEL || (() => { throw new Error('DIOR_PLAN_MODEL is required') })()
+            reasoningEffort: !!js process.env.DIOR_PLAN_REASONING_EFFORT || (() => { throw new Error('DIOR_PLAN_REASONING_EFFORT is required') })()
+            approvalPolicy: manual
+          plan_audit:
+            providerName: dior-codex
+            model: !!js process.env.DIOR_PLAN_AUDIT_MODEL || (() => { throw new Error('DIOR_PLAN_AUDIT_MODEL is required') })()
+            reasoningEffort: !!js process.env.DIOR_PLAN_AUDIT_REASONING_EFFORT || (() => { throw new Error('DIOR_PLAN_AUDIT_REASONING_EFFORT is required') })()
+            approvalPolicy: manual
+          execute:
+            providerName: dior-codex
+            model: !!js process.env.DIOR_EXECUTE_MODEL || (() => { throw new Error('DIOR_EXECUTE_MODEL is required') })()
+            reasoningEffort: !!js process.env.DIOR_EXECUTE_REASONING_EFFORT || (() => { throw new Error('DIOR_EXECUTE_REASONING_EFFORT is required') })()
+            approvalPolicy: manual
+          review:
+            providerName: dior-claude
+            model: !!js process.env.DIOR_REVIEW_MODEL || (() => { throw new Error('DIOR_REVIEW_MODEL is required') })()
+            reasoningEffort: !!js process.env.DIOR_REVIEW_REASONING_EFFORT || (() => { throw new Error('DIOR_REVIEW_REASONING_EFFORT is required') })()
+            approvalPolicy: manual
+          host_verify:
+            providerName: deterministic-host
+            model: host-verify
+            reasoningEffort: deterministic
+            approvalPolicy: not-required

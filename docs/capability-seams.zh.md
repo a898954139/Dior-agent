@@ -180,6 +180,18 @@ flowchart LR
   svc_agentTeams["ctx.agentTeams<br/>Agent Teams coordination domain"]
   pkg_experimental_tool_agent_team["experimental-tool-agent-team"]
   pkg_experimental_client_ui_agent_team["experimental-client-ui-agent-team"]
+  pkg_experimental_dior_agent["experimental-dior-agent"]
+  pkg_experimental_dior_controller["experimental-dior-controller"]
+  svc_diorOrchestration["ctx.diorOrchestration<br/>Dior-agent provisioning owner"]
+  pkg_experimental_command_dior_agent["experimental-command-dior-agent"]
+  svc_diorController["ctx.diorController<br/>Dior-agent control plane"]
+  pkg_experimental_client_ui_dior_agent["experimental-client-ui-dior-agent"]
+  pkg_experimental_dior_memory["experimental-dior-memory"]
+  svc_diorMemory["ctx.diorMemory<br/>Dior-agent bounded memory recall"]
+  pkg_experimental_dior_phase_runner["experimental-dior-phase-runner"]
+  svc_diorPhaseRunner["ctx.diorPhaseRunner<br/>Dior-agent phase attempt runner"]
+  pkg_experimental_dior_worktree_verifier["experimental-dior-worktree-verifier"]
+  svc_diorWorktreeVerifier["ctx.diorWorktreeVerifier<br/>Dior-agent read-only HostVerify"]
   pkg_inspector["inspector"]
   svc_inspector["ctx.inspector<br/>Cross-realm runtime inspection"]
   pkg_jobs["jobs"]
@@ -250,6 +262,11 @@ flowchart LR
   pkg_deepseek_llm_api_extensions --> svc_deepseekLlmApiExtensions
   pkg_e2b --> svc_e2b
   pkg_experimental_agent_team --> svc_agentTeams
+  pkg_experimental_dior_agent --> svc_diorOrchestration
+  pkg_experimental_dior_controller --> svc_diorController
+  pkg_experimental_dior_memory --> svc_diorMemory
+  pkg_experimental_dior_phase_runner --> svc_diorPhaseRunner
+  pkg_experimental_dior_worktree_verifier --> svc_diorWorktreeVerifier
   pkg_file_reference --> svc_fileReferences
   pkg_file_reference_local --> svc_fileReferences
   pkg_fs --> svc_fs
@@ -339,6 +356,8 @@ flowchart LR
   svc_agentDefaultModel --> pkg_headless
   svc_agentLoop --> pkg_agent_spine_demo
   svc_agentTeams --> pkg_experimental_client_ui_agent_team
+  svc_agentTeams --> pkg_experimental_dior_agent
+  svc_agentTeams --> pkg_experimental_dior_controller
   svc_agentTeams --> pkg_experimental_tool_agent_team
   svc_agents --> pkg_acp
   svc_agents --> pkg_agent_loop
@@ -359,6 +378,12 @@ flowchart LR
   svc_credentials --> pkg_llm_deepseek
   svc_credentials --> pkg_llm_pi_ai
   svc_deepseekLlmApiExtensions --> pkg_llm_deepseek
+  svc_diorController --> pkg_experimental_client_ui_dior_agent
+  svc_diorMemory --> pkg_experimental_dior_controller
+  svc_diorOrchestration --> pkg_experimental_command_dior_agent
+  svc_diorOrchestration --> pkg_experimental_dior_controller
+  svc_diorPhaseRunner --> pkg_experimental_dior_controller
+  svc_diorWorktreeVerifier --> pkg_experimental_dior_controller
   svc_directoryPicker --> pkg_api_workspace_controller
   svc_dynamicCordisRunner --> pkg_tool_cordis
   svc_e2b --> pkg_fs_e2b
@@ -521,7 +546,12 @@ flowchart LR
 | `ctx.fs` | `seam` | [`fs`](../packages/fs/fs) | [`fs-local`](../packages/fs/fs-local), [`fs-sandbox`](../packages/fs/fs-sandbox), [`fs-e2b`](../packages/e2b/fs-e2b) | [`tool-fs`](../packages/fs/tool-fs) | [`fs-observation-policy`](../packages/fs/fs-observation-policy) | tool-fs 通过 ctx.fs 执行读取／写入／编辑；fs-sandbox 按共享沙箱模式限制变更；fs-observation-policy 通过 fs/* 事件门禁贡献基于观测状态的检查。 |
 | `ctx.compaction` | `seam` | [`compaction`](../packages/compaction/compaction) | [`compaction-basic`](../packages/compaction/compaction-basic) | [`compaction-basic`](../packages/compaction/compaction-basic) | - | 基础后端消费步骤后的压力事件和请求错误恢复事件；不存在面向模型的压缩工具。 |
 | `ctx.subagents` | `seam` | [`subagent`](../packages/subagent/subagent) | [`subagent-spawn-in-process`](../packages/subagent/subagent-spawn-in-process), [`subagent-fork-in-process`](../packages/subagent/subagent-fork-in-process), [`subagent-acp`](../packages/subagent/subagent-acp), [`subagent-codex`](../packages/subagent/subagent-codex), [`subagent-claude-code`](../packages/subagent/subagent-claude-code), [`subagent-dsh-sdk`](../packages/subagent/subagent-dsh-sdk) | [`tool-subagent`](../packages/subagent/tool-subagent), [`tool-subagent-control`](../packages/subagent/tool-subagent-control), [`tool-ralph`](../packages/workflow/tool-ralph) | - | 提供方实现传输；该服务还负责可选的、基于 Activation 的延续编排，tool-subagent 选择一次性或可延续委派，tool-subagent-control 传递后续消息，而 tool-ralph 要求一条全新的结构化输出路由。 |
-| `ctx.agentTeams` | `core` | [`experimental-agent-team`](../packages/experimental/agent-team) | - | [`experimental-tool-agent-team`](../packages/experimental/tool-agent-team), [`experimental-client-ui-agent-team`](../packages/experimental/client-ui-agent-team) | - | 负责隐式 Root roster、持久 peer mailbox、共享任务 DAG、continuable child 生命周期与生成式 Team Remote method；tool-agent-team 提供模型控制工具，client-ui-agent-team 挂载浏览器 contribution。 |
+| `ctx.agentTeams` | `core` | [`experimental-agent-team`](../packages/experimental/agent-team) | - | [`experimental-tool-agent-team`](../packages/experimental/tool-agent-team), [`experimental-client-ui-agent-team`](../packages/experimental/client-ui-agent-team), [`experimental-dior-agent`](../packages/experimental/dior-agent), [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | 负责隐式 Root roster、持久 peer mailbox、共享任务 DAG、continuable child 生命周期与生成式 Team Remote method；tool-agent-team 提供模型控制工具，client-ui-agent-team 挂载浏览器 contribution。 |
+| `ctx.diorOrchestration` | `core` | [`experimental-dior-agent`](../packages/experimental/dior-agent) | - | [`experimental-command-dior-agent`](../packages/experimental/command-dior-agent), [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | 通过提交 Goal 与线性 Team 任务引用创建一个 root 作用域的五阶段 run；后续可变事实留在 Goal、Team 与 controller 中。 |
+| `ctx.diorController` | `core` | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | [`experimental-client-ui-dior-agent`](../packages/experimental/client-ui-dior-agent) | - | 在核心 run、Team 任务、bounded memory recall、phase attempt、Host verification 与 Goal 完成之间协调精确版本的 phase control，不拥有模型执行或 worktree mutation。 |
+| `ctx.diorMemory` | `core` | [`experimental-dior-memory`](../packages/experimental/dior-memory) | - | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | 把固定的可信 memory 文件读入明确标示为不可信的模型 context，并记录可评审的 learning candidate；其文件写入需要独立的 CAS acceptance。 |
+| `ctx.diorPhaseRunner` | `core` | [`experimental-dior-phase-runner`](../packages/experimental/dior-phase-runner) | - | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | 运行一个已获授权的 phase：通过 subagent 委派一个 bounded leader，并通过 workflow engine 运行一段 bounded workflow script，返回一个由 holder 拥有的 result handle。 |
+| `ctx.diorWorktreeVerifier` | `core` | [`experimental-dior-worktree-verifier`](../packages/experimental/dior-worktree-verifier) | - | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | 通过本地 subprocess Git 调用校验明确提供的 Git worktree、allow-listed artifact bytes 与 Host path stability，不负责创建、切换、合并、修复或删除某个 checkout。 |
 | `ctx.inspector` | `core` | `inspector` | - | - | - | 负责 Worker 托管的 CDP target，以及独立于传输的 Host 和 Client observation 与 Cordis tree query API。 |
 | `ctx.jobs` | `seam` | [`jobs`](../packages/jobs/jobs) | [`jobs-local`](../packages/jobs/jobs-local) | [`tool-bash`](../packages/shell/tool-bash), [`tool-terminal`](../packages/terminal/tool-terminal), [`tool-subagent`](../packages/subagent/tool-subagent), [`tool-jobs`](../packages/jobs/tool-jobs) | - | 生产方（后台 bash、PTY 发送和 subagent 委派）登记正在运行的工作；tool-jobs 是面向模型的控制器，用于读取、列出和终止这些工作；jobs-local 是进程本地注册表。 |
 | `ctx.web` | `seam` | [`web`](../packages/web/web) | [`web-search-exa`](../packages/web/web-search-exa), [`web-search-perplexity`](../packages/web/web-search-perplexity), [`web-search-deepseek`](../packages/web/web-search-deepseek), [`web-fetch-http`](../packages/web/web-fetch-http) | [`tool-web`](../packages/web/tool-web) | - | 搜索和抓取提供方注册到同一个 ctx.web seam；tool-web 负责稳定的面向模型名称。 |

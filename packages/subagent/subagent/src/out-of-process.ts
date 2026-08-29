@@ -49,10 +49,13 @@ function normalizeSubagentDiagnostic(result: SubagentResult): SubagentResult {
 }
 
 /**
- * The capability advertisement of an out-of-process backend: NONE. A child in
- * another process cannot honor parent-enforced start features
- * (`agentOptions`/`outputSchema`/`maxDepth`/`toolFilter`/`persona`), so the service rejects a
- * request needing any of them before `start` runs — never accepted-then-ignored.
+ * The default capability advertisement for an out-of-process backend: NONE.
+ * Use this frozen baseline when a child process cannot honor parent-enforced
+ * start features (`agentOptions`/`outputSchema`/`maxDepth`/`toolFilter`/`persona`).
+ * A concrete backend may spread this baseline and enable individual
+ * capabilities when its wire adapter can truthfully enforce them; the service
+ * rejects every request needing a capability that remains false before
+ * `start` runs — never accepted-then-ignored.
  */
 export const NO_START_CAPABILITIES: SubagentCapabilities = Object.freeze({
   agentOptions: false,

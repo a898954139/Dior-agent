@@ -242,6 +242,19 @@ export function apply(ctx: Context, config: Config): void {}
     expect(entries[0]?.schemaKeys).toEqual(['knob'])
   })
 
+  it('accepts a static transform around a walkable input schema', () => {
+    const entries = collectConfigCatalog(make({
+      'src/index.ts': `import type { Context } from '@deepseek-ai/cordis'
+import z from '@deepseek-ai/schemastery'
+${DOCUMENTED_CONFIG}
+export const Config: z<Config> = z.transform(z.object({ knob: z.string() }), value => value)
+/** Load. */
+export function apply(ctx: Context, config: Config): void {}
+`,
+    }))
+    expect(entries[0]?.schemaKeys).toEqual(['knob'])
+  })
+
   it('hard-errors on a schema key the config type does not declare', () => {
     expect(() => collectConfigCatalog(make({
       'src/index.ts': `import type { Context } from '@deepseek-ai/cordis'

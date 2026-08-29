@@ -770,6 +770,323 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'diorController',
+    summary: 'Controller service with one CAS-serialized root Session stream.',
+    description: 'Controller service with one CAS-serialized root Session stream.',
+    methods: [
+      {
+        signature: 'view(agent: Agent): DiorControllerView | undefined',
+        description: 'Reconstruct the root-scoped controller stream and join live owner facts.',
+        parameters: [{ name: 'agent', description: 'exact live Agent whose root Session is authoritative.' }],
+        returns: 'the durable controller view, or undefined before initialization.',
+      },
+      {
+        signature: '@Remote(\'view\') remoteView(agent: Agent): DiorControllerRemoteResult<DiorControllerView | null>',
+        description: 'Expose the current view through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used as the Remote authority.' }],
+        returns: 'a null-safe Remote result with a sanitized rejection envelope.',
+      },
+      {
+        signature: 'async reconcile(agent: Agent, request: { readonly expectedRevision: number }): Promise<DiorControllerView>',
+        description: 'Complete one owner mutation left behind by a crash after its durable intent.',
+        parameters: [{ name: 'agent', description: 'exact live Agent owning the root Session.' }, { name: 'request', description: 'expected controller revision used for CAS.' }],
+        returns: 'the reconciled live controller view.',
+      },
+      {
+        signature: 'listMemoryCandidates(agent: Agent): readonly DiorControllerMemoryCandidate[]',
+        description: 'Return only bounded, client-safe candidate values owned by Dior Memory.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for memory authorization.' }],
+        returns: 'detached candidate snapshots without filesystem provenance.',
+      },
+      {
+        signature: 'async createMemoryCandidate(agent: Agent, input: DiorControllerMemoryCandidateInput): Promise<DiorControllerMemoryCandidate>',
+        description: 'Create one reviewable memory candidate without writing a memory file.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for memory authorization.' }, { name: 'input', description: 'bounded candidate text, destination, and review origin.' }],
+        returns: 'the pending candidate after the memory owner commits it.',
+      },
+      {
+        signature: 'async acceptMemoryCandidate(agent: Agent, request: DiorControllerMemoryCandidateControl): Promise<DiorControllerMemoryCandidate>',
+        description: 'Accept one pending candidate through the memory owner\'s CAS operation.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for memory authorization.' }, { name: 'request', description: 'candidate identity and expected memory revision.' }],
+        returns: 'the accepted candidate snapshot.',
+      },
+      {
+        signature: 'async rejectMemoryCandidate(agent: Agent, request: DiorControllerMemoryCandidateControl): Promise<DiorControllerMemoryCandidate>',
+        description: 'Reject one pending candidate through the memory owner\'s CAS operation.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for memory authorization.' }, { name: 'request', description: 'candidate identity and expected memory revision.' }],
+        returns: 'the rejected candidate snapshot.',
+      },
+      {
+        signature: '@Remote(\'reconcile\') remoteReconcile(agent: Agent, request: { readonly expectedRevision: number }): Promise<DiorControllerRemoteResult<DiorControllerView>>',
+        description: 'Reconcile one durable owner intent through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'request', description: 'expected controller revision.' }],
+        returns: 'a sanitized Remote result.',
+      },
+      {
+        signature: '@Remote(\'listMemoryCandidates\') remoteListMemoryCandidates(agent: Agent): DiorControllerRemoteResult<readonly DiorControllerMemoryCandidate[]>',
+        description: 'List reviewable memory candidates through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }],
+        returns: 'bounded client-safe candidate values or a sanitized rejection.',
+      },
+      {
+        signature: '@Remote(\'createMemoryCandidate\') remoteCreateMemoryCandidate(agent: Agent, input: DiorControllerMemoryCandidateInput): Promise<DiorControllerRemoteResult<DiorControllerMemoryCandidate>>',
+        description: 'Create a reviewable memory candidate through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'input', description: 'bounded candidate input from review or HostVerify.' }],
+        returns: 'the committed candidate or a sanitized rejection.',
+      },
+      {
+        signature: '@Remote(\'acceptMemoryCandidate\') remoteAcceptMemoryCandidate(agent: Agent, request: DiorControllerMemoryCandidateControl): Promise<DiorControllerRemoteResult<DiorControllerMemoryCandidate>>',
+        description: 'Accept a memory candidate through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'request', description: 'candidate CAS identity and revision.' }],
+        returns: 'the accepted candidate or a sanitized rejection.',
+      },
+      {
+        signature: '@Remote(\'rejectMemoryCandidate\') remoteRejectMemoryCandidate(agent: Agent, request: DiorControllerMemoryCandidateControl): Promise<DiorControllerRemoteResult<DiorControllerMemoryCandidate>>',
+        description: 'Reject a memory candidate through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'request', description: 'candidate CAS identity and revision.' }],
+        returns: 'the rejected candidate or a sanitized rejection.',
+      },
+      {
+        signature: 'async updatePhaseProfile(agent: Agent, request: DiorUpdatePhaseProfileRequest): Promise<DiorControllerView>',
+        description: 'Update one pending phase\'s immutable provider profile snapshot.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for root authorization.' }, { name: 'request', description: 'phase profile and expected controller revision.' }],
+        returns: 'the updated live controller view.',
+      },
+      {
+        signature: 'async configureVerification(agent: Agent, request: DiorConfigureVerificationRequest): Promise<DiorControllerView>',
+        description: 'Configure the explicit HostVerify specification before that phase starts.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for root authorization.' }, { name: 'request', description: 'bounded verification spec and expected revision.' }],
+        returns: 'the updated live controller view.',
+      },
+      {
+        signature: 'async startPhase(agent: Agent, request: DiorPhaseControlRequest): Promise<DiorControllerView>',
+        description: 'Start one ready phase attempt with the exact current Team task.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for root authorization.' }, { name: 'request', description: 'phase, expected revision, and optional Host cancellation signal.' }],
+        returns: 'the settled controller view after the attempt or approval gate.',
+      },
+      {
+        signature: 'async retryPhase(agent: Agent, request: DiorPhaseControlRequest): Promise<DiorControllerView>',
+        description: 'Retry one failed, cancelled, blocked, or changes-requested phase.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for root authorization.' }, { name: 'request', description: 'phase, expected revision, and optional cancellation signal.' }],
+        returns: 'the settled controller view after the new attempt.',
+      },
+      {
+        signature: 'async approvePhase(agent: Agent, request: DiorPhaseControlRequest): Promise<DiorControllerView>',
+        description: 'Approve a manual or required phase and complete its Team task by CAS.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for root authorization.' }, { name: 'request', description: 'awaiting phase and expected revision.' }],
+        returns: 'the updated live controller view.',
+      },
+      {
+        signature: 'async requestChanges(agent: Agent, request: DiorPhaseControlRequest): Promise<DiorControllerView>',
+        description: 'Route a review gate\'s changes request to its exact upstream producer.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for root authorization.' }, { name: 'request', description: 'review phase and expected revision.' }],
+        returns: 'the rewound live controller view.',
+      },
+      {
+        signature: 'async blockPhase(agent: Agent, request: DiorBlockPhaseRequest): Promise<DiorControllerView>',
+        description: 'Block one phase, optionally applying an exact Goal control action.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for root authorization.' }, { name: 'request', description: 'phase, bounded reason, expected revision, and optional Goal action.' }],
+        returns: 'the blocked live controller view after holder drain.',
+      },
+      {
+        signature: 'async cancelPhase(agent: Agent, request: DiorPhaseControlRequest): Promise<DiorControllerView>',
+        description: 'Cancel one phase, releasing its Team task and holder-owned execution.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for root authorization.' }, { name: 'request', description: 'phase, expected revision, and optional Goal action.' }],
+        returns: 'the cancelled live controller view after holder drain.',
+      },
+      {
+        signature: '@Remote(\'updatePhaseProfile\') remoteUpdatePhaseProfile(agent: Agent, request: DiorUpdatePhaseProfileRequest): Promise<DiorControllerRemoteResult<DiorControllerView>>',
+        description: 'Update one pending phase profile through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'request', description: 'phase profile CAS request.' }],
+        returns: 'sanitized Remote result.',
+      },
+      {
+        signature: '@Remote(\'configureVerification\') remoteConfigureVerification(agent: Agent, request: DiorConfigureVerificationRequest): Promise<DiorControllerRemoteResult<DiorControllerView>>',
+        description: 'Configure HostVerify through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'request', description: 'verification CAS request.' }],
+        returns: 'sanitized Remote result.',
+      },
+      {
+        signature: '@Remote(\'startPhase\') remoteStartPhase(agent: Agent, request: Omit<DiorPhaseControlRequest, \'signal\'>): Promise<DiorControllerRemoteResult<DiorControllerView>>',
+        description: 'Start one phase through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'request', description: 'remote-safe phase start request.' }],
+        returns: 'sanitized Remote result.',
+      },
+      {
+        signature: '@Remote(\'retryPhase\') remoteRetryPhase(agent: Agent, request: Omit<DiorPhaseControlRequest, \'signal\'>): Promise<DiorControllerRemoteResult<DiorControllerView>>',
+        description: 'Retry one phase through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'request', description: 'remote-safe retry request.' }],
+        returns: 'sanitized Remote result.',
+      },
+      {
+        signature: '@Remote(\'approvePhase\') remoteApprovePhase(agent: Agent, request: Omit<DiorPhaseControlRequest, \'signal\'>): Promise<DiorControllerRemoteResult<DiorControllerView>>',
+        description: 'Approve one phase through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'request', description: 'remote-safe approval request.' }],
+        returns: 'sanitized Remote result.',
+      },
+      {
+        signature: '@Remote(\'requestChanges\') remoteRequestChanges(agent: Agent, request: Omit<DiorPhaseControlRequest, \'signal\'>): Promise<DiorControllerRemoteResult<DiorControllerView>>',
+        description: 'Request upstream changes through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'request', description: 'remote-safe changes request.' }],
+        returns: 'sanitized Remote result.',
+      },
+      {
+        signature: '@Remote(\'blockPhase\') remoteBlockPhase(agent: Agent, request: Omit<DiorBlockPhaseRequest, \'signal\'>): Promise<DiorControllerRemoteResult<DiorControllerView>>',
+        description: 'Block one phase through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'request', description: 'remote-safe block request.' }],
+        returns: 'sanitized Remote result.',
+      },
+      {
+        signature: '@Remote(\'cancelPhase\') remoteCancelPhase(agent: Agent, request: Omit<DiorPhaseControlRequest, \'signal\'>): Promise<DiorControllerRemoteResult<DiorControllerView>>',
+        description: 'Cancel one phase through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'request', description: 'remote-safe cancellation request.' }],
+        returns: 'sanitized Remote result.',
+      },
+    ],
+  },
+  {
+    key: 'diorMemory',
+    summary: 'Private Host memory service backed by the exact live Agent\'s Session log.',
+    description: 'Private Host memory service backed by the exact live Agent\'s Session log.',
+    methods: [
+      {
+        signature: 'async recall(agent: Agent, request?: MemoryRecallRequest | AbortSignal): Promise<MemoryRecallResult>',
+        description: 'Prepare a bounded recall and append its exact model-visible text to the log-only memory event stream. The returned message is not injected until a caller explicitly passes it to inject or `agent.inject()`.',
+        parameters: [{ name: 'agent', description: 'exact live Agent whose Session owns the durable event.' }, { name: 'request', description: 'optional cancellation request or direct AbortSignal.' }],
+        returns: 'source-attributed untrusted blocks and the durable context message.',
+      },
+      {
+        signature: 'async inject(agent: Agent, request?: MemoryRecallRequest | AbortSignal): Promise<MemoryRecallResult>',
+        description: 'Prepare and explicitly queue recall context for the next Agent step.',
+        parameters: [{ name: 'agent', description: 'exact live Agent receiving the context.' }, { name: 'request', description: 'optional cancellation request or direct AbortSignal.' }],
+        returns: 'the same durable recall result queued to the Agent when non-empty.',
+      },
+      {
+        signature: 'async createCandidate( agent: Agent, input: MemoryCandidateInput, signal?: AbortSignal, ): Promise<MemoryCandidateSnapshot>',
+        description: 'Create one pending learning candidate. Creation never writes a memory file.',
+        parameters: [{ name: 'agent', description: 'exact live Agent authorizing the candidate.' }, { name: 'input', description: 'bounded candidate text, fixed destination, and review origin.' }, { name: 'signal', description: 'optional cancellation boundary.' }],
+        returns: 'the pending snapshot after Session durability succeeds.',
+      },
+      {
+        signature: 'listCandidates(agent: Agent): MemoryCandidateSnapshot[]',
+        description: 'List all candidate snapshots, including terminal values retained for replay.',
+        parameters: [{ name: 'agent', description: 'Exact live Agent whose Session owns the candidates.' }],
+        returns: 'Detached candidate snapshots in durable replay order.',
+      },
+      {
+        signature: 'getCandidate(agent: Agent, request: MemoryCandidateControlRequest | MemoryCandidateIdBrand): MemoryCandidateSnapshot',
+        description: 'Return the current candidate or a typed not-found error.',
+        parameters: [{ name: 'agent', description: 'Exact live Agent whose Session owns the candidate.' }, { name: 'request', description: 'Candidate identity or compare-and-set request containing it.' }],
+        returns: 'A detached current candidate snapshot.',
+      },
+      {
+        signature: 'async acceptCandidate( agent: Agent, request: MemoryCandidateControlRequest, signal?: AbortSignal, ): Promise<MemoryCandidateSnapshot>',
+        description: 'Explicitly accept one pending or interrupted accepting candidate. The first durable edge is `accepting`; only after marker publication does `accepted` become durable. Retries and recovery inspect the marker before any write.',
+        parameters: [{ name: 'agent', description: 'exact live Agent authorizing the acceptance.' }, { name: 'request', description: 'candidate identity and expected revision.' }, { name: 'signal', description: 'optional cancellation boundary.' }],
+        returns: 'the accepted snapshot after its state event is flushed.',
+      },
+      {
+        signature: 'async rejectCandidate( agent: Agent, request: MemoryCandidateControlRequest, signal?: AbortSignal, ): Promise<MemoryCandidateSnapshot>',
+        description: 'Explicitly reject one pending candidate without touching either memory file. An interrupted accepting or accepted candidate cannot be rejected.',
+        parameters: [{ name: 'agent', description: 'exact live Agent authorizing the rejection.' }, { name: 'request', description: 'candidate identity and expected revision.' }, { name: 'signal', description: 'optional cancellation boundary.' }],
+        returns: 'the rejected snapshot after its state event is flushed.',
+      },
+      {
+        signature: 'async recover(agent: Agent, signal?: AbortSignal): Promise<MemoryCandidateSnapshot[]>',
+        description: 'Recover all durable accepting intents for one exact live Agent.',
+        parameters: [{ name: 'agent', description: 'Exact live Agent whose interrupted writes are recovered.' }, { name: 'signal', description: 'Optional cancellation boundary for the recovery pass.' }],
+        returns: 'All current candidate snapshots after recovery completes.',
+      },
+      {
+        signature: 'projection(agent: Agent): DiorMemoryProjection',
+        description: 'Build a detached client projection for one exact live Agent.',
+        parameters: [{ name: 'agent', description: 'Exact live Agent whose memory events are projected.' }],
+        returns: 'Current candidates and bounded last-recall metadata.',
+      },
+    ],
+  },
+  {
+    key: 'diorOrchestration',
+    summary: 'Dior orchestration service backed by the exact live Agent\'s root Session.',
+    description: 'Dior orchestration service backed by the exact live Agent\'s root Session.',
+    methods: [
+      {
+        signature: 'view(agent: Agent): DiorRunView | undefined',
+        description: 'Reconstruct the current run and join current owner views.',
+        parameters: [{ name: 'agent', description: 'live Agent whose root Session is the authority.' }],
+        returns: 'the durable run with current Goal/Team facts, or undefined before intent.',
+      },
+      {
+        signature: 'async start(agent: Agent, request: DiorStartRequest): Promise<DiorRunView>',
+        description: 'Begin one run after recording a durable provisioning intent.',
+        parameters: [{ name: 'agent', description: 'exact live Agent authorizing the run.' }, { name: 'request', description: 'objective, profile snapshots, optional idempotency key, and cancellation.' }],
+        returns: 'the ready run with joined owner views after every checkpoint flushes.',
+      },
+      {
+        signature: 'async resume(agent: Agent, request: DiorResumeRequest): Promise<DiorRunView>',
+        description: 'Resume a recoverable provisioning intent with an explicit CAS reference.',
+        parameters: [{ name: 'agent', description: 'exact live Agent authorizing the retry.' }, { name: 'request', description: 'expected run id/revision and cancellation signal.' }],
+        returns: 'the ready run with joined owner views after recovery.',
+      },
+      {
+        signature: '@Remote(\'view\') remoteView(agent: Agent): DiorRemoteResult<DiorRunView | null>',
+        description: 'Expose a current run through Typert while retaining sanitized business errors.',
+        parameters: [{ name: 'agent', description: 'Exact live root Agent whose run is requested.' }],
+        returns: 'The current joined run, `null` before creation, or a sanitized rejection.',
+      },
+      {
+        signature: '@Remote(\'start\') async remoteStart(agent: Agent, request: DiorRemoteStartRequest): Promise<DiorRemoteResult<DiorRunView>>',
+        description: 'Start one run through Typert while retaining sanitized business errors.',
+        parameters: [{ name: 'agent', description: 'Exact live root Agent that will own the run.' }, { name: 'request', description: 'Client-safe objective, profiles, and optional idempotency key.' }],
+        returns: 'The ready joined run or a sanitized rejection.',
+      },
+      {
+        signature: '@Remote(\'resume\') async remoteResume(agent: Agent, request: DiorRemoteResumeRequest): Promise<DiorRemoteResult<DiorRunView>>',
+        description: 'Resume one run through Typert while retaining sanitized business errors.',
+        parameters: [{ name: 'agent', description: 'Exact live root Agent that owns the interrupted run.' }, { name: 'request', description: 'Client-safe compare-and-set run reference.' }],
+        returns: 'The recovered joined run or a sanitized rejection.',
+      },
+    ],
+  },
+  {
+    key: 'diorPhaseRunner',
+    summary: 'Holder-owned phase execution service.',
+    description: 'Holder-owned phase execution service.',
+    methods: [
+      {
+        signature: 'view(agent: Agent): readonly DiorPhaseRunSnapshot[]',
+        description: 'Reconstruct current phase attempts from the exact live Agent\'s root Session.',
+        parameters: [{ name: 'agent', description: 'Exact live root Agent whose attempts are requested.' }],
+        returns: 'Detached attempts in durable event order.',
+      },
+      {
+        signature: '@Remote(\'view\') remoteView(agent: Agent): DiorPhaseRunRemoteResult<readonly DiorPhaseRunSnapshot[]>',
+        description: 'Return the Remote-safe current attempt view.',
+        parameters: [{ name: 'agent', description: 'Exact live root Agent resolved by the Typert authority boundary.' }],
+        returns: 'Detached attempts or a sanitized Remote rejection.',
+      },
+      {
+        signature: 'async start(agent: Agent, request: DiorPhaseRunRequest): Promise<DiorPhaseRunHandle>',
+        description: 'Validate, durably mark, and launch one phase attempt.',
+        parameters: [{ name: 'agent', description: 'exact live Agent authority.' }, { name: 'request', description: 'phase, task, profile, objective, input refs, and bounds.' }],
+        returns: 'holder-owned handle whose result never rejects.',
+      },
+    ],
+  },
+  {
+    key: 'diorWorktreeVerifier',
+    summary: 'Abstract Host verification seam.',
+    description: 'Abstract Host verification seam. The local provider below is the package\'s only implementation; callers receive independent worktree, artifact, and Host outcomes from verify.',
+    methods: [
+      {
+        signature: 'abstract verify(request: WorktreeVerifyRequest): Promise<WorktreeVerifyResult>',
+        description: 'Verify one exact absolute worktree and bounded artifact manifest.',
+        parameters: [{ name: 'request', description: 'immutable paths, expected identity, manifest, and signal.' }],
+        returns: 'detached independent verification outcomes; no mutation is performed.',
+      },
+    ],
+  },
+  {
     key: 'directoryPicker',
     summary: 'Abstract directory-picking service.',
     description: 'Abstract directory-picking service. Subclass, implement `capability()`, and load the subclass as a plugin — it registers as `ctx.directoryPicker` (one implementation per context; loading a second throws, cordis\' standard duplicate-service behavior). The capability object must be stable for the service lifetime: consumers may capture it across calls.',
@@ -3859,6 +4176,206 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface DiffResultView {\n    card: \'diff\';\n    title?: string;\n    diffs: FileDiff[];\n}',
   },
   {
+    name: 'DiorBlockPhaseRequest',
+    declaration: 'export interface DiorBlockPhaseRequest extends DiorPhaseControlRequest {\n    readonly reason: {\n        readonly code: string;\n        readonly message: string;\n    };\n    readonly goalAction?: \'block\' | \'pause\' | \'resume\';\n}',
+  },
+  {
+    name: 'DiorConfigureVerificationRequest',
+    declaration: 'export interface DiorConfigureVerificationRequest extends DiorControllerRef {\n    readonly verification: DiorVerificationSpec;\n}',
+  },
+  {
+    name: 'DiorControllerArtifactRef',
+    declaration: 'export interface DiorControllerArtifactRef {\n    readonly id: string;\n    readonly digest: string;\n    readonly size: number;\n}',
+  },
+  {
+    name: 'DiorControllerAttemptId',
+    declaration: 'export type DiorControllerAttemptId = Branded<\'DiorControllerAttemptId\'>;',
+  },
+  {
+    name: 'DiorControllerHandoff',
+    declaration: 'export interface DiorControllerHandoff {\n    readonly sourcePhase: DiorPhaseId;\n    readonly summary: string;\n    readonly artifacts: readonly DiorControllerArtifactRef[];\n    readonly phaseRunId?: string;\n    readonly leaderRunId?: string;\n    readonly workflowRunId?: string;\n}',
+  },
+  {
+    name: 'DiorControllerIntent',
+    declaration: 'export interface DiorControllerIntent {\n    readonly operation: \'claim\' | \'release\' | \'complete\' | \'reopen\' | \'goal-block\' | \'goal-pause\' | \'goal-resume\' | \'goal-complete\';\n    readonly phase?: DiorPhaseId;\n    readonly taskId?: TeamTaskId;\n    readonly expectedRevision?: number;\n    readonly goalRevision?: number;\n}',
+  },
+  {
+    name: 'DiorControllerMemoryCandidate',
+    declaration: 'export type DiorControllerMemoryCandidate = Pick<MemoryCandidateSnapshot, \'id\' | \'revision\' | \'file\' | \'content\' | \'contentSha256\' | \'origin\' | \'status\'>;',
+  },
+  {
+    name: 'DiorControllerMemoryCandidateControl',
+    declaration: 'export type DiorControllerMemoryCandidateControl = Pick<MemoryCandidateControlRequest, \'expectedRevision\'> & {\n    readonly candidateId: string;\n};',
+  },
+  {
+    name: 'DiorControllerMemoryCandidateInput',
+    declaration: 'export type DiorControllerMemoryCandidateInput = Pick<MemoryCandidateInput, \'content\' | \'file\' | \'target\'> & {\n    readonly origin: MemoryCandidateOrigin;\n};',
+  },
+  {
+    name: 'DiorControllerPhaseSnapshot',
+    declaration: 'export interface DiorControllerPhaseSnapshot {\n    readonly id: DiorPhaseId;\n    readonly taskId: TeamTaskId;\n    readonly profile: DiorProviderProfileSnapshot;\n    readonly status: DiorControllerPhaseStatus;\n    readonly attempts: number;\n    readonly currentAttemptId?: DiorControllerAttemptId;\n    readonly phaseRunId?: string;\n    readonly leaderRunId?: string;\n    readonly workflowRunId?: string;\n    readonly memoryEventSeq?: number;\n    readonly decision?: DiorPhaseDecision;\n    readonly summary?: string;\n    readonly outputArtifacts?: readonly DiorControllerArtifactRef[];\n    readonly handoff?: DiorControllerHandoff;\n}',
+  },
+  {
+    name: 'DiorControllerPhaseStatus',
+    declaration: 'export type DiorControllerPhaseStatus = \'pending\' | \'running\' | \'awaiting_approval\' | \'completed\' | \'changes_requested\' | \'blocked\' | \'failed\' | \'cancelled\';',
+  },
+  {
+    name: 'DiorControllerRef',
+    declaration: 'export interface DiorControllerRef {\n    readonly expectedRevision: number;\n}',
+  },
+  {
+    name: 'DiorControllerRemoteResult',
+    declaration: 'export type DiorControllerRemoteResult<T> = {\n    readonly ok: true;\n    readonly value: T;\n} | {\n    readonly ok: false;\n    readonly error: {\n        readonly code: \'dior-controller-rejected\';\n        readonly message: string;\n    };\n};',
+  },
+  {
+    name: 'DiorControllerSnapshot',
+    declaration: 'export interface DiorControllerSnapshot {\n    readonly id: string;\n    readonly revision: number;\n    readonly rootSessionId: SessionId;\n    readonly goalRef: {\n        readonly id: GoalId;\n        readonly initialRevision: number;\n    };\n    readonly profiles: {\n        readonly [Phase in DiorPhaseId]: DiorProviderProfileSnapshot;\n    };\n    readonly phases: readonly DiorControllerPhaseSnapshot[];\n    readonly verification?: DiorVerificationSpec;\n    readonly hostEvidence?: DiorHostEvidence;\n    readonly pendingIntent?: DiorControllerIntent;\n    readonly goalCompleted: boolean;\n}',
+  },
+  {
+    name: 'DiorControllerTaskCurrent',
+    declaration: 'export interface DiorControllerTaskCurrent {\n    readonly id: TeamTaskId;\n    readonly revision: number;\n    readonly status: \'pending\' | \'in_progress\' | \'completed\' | \'deleted\';\n    readonly ready: boolean;\n}',
+  },
+  {
+    name: 'DiorControllerView',
+    declaration: 'export interface DiorControllerView extends DiorControllerSnapshot {\n    readonly coreStatus: \'provisioning\' | \'ready\' | \'failed\' | \'interrupted\';\n    readonly objective: string;\n    readonly goalCurrent?: {\n        readonly id: GoalId;\n        readonly revision: number;\n        readonly phase: string;\n    };\n    readonly taskCurrent: readonly DiorControllerTaskCurrent[];\n}',
+  },
+  {
+    name: 'DiorFailure',
+    declaration: 'export interface DiorFailure {\n    readonly code: string;\n    readonly message: string;\n}',
+  },
+  {
+    name: 'DiorGoalCurrent',
+    declaration: 'export interface DiorGoalCurrent {\n    readonly id: GoalId;\n    readonly revision: number;\n    readonly phase: \'active\' | \'paused\' | \'blocked\' | \'complete\';\n}',
+  },
+  {
+    name: 'DiorGoalRef',
+    declaration: 'export interface DiorGoalRef {\n    readonly id: GoalId;\n    readonly initialRevision: number;\n}',
+  },
+  {
+    name: 'DiorHostEvidence',
+    declaration: 'export interface DiorHostEvidence {\n    readonly worktreePassed: boolean;\n    readonly artifactPassed: boolean;\n    readonly hostPassed: boolean;\n    readonly failureCodes: readonly string[];\n}',
+  },
+  {
+    name: 'DiorInputArtifactRef',
+    declaration: 'export interface DiorInputArtifactRef {\n    readonly id: string;\n    readonly digest: string;\n    readonly size: number;\n}',
+  },
+  {
+    name: 'DiorMemoryProjection',
+    declaration: 'export interface DiorMemoryProjection {\n    readonly sessionId: SessionId;\n    readonly candidates: MemoryCandidateSnapshot[];\n    readonly lastRecall?: Omit<DiorMemoryRecallEvent, \'content\' | \'sources\'> & {\n        readonly sourceFiles: MemoryFileName[];\n    };\n}',
+  },
+  {
+    name: 'DiorMemoryRecallEvent',
+    declaration: 'export interface DiorMemoryRecallEvent {\n    readonly version: 1;\n    readonly sessionId: SessionId;\n    readonly root: string;\n    readonly content: string;\n    readonly contentBytes: number;\n    readonly contentSha256: string;\n    readonly sources: MemorySourceRecord[];\n}',
+  },
+  {
+    name: 'DiorPhaseArtifactSnapshot',
+    declaration: 'export interface DiorPhaseArtifactSnapshot extends DiorInputArtifactRef {\n}',
+  },
+  {
+    name: 'DiorPhaseControlRequest',
+    declaration: 'export interface DiorPhaseControlRequest extends DiorControllerRef {\n    readonly phase: DiorPhaseId;\n    readonly signal?: AbortSignal;\n    readonly goalAction?: \'block\' | \'pause\' | \'resume\';\n}',
+  },
+  {
+    name: 'DiorPhaseDecision',
+    declaration: 'export type DiorPhaseDecision = \'pass\' | \'changes_requested\' | \'blocked\';',
+  },
+  {
+    name: 'DiorPhaseRunBounds',
+    declaration: 'export interface DiorPhaseRunBounds {\n    readonly maxLeaderOutputBytes?: number;\n    readonly maxWorkflowScriptBytes?: number;\n    readonly maxWorkflowArgsBytes?: number;\n    readonly maxWorkflowResultBytes?: number;\n    readonly maxWorkflowItems?: number;\n    readonly maxTotalAgents?: number;\n}',
+  },
+  {
+    name: 'DiorPhaseRunFailure',
+    declaration: 'export interface DiorPhaseRunFailure {\n    readonly code: string;\n    readonly message: string;\n}',
+  },
+  {
+    name: 'DiorPhaseRunHandle',
+    declaration: 'export interface DiorPhaseRunHandle {\n    readonly id: DiorPhaseRunId;\n    readonly attemptId: string;\n    readonly result: Promise<DiorPhaseRunResult>;\n    cancel(reason?: string): void;\n    dispose(): Promise<void>;\n}',
+  },
+  {
+    name: 'DiorPhaseRunRemoteResult',
+    declaration: 'export type DiorPhaseRunRemoteResult<T> = {\n    readonly ok: true;\n    readonly value: T;\n} | {\n    readonly ok: false;\n    readonly error: {\n        readonly code: \'dior-phase-rejected\';\n        readonly message: string;\n    };\n};',
+  },
+  {
+    name: 'DiorPhaseRunRequest',
+    declaration: 'export interface DiorPhaseRunRequest {\n    readonly phase: DiorPhaseId;\n    readonly taskId: TeamTaskId;\n    readonly attemptId?: string;\n    readonly objective: string;\n    readonly profile: DiorProviderProfileSnapshot;\n    readonly artifactRefs?: readonly DiorInputArtifactRef[];\n    readonly bounds?: DiorPhaseRunBounds;\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'DiorPhaseRunResult',
+    declaration: 'export interface DiorPhaseRunResult {\n    readonly run: DiorPhaseRunSnapshot;\n    readonly value?: unknown;\n}',
+  },
+  {
+    name: 'DiorPhaseRunSnapshot',
+    declaration: 'export interface DiorPhaseRunSnapshot {\n    readonly id: DiorPhaseRunId;\n    readonly revision: number;\n    readonly rootSessionId: SessionId;\n    readonly phase: DiorPhaseId;\n    readonly taskId: TeamTaskId;\n    readonly attemptId: string;\n    readonly profile: DiorProviderProfileSnapshot;\n    readonly bounds: DiorResolvedPhaseRunBounds;\n    readonly objectiveText: string;\n    readonly objective: DiorPhaseValueDigest;\n    readonly artifactRefs: readonly DiorPhaseArtifactSnapshot[];\n    readonly status: \'running\' | \'completed\' | \'failed\' | \'cancelled\';\n    readonly leaderRunId?: SessionId;\n    readonly workflowRunId?: string;\n    readonly stopReason?: string;\n    readonly result?: DiorPhaseValueDigest;\n    readonly failure?: DiorPhaseRunFailure;\n}',
+  },
+  {
+    name: 'DiorPhaseSnapshot',
+    declaration: 'export interface DiorPhaseSnapshot {\n    readonly id: DiorPhaseId;\n    readonly taskId?: TeamTaskId;\n}',
+  },
+  {
+    name: 'DiorPhaseValueDigest',
+    declaration: 'export interface DiorPhaseValueDigest {\n    readonly digest: string;\n    readonly size: number;\n}',
+  },
+  {
+    name: 'DiorProviderProfileMap',
+    declaration: 'export type DiorProviderProfileMap = {\n    readonly [Phase in DiorPhaseId]: DiorProviderProfileSnapshot;\n};',
+  },
+  {
+    name: 'DiorRemoteResult',
+    declaration: 'export type DiorRemoteResult<T> = {\n    readonly ok: true;\n    readonly value: T;\n} | {\n    readonly ok: false;\n    readonly error: {\n        readonly code: \'dior-rejected\';\n        readonly message: string;\n    };\n};',
+  },
+  {
+    name: 'DiorRemoteResumeRequest',
+    declaration: 'export interface DiorRemoteResumeRequest {\n    readonly ref: DiorRunRef;\n}',
+  },
+  {
+    name: 'DiorRemoteStartRequest',
+    declaration: 'export interface DiorRemoteStartRequest {\n    readonly objective: string;\n    readonly profiles: DiorProviderProfileMap;\n    readonly idempotencyKey?: string;\n}',
+  },
+  {
+    name: 'DiorResolvedPhaseRunBounds',
+    declaration: 'export interface DiorResolvedPhaseRunBounds {\n    readonly maxLeaderOutputBytes: number;\n    readonly maxWorkflowScriptBytes: number;\n    readonly maxWorkflowArgsBytes: number;\n    readonly maxWorkflowResultBytes: number;\n    readonly maxWorkflowItems: number;\n    readonly maxTotalAgents: number;\n}',
+  },
+  {
+    name: 'DiorResumeRequest',
+    declaration: 'export interface DiorResumeRequest {\n    readonly ref: DiorRunRef;\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'DiorRunId',
+    declaration: 'export type DiorRunId = Branded<\'DiorRunId\'>;',
+  },
+  {
+    name: 'DiorRunRef',
+    declaration: 'export interface DiorRunRef {\n    readonly id: DiorRunId;\n    readonly revision: number;\n}',
+  },
+  {
+    name: 'DiorRunSnapshot',
+    declaration: 'export interface DiorRunSnapshot extends DiorRunRef {\n    readonly revision: number;\n    readonly rootSessionId: SessionId;\n    readonly objective: string;\n    readonly idempotencyKey: string;\n    readonly status: DiorRunStatus;\n    readonly goal?: DiorGoalRef;\n    readonly phases: readonly DiorPhaseSnapshot[];\n    readonly profiles: DiorProviderProfileMap;\n    readonly failure?: DiorFailure;\n}',
+  },
+  {
+    name: 'DiorRunStatus',
+    declaration: 'export type DiorRunStatus = \'provisioning\' | \'ready\' | \'failed\' | \'interrupted\';',
+  },
+  {
+    name: 'DiorRunView',
+    declaration: 'export interface DiorRunView extends DiorRunSnapshot {\n    readonly goalCurrent?: DiorGoalCurrent;\n    readonly taskCurrent: readonly DiorTaskCurrent[];\n}',
+  },
+  {
+    name: 'DiorStartRequest',
+    declaration: 'export interface DiorStartRequest {\n    readonly objective: string;\n    readonly profiles: DiorProviderProfileMap;\n    readonly idempotencyKey?: string;\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'DiorTaskCurrent',
+    declaration: 'export interface DiorTaskCurrent {\n    readonly id: TeamTaskId;\n    readonly revision: number;\n    readonly status: \'pending\' | \'in_progress\' | \'completed\' | \'deleted\';\n}',
+  },
+  {
+    name: 'DiorUpdatePhaseProfileRequest',
+    declaration: 'export interface DiorUpdatePhaseProfileRequest extends DiorControllerRef {\n    readonly phase: DiorPhaseId;\n    readonly profile: DiorProviderProfileSnapshot;\n}',
+  },
+  {
+    name: 'DiorVerificationSpec',
+    declaration: 'export interface DiorVerificationSpec {\n    readonly workspacePath: string;\n    readonly worktreePath: string;\n    readonly expected: {\n        readonly repoIdentity: string;\n        readonly head: string;\n        readonly branch: string | null;\n    };\n    readonly artifacts: readonly {\n        readonly relativePath: string;\n        readonly size: number;\n        readonly sha256: string;\n    }[];\n}',
+  },
+  {
     name: 'DirectoryEntry',
     declaration: 'export interface DirectoryEntry {\n    name: string;\n    path: string;\n    hidden: boolean;\n}',
   },
@@ -4081,6 +4598,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'GrantRecord',
     declaration: 'export interface GrantRecord {\n    readonly kind: \'grant\';\n    readonly payload: unknown;\n}',
+  },
+  {
+    name: 'HostVerification',
+    declaration: 'export interface HostVerification {\n    readonly passed: boolean;\n    readonly available: boolean;\n    readonly failures: readonly WorktreeVerificationFailure[];\n}',
   },
   {
     name: 'ImageAttachmentLimits',
@@ -4341,6 +4862,54 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ManualCompactAgentContext',
     declaration: 'export interface ManualCompactAgentContext extends CompactionAgentContext {\n    runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T>;\n}',
+  },
+  {
+    name: 'MemoryCandidateControlRequest',
+    declaration: 'export interface MemoryCandidateControlRequest {\n    readonly candidateId?: MemoryCandidateId;\n    readonly id?: MemoryCandidateId;\n    readonly expectedRevision: number;\n}',
+  },
+  {
+    name: 'MemoryCandidateId',
+    declaration: 'export type MemoryCandidateId = Branded<\'MemoryCandidateId\'>;',
+  },
+  {
+    name: 'MemoryCandidateInput',
+    declaration: 'export interface MemoryCandidateInput {\n    readonly content: string;\n    readonly file?: MemoryFileName;\n    readonly target?: MemoryFileName;\n    readonly origin?: MemoryCandidateOrigin;\n}',
+  },
+  {
+    name: 'MemoryCandidateOrigin',
+    declaration: 'export type MemoryCandidateOrigin = \'review\' | \'host_verify\';',
+  },
+  {
+    name: 'MemoryCandidateSnapshot',
+    declaration: 'export interface MemoryCandidateSnapshot {\n    readonly id: MemoryCandidateId;\n    readonly revision: number;\n    readonly file: MemoryFileName;\n    readonly content: string;\n    readonly contentSha256: string;\n    readonly origin: MemoryCandidateOrigin;\n    readonly status: MemoryCandidateStatus;\n}',
+  },
+  {
+    name: 'MemoryCandidateStatus',
+    declaration: 'export type MemoryCandidateStatus = \'pending\' | \'accepting\' | \'accepted\' | \'rejected\';',
+  },
+  {
+    name: 'MemoryFileName',
+    declaration: 'export type MemoryFileName = \'MEMORY.md\' | \'USER.md\';',
+  },
+  {
+    name: 'MemoryRecallBlock',
+    declaration: 'export interface MemoryRecallBlock {\n    readonly type: \'text\';\n    readonly text: string;\n    readonly trust: \'untrusted\';\n    readonly provenance: MemorySourceAttribution;\n}',
+  },
+  {
+    name: 'MemoryRecallRequest',
+    declaration: 'export interface MemoryRecallRequest {\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'MemoryRecallResult',
+    declaration: 'export interface MemoryRecallResult {\n    readonly blocks: MemoryRecallBlock[];\n    readonly content: string;\n    readonly message: UserMessage;\n    readonly sources: MemorySourceRecord[];\n    readonly event: DiorMemoryRecallEvent;\n}',
+  },
+  {
+    name: 'MemorySourceAttribution',
+    declaration: 'export interface MemorySourceAttribution {\n    readonly file: MemoryFileName;\n    readonly path: string;\n    readonly bytes: number;\n    readonly sha256: string;\n    readonly truncated: boolean;\n}',
+  },
+  {
+    name: 'MemorySourceRecord',
+    declaration: 'export interface MemorySourceRecord {\n    readonly file: MemoryFileName;\n    readonly path: string;\n    readonly content: string;\n    readonly bytes: number;\n    readonly sha256: string;\n    readonly truncated: boolean;\n}',
   },
   {
     name: 'Message',
@@ -5347,8 +5916,12 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type StreamChunk = {\n    type: \'block-start\';\n    index: number;\n    blockType: ContentBlockType;\n} | {\n    type: \'text-delta\';\n    index: number;\n    text: string;\n} | {\n    type: \'reasoning-delta\';\n    index: number;\n    text: string;\n} | {\n    type: \'tool-call-delta\';\n    index: number;\n    id: ToolCallId;\n    name?: string;\n    argumentsDelta: string;\n} | {\n    type: \'block-end\';\n    index: number;\n    block: ContentBlock;\n} | {\n    type: \'usage\';\n    usage: TokenUsage;\n} | {\n    type: \'finish\';\n    reason: FinishReason;\n    replayState?: ReplayEnvelope;\n};',
   },
   {
+    name: 'SubagentAgentOptionKey',
+    declaration: 'export type SubagentAgentOptionKey = \'provider\' | \'model\' | \'reasoningEffort\' | \'maxTokens\';',
+  },
+  {
     name: 'SubagentCapabilities',
-    declaration: 'export interface SubagentCapabilities {\n    readonly agentOptions: boolean;\n    readonly outputSchema: boolean;\n    readonly depthLimit: boolean;\n    readonly toolFilter: boolean;\n    readonly persona: boolean;\n}',
+    declaration: 'export interface SubagentCapabilities {\n    readonly agentOptions: boolean;\n    readonly supportedAgentOptions?: readonly SubagentAgentOptionKey[];\n    readonly outputSchema: boolean;\n    readonly depthLimit: boolean;\n    readonly toolFilter: boolean;\n    readonly persona: boolean;\n}',
   },
   {
     name: 'SubagentCatalog',
@@ -6109,6 +6682,50 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'WorkspaceView',
     declaration: 'export interface WorkspaceView {\n    readonly workspaceId: WorkspaceId;\n    readonly path: string;\n    readonly title: string;\n    readonly sessionIds: readonly SessionId[];\n    readonly createdAt: string;\n    readonly updatedAt: string;\n}',
+  },
+  {
+    name: 'WorktreeArtifactManifestEntry',
+    declaration: 'export interface WorktreeArtifactManifestEntry {\n    readonly relativePath: string;\n    readonly size: number;\n    readonly sha256: string;\n}',
+  },
+  {
+    name: 'WorktreeArtifactVerification',
+    declaration: 'export interface WorktreeArtifactVerification {\n    readonly passed: boolean;\n    readonly entries: readonly WorktreeArtifactVerificationEntry[];\n    readonly failures: readonly WorktreeVerificationFailure[];\n}',
+  },
+  {
+    name: 'WorktreeArtifactVerificationEntry',
+    declaration: 'export interface WorktreeArtifactVerificationEntry {\n    readonly relativePath: string;\n    readonly size?: number;\n    readonly sha256?: string;\n    readonly passed: boolean;\n}',
+  },
+  {
+    name: 'WorktreeDiffCheck',
+    declaration: 'export interface WorktreeDiffCheck {\n    readonly passed: boolean;\n    readonly checkPassed: boolean;\n    readonly paths: readonly string[];\n    readonly unexpectedPaths: readonly string[];\n}',
+  },
+  {
+    name: 'WorktreeExpectedIdentity',
+    declaration: 'export interface WorktreeExpectedIdentity {\n    readonly repoIdentity: string;\n    readonly head: string;\n    readonly branch: string | null;\n}',
+  },
+  {
+    name: 'WorktreeIdentity',
+    declaration: 'export interface WorktreeIdentity {\n    readonly topLevel: string;\n    readonly repoIdentity: string;\n    readonly gitDir: string;\n    readonly head: string;\n    readonly branch: string | null;\n    readonly detached: boolean;\n}',
+  },
+  {
+    name: 'WorktreeVerification',
+    declaration: 'export interface WorktreeVerification {\n    readonly passed: boolean;\n    readonly identity: WorktreeIdentity | null;\n    readonly clean: boolean | null;\n    readonly diff: WorktreeDiffCheck | null;\n    readonly failures: readonly WorktreeVerificationFailure[];\n}',
+  },
+  {
+    name: 'WorktreeVerificationErrorCode',
+    declaration: 'export type WorktreeVerificationErrorCode = \'invalid-input\' | \'path-not-absolute\' | \'path-traversal\' | \'path-outside-root\' | \'execution-world-mismatch\' | \'git-executable-invalid\' | \'unsafe-git-config\' | \'repo-identity-unavailable\' | \'no-follow-unavailable\' | \'host-state-changed\' | \'artifact-path-invalid\' | \'workspace-unavailable\' | \'worktree-unavailable\' | \'worktree-symlink\' | \'not-repository\' | \'repo-identity-mismatch\' | \'top-level-mismatch\' | \'head-mismatch\' | \'branch-mismatch\' | \'detached-mismatch\' | \'git-failed\' | \'git-spawn-failed\' | \'output-overflow\' | \'git-output-invalid\' | \'diff-check-failed\' | \'diff-mismatch\' | \'artifact-missing\' | \'artifact-symlink\' | \'artifact-outside-root\' | \'artifact-not-regular\' | \'artifact-too-large\' | \'artifact-size-mismatch\' | \'artifact-digest-mismatch\' | \'artifact-read-failed\' | \'artifact-changed\' | \'host-unavailable\' | \'cancelled\' | \'timeout\' | \'quiescence-timeout\' | \'not-checked\';',
+  },
+  {
+    name: 'WorktreeVerificationFailure',
+    declaration: 'export interface WorktreeVerificationFailure {\n    readonly code: WorktreeVerificationErrorCode;\n    readonly message: string;\n}',
+  },
+  {
+    name: 'WorktreeVerifyRequest',
+    declaration: 'export interface WorktreeVerifyRequest {\n    readonly workspacePath: string;\n    readonly worktreePath: string;\n    readonly expected: WorktreeExpectedIdentity;\n    readonly artifacts: readonly WorktreeArtifactManifestEntry[];\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'WorktreeVerifyResult',
+    declaration: 'export interface WorktreeVerifyResult {\n    readonly ok: boolean;\n    readonly readOnly: true;\n    readonly worktree: WorktreeVerification;\n    readonly artifact: WorktreeArtifactVerification;\n    readonly host: HostVerification;\n}',
   },
 ]
 
