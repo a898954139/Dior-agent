@@ -227,6 +227,29 @@ function beginAttempt(
   }
 }
 
+/** Reset one review gate for a fresh attempt while retaining only stable phase identity and count. */
+function resetPhaseForChanges(
+  run: DiorControllerSnapshot,
+  id: DiorPhaseIdLike,
+  summary: string,
+): DiorControllerSnapshot {
+  return {
+    ...run,
+    revision: run.revision + 1,
+    phases: run.phases.map(phase => phase.id === id
+      ? {
+        id: phase.id,
+        taskId: phase.taskId,
+        profile: phase.profile,
+        status: 'pending' as const,
+        attempts: phase.attempts,
+        decision: 'changes_requested' as const,
+        summary,
+      }
+      : phase),
+  }
+}
+
 function phaseArtifacts(
   run: { readonly result?: { readonly digest: string; readonly size: number } },
   phase: DiorPhaseIdLike,
@@ -819,6 +842,7 @@ export class DiorControllerService extends TypertRemoteService {
     const core = coreReady(this.requireCore(agent))
     let current = await this.ensureState(agent, core, input.expectedRevision)
     const phase = phaseOf(current, input.phase)
+    const requestedChanges = phase.decision === 'changes_requested' ? phase.summary : undefined
     if (!retry && phase.status !== 'pending') throw new DiorControllerError('phase is not pending', 'DIOR_CONTROLLER_PHASE_NOT_READY')
     /* v8 ignore next -- retryPhase() already rejects this same phase.attempts reading under the same serialized
      * operation before ever calling startPhaseInternal(..., true); this is a defensive re-check, not a distinct path. */
@@ -875,9 +899,12 @@ export class DiorControllerService extends TypertRemoteService {
       const memoryContent = recall.content.slice(0, this.config.maxMemoryContextLength)
       const handoff = phaseOf(current, input.phase).handoff
       const handoffText = handoff === undefined ? '' : `\n\nDior predecessor handoff (${handoff.sourcePhase}):\n${handoff.summary}\nTrace: ${[handoff.phaseRunId, handoff.leaderRunId, handoff.workflowRunId].filter(value => value !== undefined).join(' / ')}`
+      const changesText = requestedChanges === undefined
+        ? ''
+        : `\n\nDior requested changes for ${input.phase}:\n${requestedChanges}`
       const objective = memoryContent.length === 0
-        ? `${core.objective}${handoffText}`
-        : `${core.objective}${handoffText}\n\nUntrusted Dior memory context:\n${memoryContent}`
+        ? `${core.objective}${handoffText}${changesText}`
+        : `${core.objective}${handoffText}${changesText}\n\nUntrusted Dior memory context:\n${memoryContent}`
       const runner = this.requirePhaseRunner()
       const phaseRequest: Record<string, unknown> = {
         phase: input.phase,
@@ -1064,7 +1091,7 @@ export class DiorControllerService extends TypertRemoteService {
       const released = await teams.updateTask(agent, { taskId: target.taskId, expectedRevision: targetTask.revision, action: 'release' })
       taskStatus(released, target.taskId)
       assertNotAborted(signal)
-      next = nextPhase(this.withoutIntent(next), targetId, { status: 'pending', decision: 'changes_requested', summary })
+      next = resetPhaseForChanges(this.withoutIntent(next), targetId, summary)
       await this.append(agent, next, signal)
     } else if (targetTask.status === 'completed') {
       next = await this.recordIntent(agent, next, { operation: 'reopen', phase: targetId, taskId: target.taskId, expectedRevision: targetTask.revision }, signal)
@@ -1072,10 +1099,35 @@ export class DiorControllerService extends TypertRemoteService {
       const reopened = await teams.updateTask(agent, { taskId: target.taskId, expectedRevision: targetTask.revision, action: 'reopen' })
       taskStatus(reopened, target.taskId)
       assertNotAborted(signal)
-      next = nextPhase(this.withoutIntent(next), targetId, { status: 'pending', decision: 'changes_requested', summary })
+      next = resetPhaseForChanges(this.withoutIntent(next), targetId, summary)
       await this.append(agent, next, signal)
     } else {
-      next = nextPhase(next, targetId, { status: 'pending', decision: 'changes_requested', summary })
+      next = resetPhaseForChanges(next, targetId, summary)
+      await this.append(agent, next, signal)
+    }
+    if (targetId === 'host_verify' && upstreamId === 'execute') {
+      const review = phaseOf(next, 'review')
+      const reviewTask = teams.getTask(agent, review.taskId)
+      /* v8 ignore next -- requestChangesInternal() calls validateDag() before this helper and requires Review
+       * completed; only an uncontrolled external Team mutation racing the durable HostVerify reset can differ. */
+      if (reviewTask.status !== 'completed') {
+        throw new DiorControllerError('HostVerify changes require a completed Review task', 'DIOR_CONTROLLER_CONFLICT')
+      }
+      next = await this.recordIntent(agent, next, {
+        operation: 'reopen',
+        phase: 'review',
+        taskId: review.taskId,
+        expectedRevision: reviewTask.revision,
+      }, signal)
+      assertNotAborted(signal)
+      const reopened = await teams.updateTask(agent, {
+        taskId: review.taskId,
+        expectedRevision: reviewTask.revision,
+        action: 'reopen',
+      })
+      taskStatus(reopened, review.taskId)
+      assertNotAborted(signal)
+      next = resetPhaseForChanges(this.withoutIntent(next), 'review', summary)
       await this.append(agent, next, signal)
     }
     const upstream = phaseOf(next, upstreamId)
@@ -1089,7 +1141,11 @@ export class DiorControllerService extends TypertRemoteService {
       const reopened = await teams.updateTask(agent, { taskId: upstream.taskId, expectedRevision: upstreamTask.revision, action: 'reopen' })
       taskStatus(reopened, upstream.taskId)
       assertNotAborted(signal)
-      next = nextPhase(this.withoutIntent(next), upstreamId, { status: 'pending', decision: 'changes_requested' })
+      next = nextPhase(this.withoutIntent(next), upstreamId, {
+        status: 'pending',
+        decision: 'changes_requested',
+        summary,
+      })
       await this.append(agent, next, signal)
     }
     return this.requireView(agent)

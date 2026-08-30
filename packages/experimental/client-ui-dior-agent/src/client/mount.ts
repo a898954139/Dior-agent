@@ -97,7 +97,12 @@ function registerUi(ctx: ClientContext): void {
   }, DiorKanban))
 }
 
-/** Mount the generated controller contribution before registering the UI. */
+/**
+ * Mount the generated controller contribution before registering the UI.
+ * @param ctx - browser client context that owns slots and remotes.
+ * @param contribution - Typert remote contribution generated for Dior control.
+ * @returns disposer that unmounts both the UI and remote contribution.
+ */
 export async function mountDiorAgentUi(
   ctx: ClientContext,
   contribution: TypertRemoteContribution,

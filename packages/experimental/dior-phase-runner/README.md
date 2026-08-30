@@ -23,9 +23,9 @@ English | [中文](README.zh.md)
 <a id="use-this-package"></a>
 ## Use this package
 
-The service exposes `ctx.diorPhaseRunner`. A start validates every field before touching the Session or provider registry, appends a log-only `dior/phase-run` start event, and requires a successful Session flush. It starts one bounded leader through `ctx.subagents.start(profile.providerName, ...)`, forwarding only the per-run model and reasoning effort, then parses the leader's final text as strict JSON with exactly `{ meta, script, args }`. Markdown fences, trailing prose, unknown workflow keys, cycles, and byte/item-limit violations are rejected before `ctx.workflowEngine.start`.
+The service exposes `ctx.diorPhaseRunner`. A start validates every field before touching the Session or provider registry, appends a log-only `dior/phase-run` start event, and requires a successful Session flush. It starts one bounded leader through `ctx.subagents.start(profile.providerName, ...)`, using the selected model at low reasoning effort to generate the workflow. The leader's final text must contain exactly `{ meta, script, args }`; one `json` fence is tolerated, while surrounding prose, unknown workflow keys, cycles, and byte/item-limit violations are rejected before `ctx.workflowEngine.start`.
 
-The workflow receives the same provider, parent Agent, cancellation signal, and `maxTotalAgents` bound. Leader and workflow handles are always disposed to quiescence. The returned holder-owned handle exposes `result`, `cancel()`, and `dispose()`; no Team task mutation, retry, or second scheduler is introduced.
+The workflow receives the same provider, the phase-selected model and reasoning effort as child defaults, the parent Agent, cancellation signal, and `maxTotalAgents` bound. The generated workflow and every child are constrained to the current phase contract, and the workflow returns only a decision plus a concise bounded summary. Leader and workflow handles are always disposed to quiescence. The returned holder-owned handle exposes `result`, `cancel()`, and `dispose()`; no Team task mutation, retry, or second scheduler is introduced.
 
 Durable events retain bounded phase/task/attempt identities, the exact bounded objective/context text used in the leader prompt (and therefore must not carry secrets), provider profile snapshots, stop reasons, artifact digest/size metadata, and result digest/size metadata. Workflow scripts, arguments, and result values are not copied into the Session log. `view()` strictly replays the root-scoped event stream, and the optional `diorPhaseRuns` Session projection applies the same transition/CAS rules and ignores foreign or malformed events.
 
@@ -38,7 +38,7 @@ Durable events retain bounded phase/task/attempt identities, the exact bounded o
 
 #### What the model sees
 
-The leader receives one model turn using the selected provider, model, reasoning effort, and the bounded objective/context text `start()` composed into its prompt. Its final text must parse as strict JSON `{ meta, script, args }`; anything else is rejected before `ctx.workflowEngine.start`.
+The leader receives one model turn using the selected provider and model at low reasoning effort, plus the bounded objective/context text and complete phase/workflow contract composed by `start()`. Its final text must be raw strict JSON `{ meta, script, args }` or one `json` fence containing only that object; prose is rejected before `ctx.workflowEngine.start`.
 
 #### Token effect
 
@@ -52,7 +52,7 @@ No runner-managed KV-cache behavior; provider and Session authorities own reques
 
 #### What the model sees
 
-Provider-owned child agents started by `ctx.workflowEngine.start` use the workflow engine's normal `agent()` semantics and the requested `maxTotalAgents` cap; each child's model-visible request is composed by the workflow engine and its provider.
+Provider-owned child agents started by `ctx.workflowEngine.start` use the workflow engine's normal `agent()` semantics, the phase-selected provider/model/reasoning defaults, and the requested `maxTotalAgents` cap. The prompt confines them to the current phase and requires a concise outcome summary with at most 512 characters of actionable child feedback.
 
 #### Token effect
 

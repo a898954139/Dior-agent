@@ -95,6 +95,7 @@ describe('Dior controller validation', () => {
 
   it('covers result, candidate, artifact, and diagnostic sanitization', () => {
     expect(resolveDecision({ decision: 'pass', summary: 'done' }, 10).decision).toBe('pass')
+    expect(resolveDecision({ decision: 'pass', summary: 'x'.repeat(20) }, 10).summary).toBe('x'.repeat(10))
     for (const decision of ['changes_requested', 'blocked'] as const) expect(resolveDecision({ decision, summary: 'done' }, 10).decision).toBe(decision)
     invalid(() => resolveDecision(null, 10))
     invalid(() => resolveDecision({ decision: 'bad', summary: 'done' }, 10))

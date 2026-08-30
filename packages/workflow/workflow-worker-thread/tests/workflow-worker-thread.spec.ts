@@ -5,6 +5,7 @@ import type { Worker } from 'node:worker_threads'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import type { SubagentCapabilities, SubagentProvider, SubagentResult, SubagentRun, SubagentStartRequest } from '@deepseek-ai/dsh-subagent'
 import type { WorkflowMeta, WorkflowResult, WorkflowResultInfo, WorkflowRun, WorkflowRunInfo } from '@deepseek-ai/dsh-workflow'
@@ -297,6 +298,49 @@ describe('dsh-workflow-worker-thread', { timeout: 120_000 }, () => {
       expect(provider.runs).toHaveLength(1)
     })
 
+    it('applies run-level model and reasoning defaults to children while preserving script overrides', async () => {
+      const { ctx, parent, provider } = await setup()
+      const defaulted = ctx.workflowEngine.start({
+        ...scripted("return await agent('use phase defaults')"),
+        parent,
+        subagentModel: 'phase-model',
+        subagentReasoningEffort: ReasoningEffortId('max'),
+      })
+      await defaulted.result
+      await defaulted.dispose()
+      expect(provider.runs[0]?.request.agentOptions).toEqual({
+        model: 'phase-model',
+        reasoningEffort: 'max',
+      })
+
+      const overridden = ctx.workflowEngine.start({
+        ...scripted("return await agent('override phase defaults', { model: 'child-model', reasoningEffort: 'low' })"),
+        parent,
+        subagentModel: 'phase-model',
+        subagentReasoningEffort: ReasoningEffortId('max'),
+      })
+      await overridden.result
+      await overridden.dispose()
+      expect(provider.runs[1]?.request.agentOptions).toEqual({
+        model: 'child-model',
+        reasoningEffort: 'low',
+      })
+
+      const providerOnly = ctx.workflowEngine.start({
+        ...scripted("return await agent('keep phase defaults', { provider: 'alternate' })"),
+        parent,
+        subagentModel: 'phase-model',
+        subagentReasoningEffort: ReasoningEffortId('max'),
+      })
+      await providerOnly.result
+      await providerOnly.dispose()
+      expect(provider.runs[2]?.request.agentOptions).toEqual({
+        provider: 'alternate',
+        model: 'phase-model',
+        reasoningEffort: 'max',
+      })
+    })
+
     it('rejects invalid start-request provider routes before publishing a run', async () => {
       const { ctx, parent } = await setup()
       let starts = 0
@@ -323,6 +367,46 @@ describe('dsh-workflow-worker-thread', { timeout: 120_000 }, () => {
         'no subagent provider registered for "missing"',
       ])
       expect(starts).toBe(0)
+    })
+
+    it('rejects empty or non-normalized run-level child defaults before publishing a run', async () => {
+      const { ctx, parent } = await setup()
+      let starts = 0
+      ctx.on('workflow/start', () => { starts += 1 })
+      const requests = [
+        { subagentModel: '' },
+        { subagentReasoningEffort: ReasoningEffortId(' max ') },
+      ] as const
+      const messages: string[] = []
+      for (const request of requests) {
+        try {
+          ctx.workflowEngine.start({
+            ...scripted("return 'must not start'"),
+            parent,
+            ...request,
+          })
+        } catch (error: unknown) {
+          messages.push(error instanceof Error ? error.message : '')
+        }
+      }
+      expect(messages).toEqual([
+        'workflow subagentModel must be a non-empty normalized string',
+        'workflow subagentReasoningEffort must be a non-empty normalized string',
+      ])
+      expect(starts).toBe(0)
+    })
+
+    it('resolves the configured automatic child-concurrency default when a run starts', async () => {
+      const { ctx, parent } = await setup({ config: { maxConcurrentAgents: 0 } })
+      const handle = ctx.workflowEngine.start({
+        ...scripted("return 'automatic concurrency'"),
+        parent,
+      })
+      await expect(handle.result).resolves.toMatchObject({
+        stopReason: 'completed',
+        value: 'automatic concurrency',
+      })
+      await handle.dispose()
     })
 
     it('rejects invalid per-run total-agent caps before publishing a run', async () => {

@@ -20,7 +20,13 @@ export interface DiorKanbanCard {
   readonly column: DiorColumnId
 }
 
-/** Map a controller phase to the board column without changing domain state. */
+/**
+ * Map a controller phase to the board column without changing domain state.
+ * @param phase - controller phase snapshot to place.
+ * @param task - optional current Team task for the phase.
+ * @param dependencyComplete - whether the previous phase and task are complete.
+ * @returns stable board column id for the phase.
+ */
 export function columnForPhase(
   phase: DiorControllerPhaseSnapshot,
   task: DiorControllerTaskCurrent | undefined,
@@ -48,7 +54,11 @@ export function columnForPhase(
   }
 }
 
-/** Derive all board cards from the authoritative controller view. */
+/**
+ * Derive all board cards from the authoritative controller view.
+ * @param view - authoritative Dior controller projection.
+ * @returns ordered cards with their computed board columns.
+ */
 export function buildKanbanCards(view: DiorControllerView): readonly DiorKanbanCard[] {
   const tasks = new Map(view.taskCurrent.map(task => [task.id, task]))
   return view.phases.map((phase, index) => {
@@ -70,7 +80,11 @@ export function buildKanbanCards(view: DiorControllerView): readonly DiorKanbanC
   })
 }
 
-/** Group board cards in fixed display order, retaining phase order in each column. */
+/**
+ * Group board cards in fixed display order, retaining phase order in each column.
+ * @param view - authoritative Dior controller projection.
+ * @returns cards grouped by fixed board column id.
+ */
 export function groupKanbanCards(view: DiorControllerView): Readonly<Record<DiorColumnId, readonly DiorKanbanCard[]>> {
   const groups = Object.fromEntries(DIOR_COLUMNS.map(column => [column, [] as DiorKanbanCard[]])) as Record<DiorColumnId, DiorKanbanCard[]>
   for (const card of buildKanbanCards(view)) groups[card.column].push(card)

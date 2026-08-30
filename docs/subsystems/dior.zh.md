@@ -20,7 +20,7 @@ core service 只 provision 可恢复状态：它创建一个 Goal 和五个有�
 
 controller 是 provisioning 之后的 mutation surface。每次写入都使用 exact live Agent 和 root-Session compare-and-set revision。它会 claim 与 release Team task，向 memory 请求带来源归因的 untrusted context，把一个有界 attempt 委托给 phase runner，记录 phase decision，并且只有在五个 Team task 都完成且 HostVerify 通过后才完成 Goal。
 
-phase runner 负责一个 phase attempt 的 execution mechanics，而不是 policy。它记录有界输入 metadata，通过现有 Subagent service 启动 leader，只接受严格 JSON workflow output，启动 Workflow Engine，并返回 holder-owned handle。Team status、retry、approval 与 phase readiness 都仍由 controller 负责。
+phase runner 负责一个 phase attempt 的 execution mechanics，而不是 policy。它记录有界输入 metadata，通过现有 Subagent service 启动 low-effort workflow-generating leader，接受 raw strict JSON 或单一且不含 prose 的 `json` fence，并使用 phase-selected provider、model 与 reasoning effort 作为 child default 启动 Workflow Engine。Team status、retry、approval 与 phase readiness 都仍由 controller 负责。
 
 Memory 与 Host verification 是旁路能力。Memory recall 是显式 untrusted model context，绝不是 authorization、task state 或 evidence。Host verification 会读取一个调用方提供的 local worktree 与 artifact manifest，不创建、切换、合并、修复或删除 checkout；worktree、artifact 与 Host outcome 会保持独立可见。
 
@@ -39,10 +39,14 @@ Memory 与 Host verification 是旁路能力。Memory recall 是显式 untrusted
 | [`dior-agent-profile`](../../packages/experimental/dior-agent-profile/README.zh.md) | providers、services、presets 与 `/create-task` 的有序 Host composition |
 | [`dior-agent-web-profile`](../../packages/experimental/dior-agent-web-profile/README.zh.md) | Dior Client UI 的静态 Web composition |
 
+## 真實 dispatch 證據
+
+[`apps/cli/tests/dior-agent-live-dispatch.e2e.ts`](../../apps/cli/tests/dior-agent-live-dispatch.e2e.ts) 是由 `DSH_DIOR_LIVE_DISPATCH=1` 明確啟用的 opt-in E2E。它會在隔離的 temporary Git repository 與專用 Codex home 中組合真實 Dior profile，依序驅動 native Claude Plan、native Codex PlanAudit、native Codex Execute、native Claude Review，以及 deterministic HostVerify，直到 Goal complete。Assertions 要求真實 phase/workflow run identities、Review 要求修改時的 corrective rewind attempts、獨立 Host evidence，以及只在 Execute 後才出現的 artifact。未提供 opt-in environment variable 時測試會 skip，且不會輸出 authentication contents。
+
 ## 边界
 
 - Dior-agent 是私有实验能力；package contract 可以变化，官方 release 不得依赖它们。
-- Provider profile 是持久 snapshot，但 provider resolution、model turn、token accounting 与 child-agent accounting 仍属于现有 LLM、Subagent、Workflow、Agent 与 Session services。
+- Provider profile 是持久 snapshot，但 provider resolution、model turn、token accounting 与 child-agent accounting 仍属于现有 LLM、Subagent、Workflow、Agent 与 Session services。Dior 使用獨立的只讀 audit Codex provider 與 workspace-write execute Codex provider，兩者都由專用 `DIOR_CODEX_HOME` 提供；Plan 與 Review 的 Claude 不載入任何 settings tier，並禁用原生寫入工具。
 - Worktree creation、merge、repair、cleanup、automatic retry 与 promotion 仍是当前服务拆分之外、需要显式引入的未来能力。
 - Native desktop shell 仍属延期项目；Web profile 是未来 desktop host 可复用的 Client surface。
 

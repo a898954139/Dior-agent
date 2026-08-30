@@ -7,6 +7,7 @@
  */
 
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type {
   WorkflowMeta, WorkflowResult, WorkflowRunId,
 } from './types.ts'
@@ -25,6 +26,10 @@ export interface WorkflowStartRequest {
   args?: unknown
   /** Optional engine-wide child-provider override for this run. */
   subagentProvider?: string
+  /** Optional model inherited by child calls that do not select one explicitly. */
+  subagentModel?: string
+  /** Optional reasoning effort inherited by child calls that do not select one explicitly. */
+  subagentReasoningEffort?: ReasoningEffortId
   /** Optional per-run total-child ceiling. */
   maxTotalAgents?: number
   /** The agent on whose behalf the run executes (parent of every child). */

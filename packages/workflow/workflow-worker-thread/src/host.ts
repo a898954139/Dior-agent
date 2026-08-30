@@ -23,6 +23,12 @@ import { HostToWorkerType, WorkerToHostType } from './protocol.ts'
 import type { HostToWorkerPayloads, WorkerToHostMessage } from './protocol.ts'
 import type { ChildResult, ChildStartRequest, WorkerInit } from './types.ts'
 
+/** Run-level child route inherited when a script does not override it. */
+export interface WorkflowChildDefaults {
+  readonly model?: string
+  readonly reasoningEffort?: ReasoningEffortId
+}
+
 /** One published child and its shared quiescent-disposal transaction. */
 interface ChildRecord {
   readonly run: SubagentRun
@@ -137,6 +143,7 @@ export class WorkerRun implements WorkflowRun {
     private readonly parent: Agent,
     init: WorkerInit,
     private readonly provider: string,
+    private readonly childDefaults: WorkflowChildDefaults,
     private readonly disposeGraceMs: number,
     private readonly observer: ExecutionObserver,
     signal: AbortSignal | undefined,
@@ -349,19 +356,21 @@ export class WorkerRun implements WorkflowRun {
   private async startChild(callId: number, request: ChildStartRequest): Promise<void> {
     let run: SubagentRun
     try {
+      const model = request.model ?? this.childDefaults.model
+      const reasoningEffort = request.reasoningEffort === undefined
+        ? this.childDefaults.reasoningEffort
+        : ReasoningEffortId(request.reasoningEffort)
       run = await this.subagents.start(this.provider, {
         prompt: [{ type: 'text', text: request.prompt }],
         parent: this.parent,
         signal: this.controller.signal,
         ...request.schema !== undefined ? { outputSchema: request.schema } : {},
-        ...request.provider !== undefined || request.model !== undefined || request.reasoningEffort !== undefined
+        ...request.provider !== undefined || model !== undefined || reasoningEffort !== undefined
           ? {
             agentOptions: {
               ...request.provider !== undefined ? { provider: request.provider } : {},
-              ...request.model !== undefined ? { model: request.model } : {},
-              ...request.reasoningEffort !== undefined
-                ? { reasoningEffort: ReasoningEffortId(request.reasoningEffort) }
-                : {},
+              ...model !== undefined ? { model } : {},
+              ...reasoningEffort !== undefined ? { reasoningEffort } : {},
             },
           }
           : {},

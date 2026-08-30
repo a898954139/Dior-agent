@@ -140,17 +140,29 @@ export interface DiorPhaseRunFoldState {
 /** Session event type owned by this package. */
 export type DiorPhaseRunEvent = SessionEvent<'dior/phase-run'>
 
-/** Construct an empty root-scoped fold state. */
+/**
+ * Construct an empty root-scoped fold state.
+ * @param rootSessionId - root Session whose phase-run events are accepted.
+ * @returns mutable phase-run fold accumulator.
+ */
 export function emptyDiorPhaseRunFoldState(rootSessionId: string): DiorPhaseRunFoldState {
   return { rootSessionId, runs: new Map(), attemptKeys: new Set() }
 }
 
-/** Narrow a Session event to the phase-run family. */
+/**
+ * Narrow a Session event to the phase-run family.
+ * @param event - arbitrary persisted Session event.
+ * @returns true when the event is a Dior phase-run event.
+ */
 export function isDiorPhaseRunEvent(event: SessionEvent): event is DiorPhaseRunEvent {
   return event.type === 'dior/phase-run'
 }
 
-/** Decode one strict persisted phase-run event payload. */
+/**
+ * Decode one strict persisted phase-run event payload.
+ * @param value - untrusted persisted phase-run payload.
+ * @returns validated phase-run change.
+ */
 export function decodeDiorPhaseRunChange(value: unknown): DiorPhaseRunChange {
   try {
     return decodeChange(value)
@@ -197,7 +209,11 @@ function validateProgression(previous: DiorPhaseRunSnapshot, next: DiorPhaseRunS
   }
 }
 
-/** Validate and apply one committed event to a strict fold. */
+/**
+ * Validate and apply one committed event to a strict fold.
+ * @param state - mutable phase-run replay accumulator.
+ * @param event - arbitrary persisted Session event.
+ */
 export function applyDiorPhaseRunEvent(state: DiorPhaseRunFoldState, event: SessionEvent): void {
   if (!isDiorPhaseRunEvent(event) || !belongsToRoot(event.data, state.rootSessionId)) return
   const change = decodeDiorPhaseRunChange(event.data)
@@ -220,14 +236,24 @@ export function applyDiorPhaseRunEvent(state: DiorPhaseRunFoldState, event: Sess
   state.runs.set(run.id, structuredClone(run))
 }
 
-/** Fold all current phase attempts from one root Session log. */
+/**
+ * Fold all current phase attempts from one root Session log.
+ * @param rootSessionId - root Session whose events are accepted.
+ * @param events - ordered Session events to replay.
+ * @returns detached phase-run snapshots.
+ */
 export function foldDiorPhaseRuns(rootSessionId: string, events: readonly SessionEvent[]): readonly DiorPhaseRunSnapshot[] {
   const state = emptyDiorPhaseRunFoldState(rootSessionId)
   for (const event of events) applyDiorPhaseRunEvent(state, event)
   return [...state.runs.values()].map(run => structuredClone(run))
 }
 
-/** Apply one event to a client-safe projection, ignoring malformed or foreign records. */
+/**
+ * Apply one event to a client-safe projection, ignoring malformed or foreign records.
+ * @param state - prior browser-safe projection.
+ * @param event - arbitrary persisted Session event.
+ * @returns updated projection, or original state for malformed or foreign events.
+ */
 export function applyDiorPhaseRunProjection(state: DiorPhaseRunProjection, event: SessionEvent): DiorPhaseRunProjection {
   if (!isDiorPhaseRunEvent(event) || !belongsToRoot(event.data, state.rootSessionId)) return state
   try {

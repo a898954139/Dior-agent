@@ -2542,6 +2542,10 @@ export interface Config {
   model?: string
   /** Native Claude reasoning effort fixed for this instance; omitted to inherit Claude settings. */
   reasoningEffort?: ClaudeCodeEffortLevel
+  /** Native settings tiers loaded by Claude Code; omitted to preserve its default lookup. */
+  settingSources?: SettingSource[]
+  /** Additional native Claude tools denied for every run from this provider. */
+  disallowedTools?: string[]
   /**
    * Explicit environment entries layered over the subprocess seam's
    * credential-scrubbed parent environment.
@@ -2564,6 +2568,8 @@ export type ClaudeCodeEffortLevel = typeof CLAUDE_CODE_EFFORT_LEVELS[number]
 /** Profile-selectable non-interactive Claude Code permission mode. */
 export type ClaudeCodePermissionMode = typeof CLAUDE_CODE_PERMISSION_MODES[number]
 ```
+
+Depends on: `SettingSource` (`@anthropic-ai/claude-agent-sdk`)
 
 Source: [`packages/subagent/subagent-claude-code/src/index.ts:52`](../packages/subagent/subagent-claude-code/src/index.ts)
 
@@ -3566,7 +3572,7 @@ export interface Config {
 }
 ```
 
-Source: [`packages/workflow/workflow-worker-thread/src/index.ts:32`](../packages/workflow/workflow-worker-thread/src/index.ts)
+Source: [`packages/workflow/workflow-worker-thread/src/index.ts:33`](../packages/workflow/workflow-worker-thread/src/index.ts)
 
 ## Loadable plugins with no config
 

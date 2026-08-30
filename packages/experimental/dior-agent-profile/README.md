@@ -41,9 +41,10 @@ Set the required values before launching. Model and reasoning values are deploym
 | Variable | Used by |
 |---|---|
 | `DIOR_PLAN_MODEL`, `DIOR_PLAN_REASONING_EFFORT` | `plan` through `dior-claude` |
-| `DIOR_PLAN_AUDIT_MODEL`, `DIOR_PLAN_AUDIT_REASONING_EFFORT` | `plan_audit` through `dior-codex` |
+| `DIOR_PLAN_AUDIT_MODEL`, `DIOR_PLAN_AUDIT_REASONING_EFFORT` | `plan_audit` through read-only `dior-codex-audit` |
 | `DIOR_EXECUTE_MODEL`, `DIOR_EXECUTE_REASONING_EFFORT` | `execute` through `dior-codex` |
 | `DIOR_REVIEW_MODEL`, `DIOR_REVIEW_REASONING_EFFORT` | `review` through `dior-claude` |
+| `DIOR_CODEX_HOME` | dedicated Codex home containing authentication but no personal config or `AGENTS.md` |
 | `DIOR_GIT_PATH` | absolute Git executable used by `HostVerify` |
 
 The profile fails during configuration if any phase model or reasoning value is absent. `HostVerify` uses deterministic host metadata and does not read a model setting. The Dior memory root is `$DSH_HOME/dior-agent`.
@@ -58,7 +59,7 @@ When the Web UI is open, type `/create-task <objective>` into its command input.
 
 ### What this layer provides
 
-- Named dormant native providers `dior-codex` and `dior-claude`, using `never` and `dontAsk` respectively; each provider accepts per-run model and reasoning overrides.
+- Named dormant native providers: read-only audit Codex (`dior-codex-audit`), workspace-write execution Codex (`dior-codex`), and read-only-tool Claude (`dior-claude`); each accepts per-run model and reasoning overrides.
 - `ctx.diorMemory` rooted at `dshHomePath('dior-agent')` for bounded `MEMORY.md` and `USER.md` recall and explicitly accepted learning candidates.
 - `ctx.diorWorktreeVerifier` using the required absolute `DIOR_GIT_PATH` executable for independent read-only worktree, artifact, and Host checks.
 - `ctx.diorOrchestration`, `ctx.diorPhaseRunner`, and `ctx.diorController` for the fixed `plan`, `plan_audit`, `execute`, `review`, and deterministic `host_verify` lifecycle.
@@ -82,7 +83,7 @@ The package's runtime content is [`cordis.patch.yml`](cordis.patch.yml). Its sin
 | [`src/invariant.ts`](src/invariant.ts) | Package-owned static-bundle invariant companion |
 | [`tests/profile.spec.ts`](tests/profile.spec.ts) | Manifest, composition, expression, missing-input, and disposal coverage |
 
-Each provider row names its registry identity explicitly and leaves model and reasoning unset at provider construction, allowing the Dior phase snapshot to supply per-run values. The command row supplies the four model phases from required environment expressions and records deterministic metadata for `host_verify`; no credential or endpoint value is part of this layer.
+Each provider row names its registry identity explicitly and leaves model and reasoning unset at provider construction, allowing the Dior phase snapshot to supply per-run values. Both Codex providers use the dedicated `DIOR_CODEX_HOME`; Claude explicitly loads no settings tiers and denies native write tools. The command row supplies the four model phases from required environment expressions and records deterministic metadata for `host_verify`; no credential or endpoint value is part of this layer.
 
 </details>
 
@@ -111,6 +112,7 @@ The command does not create a model request or alter a reusable request prefix.
 
 - **Private source checkout** — this bundle is experimental, excluded from official release payloads, and has no stable installation contract.
 - **Explicit environment** — the four model phases require deployment-provided model and reasoning values; missing values fail at Loader evaluation rather than selecting a stale default.
+- **Isolated native settings** — Codex requires a dedicated home with valid authentication but without personal instructions, while Claude loads no user, project, or local setting tier for Dior runs.
 - **Explicit phase control** — `/create-task` provisions the run; a human or trusted Client must explicitly start, approve, retry, block, or cancel phases through the controller.
 - **Explicit worktree** — Host verification checks the supplied worktree and does not create, switch, merge, delete, or isolate one.
 - **Shared authorities** — Agent Teams, Workflow, Session, and Web UI behavior remains owned by the earlier bundles and their component packages.

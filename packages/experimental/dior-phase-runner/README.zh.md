@@ -23,9 +23,9 @@ kind: "package-reference"
 <a id="use-this-package"></a>
 ## 使用本包
 
-服務掛載在 `ctx.diorPhaseRunner`。`start` 會在接觸 Session 或 provider registry 前驗證所有欄位，追加 log-only `dior/phase-run` start event，並要求 Session flush 成功。它透過 `ctx.subagents.start(profile.providerName, ...)` 啟動一個 bounded leader，只轉送該次執行的 model 與 reasoning effort，然後將 leader 的 final text 解析為嚴格 JSON，且只能包含 `{ meta, script, args }`。Markdown fence、trailing prose、未知 workflow keys、cycle，以及超過 byte/item limit 的內容，都會在 `ctx.workflowEngine.start` 前拒絕。
+服務掛載在 `ctx.diorPhaseRunner`。`start` 會在接觸 Session 或 provider registry 前驗證所有欄位，追加 log-only `dior/phase-run` start event，並要求 Session flush 成功。它透過 `ctx.subagents.start(profile.providerName, ...)` 啟動一個 bounded leader，使用選定 model 與 low reasoning effort 產生 workflow。Leader 的 final text 必須只包含 `{ meta, script, args }`；允許單一 `json` fence，但 surrounding prose、未知 workflow keys、cycle，以及超過 byte/item limit 的內容，都會在 `ctx.workflowEngine.start` 前拒絕。
 
-Workflow 會收到相同 provider、parent Agent、cancellation signal，以及 `maxTotalAgents` bound。Leader 和 workflow handles 一律 dispose 到 quiescence。回傳的 holder-owned handle 提供 `result`、`cancel()`、`dispose()`；此服務不修改 Team task、不 retry，也不建立第二個 scheduler。
+Workflow 會收到相同 provider、作為 child default 的 phase-selected model 與 reasoning effort、parent Agent、cancellation signal，以及 `maxTotalAgents` bound。產生的 workflow 與每個 child 都受目前 phase contract 限制，且 workflow 只回傳 decision 與 concise bounded summary。Leader 和 workflow handles 一律 dispose 到 quiescence。回傳的 holder-owned handle 提供 `result`、`cancel()`、`dispose()`；此服務不修改 Team task、不 retry，也不建立第二個 scheduler。
 
 Durable events 會保留 bounded phase/task/attempt identities、leader prompt 使用的 bounded exact objective/context text（因此不得放入 secrets）、provider profile snapshot、stop reason、artifact digest/size metadata，以及 result digest/size metadata。Workflow script、arguments 與 result value 不會複製進 Session log。`view()` 嚴格 replay root-scoped event stream；可選的 `diorPhaseRuns` Session projection 使用相同 transition/CAS 規則，並忽略 foreign 或 malformed events。
 
@@ -38,7 +38,7 @@ Durable events 會保留 bounded phase/task/attempt identities、leader prompt �
 
 #### What the model sees
 
-Leader 使用選定 provider、model、reasoning effort，以及 `start()` 組裝進 prompt 的 bounded objective/context text，執行一次 model turn。它的 final text 必須解析為嚴格 JSON `{ meta, script, args }`；其他任何形式都會在 `ctx.workflowEngine.start` 前被拒絕。
+Leader 使用選定 provider 與 model、low reasoning effort，以及 `start()` 組裝進 prompt 的 bounded objective/context text 與完整 phase/workflow contract，執行一次 model turn。Final text 必須是 raw strict JSON `{ meta, script, args }`，或只包住該 object 的單一 `json` fence；prose 會在 `ctx.workflowEngine.start` 前被拒絕。
 
 #### Token effect
 
@@ -52,7 +52,7 @@ runner 不管理 KV-cache 行為；leader turn 的 request-prefix 重用由 prov
 
 #### What the model sees
 
-由 `ctx.workflowEngine.start` 啟動的 provider-owned child agents 使用 workflow engine 的標準 `agent()` 語意，並受 requested `maxTotalAgents` cap 限制；每個 child 的 model-visible request 由 workflow engine 與其 provider 組裝。
+由 `ctx.workflowEngine.start` 啟動的 provider-owned child agents 使用 workflow engine 的標準 `agent()` 語意、phase-selected provider/model/reasoning defaults，並受 requested `maxTotalAgents` cap 限制。Prompt 會把它們限制在目前 phase，並要求 concise outcome summary；可保留的 actionable child feedback 最多 512 characters。
 
 #### Token effect
 

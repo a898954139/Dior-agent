@@ -53,7 +53,9 @@ describe('dsh run with the private Dior-agent profile enabled', () => {
       const home = join(cwd, '.dsh')
       const sessions = join(home, 'sessions')
       const profileDir = join(home, 'profiles', 'headless')
+      const codexHome = join(cwd, '.codex-isolated')
       await mkdir(profileDir, { recursive: true })
+      await mkdir(codexHome, { recursive: true })
       await writeFile(join(profileDir, 'package.json'), JSON.stringify({
         name: 'dsh-profile-headless',
         private: true,
@@ -95,6 +97,7 @@ describe('dsh run with the private Dior-agent profile enabled', () => {
           DSH_TELEMETRY_DISABLED: '1',
           DEEPSEEK_API_KEY: '',
           DIOR_GIT_PATH: gitPath,
+          DIOR_CODEX_HOME: codexHome,
           DIOR_PLAN_MODEL: 'fixture-plan-model',
           DIOR_PLAN_REASONING_EFFORT: 'fixture-plan-reasoning',
           DIOR_PLAN_AUDIT_MODEL: 'fixture-plan-audit-model',

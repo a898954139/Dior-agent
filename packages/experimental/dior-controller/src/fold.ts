@@ -222,14 +222,29 @@ export interface DiorControllerFoldState {
   run: DiorControllerSnapshot | undefined
 }
 
+/**
+ * Construct an empty controller fold scoped to one root Session.
+ * @param rootSessionId - root Session whose controller events are accepted.
+ * @returns mutable fold accumulator for replay.
+ */
 export function emptyDiorControllerFoldState(rootSessionId: SessionId): DiorControllerFoldState {
   return { rootSessionId, run: undefined }
 }
 
+/**
+ * Narrow a Session event to the controller event family.
+ * @param event - arbitrary persisted Session event.
+ * @returns true when the event is a Dior controller control event.
+ */
 export function isDiorControllerEvent(event: SessionEvent): event is SessionEvent<'dior/control'> {
   return event.type === 'dior/control'
 }
 
+/**
+ * Decode one persisted controller payload with strict snapshot validation.
+ * @param value - untrusted persisted event payload.
+ * @returns validated controller change.
+ */
 export function decodeDiorControllerChange(value: unknown): DiorControllerChange {
   try {
     const item = record(value, ['run', 'version'], 'controller change')
@@ -281,6 +296,11 @@ function phaseTransitionAllowed(before: DiorControllerPhaseSnapshot['status'], a
   return false
 }
 
+/**
+ * Apply one controller event to a replay accumulator.
+ * @param state - mutable fold accumulator.
+ * @param event - arbitrary persisted Session event.
+ */
 export function applyDiorControllerEvent(state: DiorControllerFoldState, event: SessionEvent): void {
   if (!isDiorControllerEvent(event)) return
   const change = decodeDiorControllerChange(event.data)
@@ -294,12 +314,24 @@ export function applyDiorControllerEvent(state: DiorControllerFoldState, event: 
   state.run = structuredClone(change.run)
 }
 
+/**
+ * Fold controller events for one root Session.
+ * @param rootSessionId - root Session whose events are accepted.
+ * @param events - ordered Session events to replay.
+ * @returns latest controller snapshot, or undefined before creation.
+ */
 export function foldDiorController(rootSessionId: SessionId, events: readonly SessionEvent[]): DiorControllerSnapshot | undefined {
   const state = emptyDiorControllerFoldState(rootSessionId)
   for (const event of events) applyDiorControllerEvent(state, event)
   return state.run === undefined ? undefined : structuredClone(state.run)
 }
 
+/**
+ * Apply one controller event to a browser-safe projection.
+ * @param state - prior browser projection.
+ * @param event - arbitrary persisted Session event.
+ * @returns updated projection, or original state for invalid or foreign events.
+ */
 export function applyDiorControllerProjection(state: DiorControllerProjection, event: SessionEvent): DiorControllerProjection {
   if (!isDiorControllerEvent(event)) return state
   try {

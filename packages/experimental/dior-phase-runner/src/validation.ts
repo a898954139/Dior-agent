@@ -65,7 +65,11 @@ export interface ResolvedPhaseRunRequest {
   readonly signal?: AbortSignal
 }
 
-/** Plain record guard at every untrusted boundary. */
+/**
+ * Plain record guard at every untrusted boundary.
+ * @param value - unknown value from a public boundary.
+ * @returns true when value is a non-array object.
+ */
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -109,7 +113,11 @@ function strictKeys(value: Record<string, unknown>, allowed: readonly string[], 
   }
 }
 
-/** Resolve service limits without retaining caller-owned configuration. */
+/**
+ * Resolve service limits without retaining caller-owned configuration.
+ * @param config - optional phase-runner deployment config.
+ * @returns validated service limits.
+ */
 export function resolveConfig(config: Config = {}): ResolvedConfig {
   if (!isRecord(config)) throw new DiorPhaseRunError('Dior phase runner config must be a record', 'DIOR_PHASE_INVALID_CONFIG')
   const keys = Object.keys(config)
@@ -125,7 +133,12 @@ export function resolveConfig(config: Config = {}): ResolvedConfig {
   return result
 }
 
-/** Validate the parent-owned profile snapshot while detaching every nested value. */
+/**
+ * Validate the parent-owned profile snapshot while detaching every nested value.
+ * @param value - unknown profile input.
+ * @param config - resolved phase-runner limits.
+ * @returns normalized provider profile snapshot.
+ */
 export function resolveProfile(value: unknown, config: ResolvedConfig): DiorProviderProfileSnapshot {
   if (!isRecord(value)) throw new DiorPhaseRunError('Dior phase profile must be a record', 'DIOR_PHASE_INVALID_PROFILE')
   strictKeys(value, ['approvalPolicy', 'bounds', 'model', 'providerName', 'reasoningEffort'], 'Dior phase profile')
@@ -158,7 +171,12 @@ export function resolveProfile(value: unknown, config: ResolvedConfig): DiorProv
   }
 }
 
-/** Resolve run bounds against deployment ceilings. */
+/**
+ * Resolve run bounds against deployment ceilings.
+ * @param value - unknown per-run bounds input.
+ * @param config - resolved phase-runner limits.
+ * @returns normalized phase-run bounds.
+ */
 export function resolveBounds(value: unknown, config: ResolvedConfig): DiorResolvedPhaseRunBounds {
   if (value !== undefined && !isRecord(value)) {
     throw new DiorPhaseRunError('Dior phase run bounds must be a record', 'DIOR_PHASE_INVALID_BOUNDS')
@@ -187,7 +205,12 @@ export function resolveBounds(value: unknown, config: ResolvedConfig): DiorResol
   }
 }
 
-/** Resolve input artifact refs as bounded detached metadata. */
+/**
+ * Resolve input artifact refs as bounded detached metadata.
+ * @param value - unknown artifact reference list.
+ * @param config - resolved phase-runner limits.
+ * @returns normalized input artifact references.
+ */
 export function resolveArtifactRefs(value: unknown, config: ResolvedConfig): readonly DiorInputArtifactRef[] {
   if (value === undefined) return []
   if (!Array.isArray(value)) throw new DiorPhaseRunError('Dior artifactRefs must be an array', 'DIOR_PHASE_INVALID_INPUT')
@@ -204,7 +227,11 @@ export function resolveArtifactRefs(value: unknown, config: ResolvedConfig): rea
   })
 }
 
-/** Validate the optional AbortSignal shape at the operation boundary. */
+/**
+ * Validate the optional AbortSignal shape at the operation boundary.
+ * @param value - unknown signal input.
+ * @returns AbortSignal when supplied, otherwise undefined.
+ */
 export function resolveSignal(value: unknown): AbortSignal | undefined {
   if (value === undefined) return undefined
   if (typeof value !== 'object' || value === null
@@ -215,7 +242,12 @@ export function resolveSignal(value: unknown): AbortSignal | undefined {
   return value as AbortSignal
 }
 
-/** Validate and detach a full phase request before any append or provider call. */
+/**
+ * Validate and detach a full phase request before any append or provider call.
+ * @param request - untrusted phase run request.
+ * @param config - resolved phase-runner limits.
+ * @returns detached phase run request.
+ */
 export function resolveRequest(request: DiorPhaseRunRequest, config: ResolvedConfig): ResolvedPhaseRunRequest {
   if (!isRecord(request)) throw new DiorPhaseRunError('Dior phase run request must be a record', 'DIOR_PHASE_INVALID_INPUT')
   strictKeys(request, ['artifactRefs', 'attemptId', 'bounds', 'objective', 'phase', 'profile', 'signal', 'taskId'], 'Dior phase run request')
@@ -244,7 +276,12 @@ export function resolveRequest(request: DiorPhaseRunRequest, config: ResolvedCon
   }
 }
 
-/** Return one text-only leader output, rejecting a response over its byte cap. */
+/**
+ * Return one text-only leader output, rejecting a response over its byte cap.
+ * @param output - leader content blocks.
+ * @param maxBytes - maximum accumulated text bytes.
+ * @returns concatenated leader text.
+ */
 export function leaderText(output: readonly ContentBlock[], maxBytes: number): string {
   let text = ''
   for (const block of output) {
@@ -278,12 +315,20 @@ function workflowPhase(value: unknown, index: number, config: ResolvedConfig): W
   }
 }
 
-/** Parse one leader final text as a strict, bounded DSH workflow request. */
+/**
+ * Parse one leader final text as a strict, bounded DSH workflow request.
+ * @param text - leader-produced text.
+ * @param bounds - per-run workflow bounds.
+ * @param config - resolved phase-runner limits.
+ * @returns normalized workflow start payload.
+ */
 export function parseDshWorkflow(text: string, bounds: DiorResolvedPhaseRunBounds, config: ResolvedConfig): DshWorkflow {
   if (utf8Size(text) > bounds.maxLeaderOutputBytes) throw new DiorPhaseRunError('Dior leader output exceeds its configured byte limit', 'DIOR_PHASE_OUTPUT_INVALID')
+  const fenced = /^```(?:json)?\r?\n([\s\S]+)\r?\n```$/u.exec(text)
+  const jsonText = fenced?.[1] ?? text
   let parsed: unknown
   try {
-    parsed = JSON.parse(text) as unknown
+    parsed = JSON.parse(jsonText) as unknown
   } catch {
     throw new DiorPhaseRunError('Dior leader output is not valid JSON', 'DIOR_PHASE_OUTPUT_INVALID')
   }
@@ -326,7 +371,12 @@ export function parseDshWorkflow(text: string, bounds: DiorResolvedPhaseRunBound
   return { meta, script, args }
 }
 
-/** Bound one workflow result at the host boundary and detach caller aliases. */
+/**
+ * Bound one workflow result at the host boundary and detach caller aliases.
+ * @param value - unknown workflow result.
+ * @param bounds - per-run workflow result bounds.
+ * @returns detached bounded workflow result.
+ */
 export function boundWorkflowResult(value: unknown, bounds: DiorResolvedPhaseRunBounds): unknown {
   try {
     return boundedJsonSnapshot(value, bounds.maxWorkflowResultBytes, bounds.maxWorkflowItems, 'workflow result')
@@ -335,7 +385,13 @@ export function boundWorkflowResult(value: unknown, bounds: DiorResolvedPhaseRun
   }
 }
 
-/** Map arbitrary causes to a bounded durable failure. */
+/**
+ * Map arbitrary causes to a bounded durable failure.
+ * @param error - unknown thrown cause.
+ * @param fallback - failure category used for stable code and message.
+ * @param maxLength - maximum retained failure message characters.
+ * @returns durable failure facts.
+ */
 export function failureFor(error: unknown, fallback: 'leader' | 'workflow' | 'output' | 'durability' | 'cancelled', maxLength: number): { readonly code: string; readonly message: string } {
   const code = fallback === 'leader'
     ? 'leader-failed'

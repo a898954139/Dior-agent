@@ -17,7 +17,14 @@ export interface TrustedMemoryRead {
   readonly version?: FsVersion
 }
 
-/** Resolve one fixed memory path through the Host filesystem and reject aliases. */
+/**
+ * Resolve one fixed memory path through the Host filesystem and reject aliases.
+ * @param fileSystem - Host filesystem capability.
+ * @param root - trusted memory root path.
+ * @param file - fixed memory file basename.
+ * @param signal - optional cancellation signal for host I/O.
+ * @returns resolved target facts, or undefined when the fixed file is absent.
+ */
 export async function resolveTrustedMemoryTarget(
   fileSystem: FileSystem,
   root: string,

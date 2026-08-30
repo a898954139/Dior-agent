@@ -55,6 +55,7 @@ const phaseEnvNames = Object.fromEntries(phaseIds.map(phase => [
 const fixtureEnvironmentKeys = [
   'DSH_HOME',
   'DIOR_GIT_PATH',
+  'DIOR_CODEX_HOME',
   ...phaseIds.flatMap(phase => [
     phaseEnvNames[phase].model,
     phaseEnvNames[phase].reasoningEffort,
@@ -136,6 +137,7 @@ function fixtureEnvironment(root: string): Record<string, string> {
   const entries: [string, string][] = [
     ['DSH_HOME', root],
     ['DIOR_GIT_PATH', execFileSync('which', ['git'], { encoding: 'utf8' }).trim()],
+    ['DIOR_CODEX_HOME', join(root, 'codex-home')],
     ...phaseIds.flatMap(phase => [
       [phaseEnvNames[phase].model, `fixture-${phase}-model`] as [string, string],
       [phaseEnvNames[phase].reasoningEffort, `fixture-${phase}-reasoning`] as [string, string],
@@ -231,6 +233,7 @@ describe('Dior-agent Host profile bundle', () => {
     const rows = inserted(patches)
     expect(rows.map(row => requiredText(row.id, 'profile id'))).toEqual([
       'dior-codex',
+      'dior-codex-audit',
       'dior-claude',
       'dior-memory',
       'dior-worktree-verifier',
@@ -243,14 +246,29 @@ describe('Dior-agent Host profile bundle', () => {
 
     expect(findInserted(patches, 'dior-codex')).toMatchObject({
       name: '@deepseek-ai/dsh-subagent-codex',
-      config: { providerName: 'dior-codex', permissionMode: 'never' },
+      config: { providerName: 'dior-codex', permissionMode: 'approve-for-me' },
     })
+    expect(findInserted(patches, 'dior-codex-audit')).toMatchObject({
+      name: '@deepseek-ai/dsh-subagent-codex',
+      config: { providerName: 'dior-codex-audit', permissionMode: 'never' },
+    })
+    const codexConfig = findInserted(patches, 'dior-codex').config as { env: { CODEX_HOME: unknown } }
+    expect(expression(codexConfig.env.CODEX_HOME)).toContain('process.env.DIOR_CODEX_HOME')
+    const codexAuditConfig = findInserted(patches, 'dior-codex-audit').config as { env: { CODEX_HOME: unknown } }
+    expect(expression(codexAuditConfig.env.CODEX_HOME)).toContain('process.env.DIOR_CODEX_HOME')
     expect(findInserted(patches, 'dior-claude')).toMatchObject({
       name: '@deepseek-ai/dsh-subagent-claude-code',
-      config: { providerName: 'dior-claude', permissionMode: 'dontAsk' },
+      config: {
+        providerName: 'dior-claude',
+        permissionMode: 'dontAsk',
+        settingSources: [],
+        disallowedTools: ['Edit', 'Write', 'NotebookEdit', 'PowerShell', 'REPL'],
+      },
     })
     expect(findInserted(patches, 'dior-codex').config).not.toHaveProperty('model')
     expect(findInserted(patches, 'dior-codex').config).not.toHaveProperty('reasoningEffort')
+    expect(findInserted(patches, 'dior-codex-audit').config).not.toHaveProperty('model')
+    expect(findInserted(patches, 'dior-codex-audit').config).not.toHaveProperty('reasoningEffort')
     expect(findInserted(patches, 'dior-claude').config).not.toHaveProperty('model')
     expect(findInserted(patches, 'dior-claude').config).not.toHaveProperty('reasoningEffort')
 
@@ -291,6 +309,7 @@ describe('Dior-agent Host profile bundle', () => {
     expect(ids.filter(id => id === 'workflow-worker-thread')).toHaveLength(1)
     expect(ids.filter(id => id === 'tool-workflow')).toHaveLength(1)
     expect(ids.filter(id => id === 'dior-codex')).toHaveLength(1)
+    expect(ids.filter(id => id === 'dior-codex-audit')).toHaveLength(1)
     expect(ids.filter(id => id === 'dior-claude')).toHaveLength(1)
     expect(ids.filter(id => id === 'dior-memory')).toHaveLength(1)
     expect(ids.filter(id => id === 'dior-worktree-verifier')).toHaveLength(1)
@@ -314,18 +333,30 @@ describe('Dior-agent Host profile bundle', () => {
       })
       expect(composition.configs.get('dior-codex')).toMatchObject({
         providerName: 'dior-codex',
+        permissionMode: 'approve-for-me',
+        env: { CODEX_HOME: environment.DIOR_CODEX_HOME },
+      })
+      expect(composition.configs.get('dior-codex-audit')).toMatchObject({
+        providerName: 'dior-codex-audit',
         permissionMode: 'never',
+        env: { CODEX_HOME: environment.DIOR_CODEX_HOME },
       })
       expect(composition.configs.get('dior-claude')).toMatchObject({
         providerName: 'dior-claude',
         permissionMode: 'dontAsk',
+        settingSources: [],
+        disallowedTools: ['Edit', 'Write', 'NotebookEdit', 'PowerShell', 'REPL'],
       })
       const commandConfig = composition.configs.get('command-dior-agent') as {
         profiles: Record<(typeof phaseIds)[number], Record<string, unknown>>
       }
       for (const phase of phaseIds) {
         expect(commandConfig.profiles[phase]).toMatchObject({
-          providerName: phase === 'plan' || phase === 'review' ? 'dior-claude' : phase === 'host_verify' ? 'deterministic-host' : 'dior-codex',
+          providerName: phase === 'plan' || phase === 'review'
+            ? 'dior-claude'
+            : phase === 'plan_audit'
+              ? 'dior-codex-audit'
+              : phase === 'host_verify' ? 'deterministic-host' : 'dior-codex',
           model: phase === 'host_verify' ? 'host-verify' : environment[phaseEnvNames[phase].model],
           reasoningEffort: phase === 'host_verify' ? 'deterministic' : environment[phaseEnvNames[phase].reasoningEffort],
         })
@@ -353,6 +384,14 @@ describe('Dior-agent Host profile bundle', () => {
     await rm(root, { recursive: true, force: true })
   })
 
+  it('fails during Loader evaluation when the isolated Codex home is absent', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-dior-profile-missing-codex-home-'))
+    const environment = fixtureEnvironment(root)
+    delete environment.DIOR_CODEX_HOME
+    await expect(bootRows(composedRows(), environment)).rejects.toThrow('loader entries failed to apply')
+    await rm(root, { recursive: true, force: true })
+  })
+
   it('uses raw Loader expressions for required values and fixed host metadata', () => {
     const command = findInserted(parseList(profilePatchPath), 'command-dior-agent')
     const profiles = (command.config as { profiles: Record<string, Record<string, unknown>> }).profiles
@@ -368,7 +407,9 @@ describe('Dior-agent Host profile bundle', () => {
         })
         continue
       }
-      expect(profile.providerName).toBe(phase === 'plan' || phase === 'review' ? 'dior-claude' : 'dior-codex')
+      expect(profile.providerName).toBe(phase === 'plan' || phase === 'review'
+        ? 'dior-claude'
+        : phase === 'plan_audit' ? 'dior-codex-audit' : 'dior-codex')
       expect(expression(profile.model)).toContain(`process.env.${phaseEnvNames[phase].model}`)
       expect(expression(profile.reasoningEffort)).toContain(`process.env.${phaseEnvNames[phase].reasoningEffort}`)
       expect(expression(profile.model)).toContain('throw new Error')

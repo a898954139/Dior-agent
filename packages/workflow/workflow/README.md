@@ -48,7 +48,7 @@ When the script settles, the run's result resolves with the returned value, the 
 
 ### Programmatic runs
 
-Plugin consumers can start a run directly: `ctx.workflowEngine.start({ script, meta, args?, parent, signal? })`. `parent` attributes every child to the invoking agent; `signal` cancels the run when aborted. `start()` validates the meta block and parses the script before a run exists, so a malformed request fails immediately with a violation list.
+Plugin consumers can start a run directly: `ctx.workflowEngine.start({ script, meta, args?, subagentProvider?, subagentModel?, subagentReasoningEffort?, maxTotalAgents?, parent, signal? })`. `parent` attributes every child to the invoking agent; `signal` cancels the run when aborted. The three `subagent*` fields are run-level child defaults: a child inherits each value unless its own `agent()` options explicitly select that exact field. `maxTotalAgents` may lower the engine ceiling for the run. `start()` validates the meta block and parses the script before a run exists, so a malformed request fails immediately with a violation list.
 
 A returned run exposes `id`, `meta`, `result`, `cancel(reason?)`, and `dispose()`. The result never rejects: a script failure resolves with `stopReason: 'error'`, cancellation with `'cancelled'`. The caller owns the run — call `dispose()` on every path; it cancels remaining work and waits for script and children to settle within a bounded grace.
 

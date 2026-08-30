@@ -86,19 +86,21 @@ describe('Dior phase-run boundaries', () => {
     }
   })
 
-  it('accepts exact workflow JSON and rejects fences, prose, unknown keys, and limits', () => {
+  it('accepts exact or singly fenced workflow JSON and rejects prose, unknown keys, and limits', () => {
     const config = resolveConfig({})
     const bounds = resolveRequest(request, config).bounds
     const valid = JSON.stringify({ meta: { name: 'flow', description: 'run it' }, script: 'return args', args: { ok: true } })
     expect(parseDshWorkflow(valid, bounds, config)).toEqual({
       meta: { name: 'flow', description: 'run it' }, script: 'return args', args: { ok: true },
     })
+    expect(parseDshWorkflow(`\`\`\`json\n${valid}\n\`\`\``, bounds, config))
+      .toEqual(parseDshWorkflow(valid, bounds, config))
     expect(() => parseDshWorkflow(JSON.stringify({ meta: { name: 'flow', description: 'run it' }, script: 'éé', args: null }), {
       ...bounds,
       maxWorkflowScriptBytes: 3,
     }, config)).toThrow()
     for (const text of [
-      `\`\`\`json\n${valid}\n\`\`\``,
+      `before\n\`\`\`json\n${valid}\n\`\`\``,
       `${valid} trailing`,
       JSON.stringify({ meta: { name: 'flow', description: 'run it' }, script: 'return args', args: {}, extra: true }),
       '{not-json}',

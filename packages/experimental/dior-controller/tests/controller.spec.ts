@@ -515,7 +515,10 @@ describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
     const rewound = await test.ctx.diorController.requestChanges(test.agent, { phase: 'host_verify', expectedRevision: failedView.revision })
     expect(rewound.phases.find(phase => phase.id === 'host_verify')?.status).toBe('pending')
     expect(rewound.phases.find(phase => phase.id === 'execute')?.status).toBe('pending')
+    expect(rewound.phases.find(phase => phase.id === 'review')?.status).toBe('pending')
+    expect(rewound.phases.find(phase => phase.id === 'execute')?.summary).toBe('Host verification failed')
     expect(test.teams.tasks.get('task-execute')?.status).toBe('pending')
+    expect(test.teams.tasks.get('task-review')?.status).toBe('pending')
   })
 
   it('runs HostVerify only with explicit configuration, retains separate evidence, and guards reconfiguration', async () => {
@@ -636,8 +639,12 @@ describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
     test.phase.next = { status: 'completed', value: { decision: 'changes_requested', summary: 'review changes' } }
     const changed = await test.ctx.diorController.startPhase(test.agent, { phase: 'review', expectedRevision: revision })
     expect(changed.phases.find(phase => phase.id === 'execute')?.status).toBe('pending')
+    expect(changed.phases.find(phase => phase.id === 'execute')?.summary).toBe('review changes')
     expect(changed.phases.find(phase => phase.id === 'review')?.status).toBe('pending')
     expect(test.teams.tasks.get('task-execute')?.status).toBe('pending')
+    test.phase.next = { status: 'completed', value: { decision: 'pass', summary: 'execute corrected' } }
+    await test.ctx.diorController.startPhase(test.agent, { phase: 'execute', expectedRevision: changed.revision })
+    expect(test.phase.starts.at(-1)?.objective).toContain('Dior requested changes for execute:\nreview changes')
   })
 
   it('accepts requestChanges from a manual approval gate and rejects host profile mutation', async () => {

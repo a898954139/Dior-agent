@@ -10,7 +10,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import type { AgentOptions } from '@deepseek-ai/dsh-agent'
-import type { EffortLevel } from '@anthropic-ai/claude-agent-sdk'
+import type { EffortLevel, SettingSource } from '@anthropic-ai/claude-agent-sdk'
 import {
   assertPositiveFinite,
   NO_START_CAPABILITIES,
@@ -56,6 +56,10 @@ export interface Config {
   model?: string
   /** Native Claude reasoning effort fixed for this instance; omitted to inherit Claude settings. */
   reasoningEffort?: ClaudeCodeEffortLevel
+  /** Native settings tiers loaded by Claude Code; omitted to preserve its default lookup. */
+  settingSources?: SettingSource[]
+  /** Additional native Claude tools denied for every run from this provider. */
+  disallowedTools?: string[]
   /**
    * Explicit environment entries layered over the subprocess seam's
    * credential-scrubbed parent environment.
@@ -76,14 +80,18 @@ export const Config: z<Config> = z.object({
   providerName: z.string().min(1).default(DEFAULT_PROVIDER_NAME),
   model: z.string().min(1),
   reasoningEffort: z.union([...CLAUDE_CODE_EFFORT_LEVELS]),
+  settingSources: z.array(z.union(['user', 'project', 'local']))
+    .default(undefined as unknown as SettingSource[]),
+  disallowedTools: z.array(z.string().min(1))
+    .default(undefined as unknown as string[]),
   env: z.dict(z.string()).default({}),
   permissionMode: z.union([...CLAUDE_CODE_PERMISSION_MODES])
     .default(DEFAULT_CLAUDE_CODE_PERMISSION_MODE),
   disposeGraceMs: z.number().default(DEFAULT_DISPOSE_GRACE_MS),
 })
 
-type ResolvedConfig = Omit<Required<Config>, 'model' | 'reasoningEffort'>
-  & Pick<Config, 'model' | 'reasoningEffort'>
+type ResolvedConfig = Omit<Required<Config>, 'model' | 'reasoningEffort' | 'settingSources' | 'disallowedTools'>
+  & Pick<Config, 'model' | 'reasoningEffort' | 'settingSources' | 'disallowedTools'>
 /* jscpd:ignore-end */
 
 /** Claude Code accepts only per-run model and reasoning-effort overrides. */
@@ -174,6 +182,8 @@ class ClaudeCodeProvider implements SubagentProvider {
     const spec: ClaudeCodeRunSpec = {
       cwd,
       ...options,
+      ...this.config.settingSources === undefined ? {} : { settingSources: [...this.config.settingSources] },
+      ...this.config.disallowedTools === undefined ? {} : { disallowedTools: [...this.config.disallowedTools] },
       permissionMode: this.config.permissionMode,
       env: this.config.env,
       disposeGraceMs: this.config.disposeGraceMs,
@@ -199,6 +209,8 @@ export function apply(ctx: Context, config: Config): void {
     providerName: config.providerName ?? DEFAULT_PROVIDER_NAME,
     ...config.model === undefined ? {} : { model: config.model },
     ...config.reasoningEffort === undefined ? {} : { reasoningEffort: resolveEffort(config.reasoningEffort) },
+    ...config.settingSources === undefined ? {} : { settingSources: [...config.settingSources] },
+    ...config.disallowedTools === undefined ? {} : { disallowedTools: [...config.disallowedTools] },
     env: config.env as Record<string, string>,
     permissionMode: config.permissionMode ?? DEFAULT_CLAUDE_CODE_PERMISSION_MODE,
     disposeGraceMs: config.disposeGraceMs as number,

@@ -13,12 +13,20 @@ const UTF8 = new TextEncoder()
 const SHA256 = 'sha256'
 const CANDIDATE_ID_PATTERN = /^memory-candidate-(\d+)$/u
 
-/** Return the UTF-8 byte length of one string. */
+/**
+ * Return the UTF-8 byte length of one string.
+ * @param value - string to measure.
+ * @returns encoded UTF-8 byte length.
+ */
 export function utf8Bytes(value: string): number {
   return UTF8.encode(value).byteLength
 }
 
-/** Hash exact UTF-8 text with the package's stable digest algorithm. */
+/**
+ * Hash exact UTF-8 text with the package's stable digest algorithm.
+ * @param value - text to hash.
+ * @returns lowercase SHA-256 hex digest.
+ */
 export function sha256Text(value: string): string {
   return createHash(SHA256).update(value, 'utf8').digest('hex')
 }
@@ -41,7 +49,12 @@ export function truncateUtf8(value: string, maxBytes: number): string {
   return result
 }
 
-/** Return whether a path is the root or a descendant of the canonical root. */
+/**
+ * Return whether a path is the root or a descendant of the canonical root.
+ * @param root - trusted root path.
+ * @param candidate - path to test against the root.
+ * @returns true when candidate is root or contained by it.
+ */
 export function isWithinRoot(root: string, candidate: string): boolean {
   const rootPath = resolve(root)
   const candidatePath = resolve(candidate)
@@ -49,7 +62,12 @@ export function isWithinRoot(root: string, candidate: string): boolean {
   return child === '' || (child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child))
 }
 
-/** Build one of the two fixed source paths without accepting arbitrary names. */
+/**
+ * Build one of the two fixed source paths without accepting arbitrary names.
+ * @param root - trusted memory root path.
+ * @param file - fixed memory file basename.
+ * @returns absolute path to the selected fixed memory source.
+ */
 export function memoryPath(root: string, file: MemoryFileName): string {
   if (!MEMORY_FILE_NAMES.includes(file)) {
     throw new DiorMemoryError(`unsupported Dior memory source ${JSON.stringify(file)}`, 'DIOR_MEMORY_INVALID_INPUT')
@@ -62,7 +80,11 @@ export function memoryPath(root: string, file: MemoryFileName): string {
   return path
 }
 
-/** Return whether text resembles a secret or credential rather than a reusable lesson. */
+/**
+ * Return whether text resembles a secret or credential rather than a reusable lesson.
+ * @param value - candidate memory content.
+ * @returns true when the content matches a sensitive-value pattern.
+ */
 export function looksSensitive(value: string): boolean {
   return [
     /-----BEGIN [^-\n]*PRIVATE KEY-----/iu,
@@ -74,7 +96,12 @@ export function looksSensitive(value: string): boolean {
   ].some(pattern => pattern.test(value))
 }
 
-/** Normalize one user-authored candidate field set before any durable mutation. */
+/**
+ * Normalize one user-authored candidate field set before any durable mutation.
+ * @param input - unknown candidate input.
+ * @param maxCandidateBytes - inclusive UTF-8 byte limit.
+ * @returns normalized candidate content, target file, and origin.
+ */
 export function resolveCandidateInput(
   input: unknown,
   maxCandidateBytes: number,
@@ -124,7 +151,11 @@ export function resolveCandidateInput(
   }
 }
 
-/** Normalize one CAS control request before reading current durable state. */
+/**
+ * Normalize one CAS control request before reading current durable state.
+ * @param input - unknown control request.
+ * @returns normalized candidate id and expected revision.
+ */
 export function resolveCandidateControl(input: unknown): {
   readonly candidateId: string
   readonly expectedRevision: number
@@ -144,7 +175,11 @@ export function resolveCandidateControl(input: unknown): {
   return { candidateId, expectedRevision: expectedRevision as number }
 }
 
-/** Parse a generated id suffix for the next monotonic candidate id. */
+/**
+ * Parse a generated id suffix for the next monotonic candidate id.
+ * @param id - candidate id string.
+ * @returns numeric suffix when the id matches the generated format.
+ */
 export function candidateNumber(id: string): number | undefined {
   const match = CANDIDATE_ID_PATTERN.exec(id)
   if (match === null) return undefined
@@ -152,12 +187,21 @@ export function candidateNumber(id: string): number | undefined {
   return Number.isSafeInteger(number) && number >= 1 ? number : undefined
 }
 
-/** Test one fixed memory basename at a runtime input boundary. */
+/**
+ * Test one fixed memory basename at a runtime input boundary.
+ * @param value - unknown file name value.
+ * @returns true when value names a supported memory source.
+ */
 export function isMemoryFileName(value: unknown): value is MemoryFileName {
   return value === 'MEMORY.md' || value === 'USER.md'
 }
 
-/** Check whether one opaque filesystem error carries a selected code. */
+/**
+ * Check whether one opaque filesystem error carries a selected code.
+ * @param error - unknown caught filesystem error.
+ * @param code - code to compare.
+ * @returns true when the error carries the requested code.
+ */
 export function hasCode(error: unknown, code: string): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && (error as { code?: unknown }).code === code
 }

@@ -54,13 +54,30 @@
       name: '@deepseek-ai/dsh-subagent-codex'
       config:
         providerName: dior-codex
+        permissionMode: approve-for-me
+        env:
+          CODEX_HOME: !!js process.env.DIOR_CODEX_HOME || (() => { throw new Error('DIOR_CODEX_HOME is required') })()
+
+    - id: dior-codex-audit
+      name: '@deepseek-ai/dsh-subagent-codex'
+      config:
+        providerName: dior-codex-audit
         permissionMode: never
+        env:
+          CODEX_HOME: !!js process.env.DIOR_CODEX_HOME || (() => { throw new Error('DIOR_CODEX_HOME is required') })()
 
     - id: dior-claude
       name: '@deepseek-ai/dsh-subagent-claude-code'
       config:
         providerName: dior-claude
         permissionMode: dontAsk
+        settingSources: []
+        disallowedTools:
+          - Edit
+          - Write
+          - NotebookEdit
+          - PowerShell
+          - REPL
 
     - id: dior-memory
       name: '@deepseek-ai/dsh-experimental-dior-memory'
@@ -91,7 +108,7 @@
             reasoningEffort: !!js process.env.DIOR_PLAN_REASONING_EFFORT || (() => { throw new Error('DIOR_PLAN_REASONING_EFFORT is required') })()
             approvalPolicy: manual
           plan_audit:
-            providerName: dior-codex
+            providerName: dior-codex-audit
             model: !!js process.env.DIOR_PLAN_AUDIT_MODEL || (() => { throw new Error('DIOR_PLAN_AUDIT_MODEL is required') })()
             reasoningEffort: !!js process.env.DIOR_PLAN_AUDIT_REASONING_EFFORT || (() => { throw new Error('DIOR_PLAN_AUDIT_REASONING_EFFORT is required') })()
             approvalPolicy: manual

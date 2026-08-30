@@ -747,6 +747,25 @@ describe('task admission and package contracts', () => {
     })).rejects.toThrow('agentOptions.unsupported')
     expect(queryMock).not.toHaveBeenCalled()
 
+    const provider = ctx.subagents.getProvider('claude-routed')!
+    const descriptor = {
+      version: SUBAGENT_DESCRIPTOR_VERSION,
+      mode: 'one-shot' as const,
+      provider: 'claude-routed',
+    }
+    for (const [agentOptions, message] of [
+      [{ provider: 'other-provider' }, 'provider overrides are unsupported'],
+      [{ maxTokens: 1 }, 'maxTokens overrides are unsupported'],
+      [{ unsupported: true } as never, 'agentOptions.unsupported'],
+    ] as const) {
+      await expect(provider.start({
+        ...request(),
+        agentOptions,
+        descriptor,
+      })).rejects.toThrow(message)
+    }
+    expect(queryMock).not.toHaveBeenCalled()
+
     await ctx.fiber.dispose()
   })
 
@@ -1069,6 +1088,8 @@ describe('query options and result mapping', () => {
     const spec: ClaudeCodeRunSpec = {
       cwd: '/workspace',
       model: 'claude-explicit-model',
+      settingSources: [],
+      disallowedTools: ['Bash', 'Edit'],
       permissionMode: 'acceptEdits',
       env: {
         HOST_VISIBLE: 'overridden',
@@ -1091,8 +1112,9 @@ describe('query options and result mapping', () => {
       abortController: controller,
       cwd: '/workspace',
       model: 'claude-explicit-model',
+      settingSources: [],
       persistSession: false,
-      disallowedTools: ['AskUserQuestion'],
+      disallowedTools: ['AskUserQuestion', 'Bash', 'Edit'],
       permissionMode: 'acceptEdits',
       supportedDialogKinds: ['refusal_fallback_prompt'],
     })
@@ -1104,7 +1126,7 @@ describe('query options and result mapping', () => {
     })
     expect(options.env).not.toHaveProperty('HOST_SECRET_TOKEN')
     expect(options.env).not.toHaveProperty('DSH_INTERNAL')
-    expect(options).not.toHaveProperty('settingSources')
+    expect(options.settingSources).toEqual([])
 
     const callbackSignal = new AbortController().signal
     await expect(options.canUseTool!(
@@ -1167,6 +1189,7 @@ describe('query options and result mapping', () => {
       }, new AbortController(), () => {}, () => {})
       expect(options.permissionMode).toBe(permissionMode)
       expect(options).not.toHaveProperty('model')
+      expect(options).not.toHaveProperty('settingSources')
       expect(options.disallowedTools).toEqual(permissionMode === 'plan'
         ? ['AskUserQuestion', 'ExitPlanMode']
         : ['AskUserQuestion'])

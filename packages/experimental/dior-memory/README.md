@@ -43,7 +43,7 @@ Every limit has a hard upper bound and fails at service load when invalid. The s
 <a id="host-api"></a>
 ## Host API
 
-```ts
+```ts ignore-check
 const recall = await ctx.diorMemory.recall(agent)
 // The caller chooses whether and when model-visible context is injected.
 if (recall.blocks.length > 0) agent.inject(recall.message)

@@ -158,9 +158,21 @@ describe('@deepseek-ai/dsh-experimental-dior-phase-runner', () => {
     expect(result.run.status).toBe('completed')
     expect(result.value).toEqual({ done: true })
     expect(test.subagents.starts[0]?.name).toBe('scripted')
-    expect(test.subagents.starts[0]?.request.agentOptions).toEqual({ model: 'model-a', reasoningEffort: 'high' })
+    expect(test.subagents.starts[0]?.request.agentOptions).toEqual({ model: 'model-a', reasoningEffort: 'low' })
+    const leaderPrompt = test.subagents.starts[0]?.request.prompt[0]
+    expect(leaderPrompt?.type).toBe('text')
+    if (leaderPrompt?.type !== 'text') throw new Error('expected text leader prompt')
+    expect(leaderPrompt.text).toContain('Current phase contract: Inspect the repository and produce an implementation plan. Do not edit files.')
+    expect(leaderPrompt.text).toContain('must perform only the plan phase')
+    expect(leaderPrompt.text).toContain('Do not use tools or inspect the filesystem')
+    expect(leaderPrompt.text).toContain('const child = await agent(')
+    expect(leaderPrompt.text).toContain("return { decision: 'pass', summary:")
+    expect(leaderPrompt.text).toContain('retain at most 512 characters of actionable child feedback')
+    expect(leaderPrompt.text).toContain('Do not set provider, model, or reasoningEffort')
     expect(test.workflows.starts[0]).toMatchObject({
       subagentProvider: 'scripted',
+      subagentModel: 'model-a',
+      subagentReasoningEffort: 'high',
       parent: test.agent,
       maxTotalAgents: request.bounds?.maxTotalAgents ?? 64,
     })

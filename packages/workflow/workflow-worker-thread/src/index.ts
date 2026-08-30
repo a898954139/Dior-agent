@@ -13,6 +13,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import WorkflowEngine, { WorkflowError, WorkflowRunId } from '@deepseek-ai/dsh-workflow'
 import type { WorkflowRun, WorkflowRunInfo, WorkflowStartRequest } from '@deepseek-ai/dsh-workflow'
+import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { WorkerRun } from './host.ts'
 import { validateMeta } from './meta.ts'
 import type { WorkerInit, WorkerLimits } from './types.ts'
@@ -88,6 +89,15 @@ function resolveSubagentProvider(ctx: Context, configured: string, override: str
   return provider
 }
 
+/** Validate one optional child-route default before a run is published. */
+function resolveChildDefault(value: string | undefined, field: string): string | undefined {
+  if (value === undefined) return undefined
+  if (value.length === 0 || value !== value.trim()) {
+    throw new WorkflowError(`workflow ${field} must be a non-empty normalized string`, 'INVALID_ARGUMENT')
+  }
+  return value
+}
+
 /** Resolve one run's total-child cap against the engine deployment ceiling. */
 function resolveMaxTotalAgents(requested: number | undefined, ceiling: number): number {
   if (requested === undefined) return ceiling
@@ -144,6 +154,11 @@ class WorkerThreadWorkflowEngine extends WorkflowEngine {
     const meta = validateMeta(request.meta)
     assertBodyParses(request.script, meta.name)
     const subagentProvider = resolveSubagentProvider(this.ctx, this.config.provider, request.subagentProvider)
+    const subagentModel = resolveChildDefault(request.subagentModel, 'subagentModel')
+    const subagentReasoningEffort = resolveChildDefault(
+      request.subagentReasoningEffort,
+      'subagentReasoningEffort',
+    ) as ReasoningEffortId | undefined
     const maxTotalAgents = resolveMaxTotalAgents(request.maxTotalAgents, this.config.maxTotalAgents)
     const id = WorkflowRunId(randomUUID())
     const info: WorkflowRunInfo = { id, meta }
@@ -177,6 +192,10 @@ class WorkerThreadWorkflowEngine extends WorkflowEngine {
       request.parent,
       init,
       subagentProvider,
+      {
+        ...subagentModel === undefined ? {} : { model: subagentModel },
+        ...subagentReasoningEffort === undefined ? {} : { reasoningEffort: subagentReasoningEffort },
+      },
       this.config.disposeGraceMs,
       {
         phase: (title) => { this.emitWorkflowEvent('workflow/phase', info, title) },

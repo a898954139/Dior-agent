@@ -41,7 +41,11 @@ export interface DiorMemoryFoldState {
   nextCandidateNumber: number
 }
 
-/** Construct an empty memory fold for one root Session. */
+/**
+ * Construct an empty memory fold for one root Session.
+ * @param rootSessionId - root Session whose memory events are accepted.
+ * @returns mutable memory fold accumulator.
+ */
 export function emptyDiorMemoryFoldState(rootSessionId: SessionId): DiorMemoryFoldState {
   return {
     rootSessionId,
@@ -52,17 +56,29 @@ export function emptyDiorMemoryFoldState(rootSessionId: SessionId): DiorMemoryFo
   }
 }
 
-/** Construct an empty client projection selected for one root Session. */
+/**
+ * Construct an empty client projection selected for one root Session.
+ * @param rootSessionId - root Session whose projection is shown.
+ * @returns empty browser-safe memory projection.
+ */
 export function emptyDiorMemoryProjection(rootSessionId: SessionId): DiorMemoryProjection {
   return { sessionId: rootSessionId, candidates: [] }
 }
 
-/** Narrow an arbitrary Session event to this package's event family. */
+/**
+ * Narrow an arbitrary Session event to this package's event family.
+ * @param event - arbitrary persisted Session event.
+ * @returns true when the event belongs to Dior memory.
+ */
 export function isDiorMemoryEvent(event: SessionEvent): event is DiorMemorySessionEvent {
   return event.type === 'dior/memory/recall' || event.type === 'dior/memory/candidate'
 }
 
-/** Decode one persisted memory recall event with strict field and hash checks. */
+/**
+ * Decode one persisted memory recall event with strict field and hash checks.
+ * @param value - untrusted recall payload.
+ * @returns validated recall event data.
+ */
 export function decodeDiorMemoryRecall(value: unknown): DiorMemoryRecallEvent {
   const record = requiredRecord(value, 'recall')
   exactKeys(record, ['content', 'contentBytes', 'contentSha256', 'root', 'sessionId', 'sources', 'version'], 'recall')
@@ -96,7 +112,11 @@ export function decodeDiorMemoryRecall(value: unknown): DiorMemoryRecallEvent {
   }
 }
 
-/** Decode one persisted candidate event with strict lifecycle fields. */
+/**
+ * Decode one persisted candidate event with strict lifecycle fields.
+ * @param value - untrusted candidate payload.
+ * @returns validated candidate event data.
+ */
 export function decodeDiorMemoryCandidate(value: unknown): DiorMemoryCandidateEvent {
   const record = requiredRecord(value, 'candidate')
   exactKeys(record, ['candidate', 'sessionId', 'version'], 'candidate', ['intent', 'write'])
@@ -126,14 +146,22 @@ export function decodeDiorMemoryCandidate(value: unknown): DiorMemoryCandidateEv
   }
 }
 
-/** Decode either owned event type while preserving the discriminant. */
+/**
+ * Decode either owned event type while preserving the discriminant.
+ * @param event - persisted Dior memory event.
+ * @returns event with validated data.
+ */
 export function decodeDiorMemoryEvent(event: DiorMemorySessionEvent): DiorMemorySessionEvent {
   return event.type === 'dior/memory/recall'
     ? { ...event, data: decodeDiorMemoryRecall(event.data) }
     : { ...event, data: decodeDiorMemoryCandidate(event.data) }
 }
 
-/** Apply one valid memory event to a root-specific replay state. */
+/**
+ * Apply one valid memory event to a root-specific replay state.
+ * @param state - mutable memory replay accumulator.
+ * @param event - arbitrary persisted Session event.
+ */
 export function applyDiorMemoryEvent(state: DiorMemoryFoldState, event: SessionEvent): void {
   if (!isDiorMemoryEvent(event)) return
   const sessionId = eventSessionId(event.data)
@@ -180,14 +208,23 @@ export function applyDiorMemoryEvent(state: DiorMemoryFoldState, event: SessionE
   }
 }
 
-/** Replay all memory events for one exact root Session. */
+/**
+ * Replay all memory events for one exact root Session.
+ * @param rootSessionId - root Session whose events are accepted.
+ * @param events - ordered Session events to replay.
+ * @returns folded memory state.
+ */
 export function foldDiorMemory(rootSessionId: SessionId, events: readonly SessionEvent[]): DiorMemoryFoldState {
   const state = emptyDiorMemoryFoldState(rootSessionId)
   for (const event of events) applyDiorMemoryEvent(state, event)
   return state
 }
 
-/** Project a replay state into detached browser-safe values. */
+/**
+ * Project a replay state into detached browser-safe values.
+ * @param state - replay state to expose.
+ * @returns browser-safe memory projection.
+ */
 export function projectDiorMemory(state: DiorMemoryFoldState): DiorMemoryProjection {
   const latest = state.recalls.at(-1)
   return {
@@ -209,6 +246,9 @@ export function projectDiorMemory(state: DiorMemoryFoldState): DiorMemoryProject
 /**
  * Apply one memory event through the same fold transition rules as replay.
  * Foreign-session events are ignored without changing the selected projection.
+ * @param state - prior browser-safe projection.
+ * @param event - arbitrary persisted Session event.
+ * @returns updated projection, or original state for malformed or foreign events.
  */
 export function applyDiorMemoryProjection(
   state: DiorMemoryProjection,

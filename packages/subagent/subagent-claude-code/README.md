@@ -46,6 +46,8 @@ Removing the package withdraws the provider and its private runtime closure on t
 | `providerName` | `claude-code` | Non-empty registry name on `ctx.subagents`; each mounted instance needs a unique value |
 | `model` | native Claude settings | Optional non-empty model name fixed for every run from this provider instance; omission sends no SDK override |
 | `reasoningEffort` | native Claude settings | Optional native effort default: `low`, `medium`, `high`, `xhigh`, or `max` |
+| `settingSources` | native Claude settings | Optional settings tiers to load: `user`, `project`, and/or `local`; `[]` creates an isolated settings lookup |
+| `disallowedTools` | `[]` | Additional non-empty native tool names denied for every run |
 | `env` | `{}` | Explicit SDK/CLI environment layered over the credential-scrubbed parent environment |
 | `permissionMode` | `dontAsk` | Native non-interactive permission policy fixed for every run from this provider instance |
 | `disposeGraceMs` | `3000` | Grace between the shared process-tree owner's termination tiers |
@@ -58,7 +60,7 @@ Removing the package withdraws the provider and its private runtime closure on t
 | `plan` | Run in native planning mode, deny execution approval, and return the completed plan as the final answer |
 | `bypassPermissions` | Explicitly set the SDK's dangerous confirmation and bypass permission checks |
 
-The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-subagent-claude-code) is the exhaustive source for every accepted field and its JSDoc. A configured `model` and `reasoningEffort` pass to every query from that provider instance unless the request supplies a per-run `agentOptions.model` or `agentOptions.reasoningEffort`; omission of both preserves native Claude defaults. `agentOptions.provider` and `agentOptions.maxTokens` are rejected before the SDK query because this provider cannot honor them. Credential-shaped ambient variables are removed before the explicit `env` overlay, so an API key intended for the child must be supplied there. The provider omits the SDK `settingSources` option, so Claude Code reads the host's normal user, project, and local settings relative to the parent Session cwd. It does not copy or filter those files, create or modify login state, inspect `PATH`, or fall back to a host `claude` executable.
+The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-subagent-claude-code) is the exhaustive source for every accepted field and its JSDoc. A configured `model` and `reasoningEffort` pass to every query from that provider instance unless the request supplies a per-run `agentOptions.model` or `agentOptions.reasoningEffort`; omission of both preserves native Claude defaults. `agentOptions.provider` and `agentOptions.maxTokens` are rejected before the SDK query because this provider cannot honor them. Credential-shaped ambient variables are removed before the explicit `env` overlay, so an API key intended for the child must be supplied there. By default the provider omits the SDK `settingSources` option, so Claude Code reads its normal settings tiers relative to the parent Session cwd; a configured list selects exact tiers and `[]` loads none. `disallowedTools` adds native tool denials without replacing SDK safety defaults. The provider does not copy or filter settings files, create or modify login state, inspect `PATH`, or fall back to a host `claude` executable.
 
 ### Exposing the tool
 
@@ -101,7 +103,7 @@ This section explains how the provider drives a real Claude Code CLI and where t
 ### Design concept
 
 - **One fresh query per run.** Every run has an independent SDK query, cancellation controller, CLI process, and non-persisted product session; there is no continuation, resume, or pooling.
-- **Native settings are authoritative.** The provider deliberately omits the SDK `settingSources` option, so Claude Code reads the host's normal user, project, and local settings; the configured `model`/`reasoningEffort` defaults and per-run `agentOptions.model`/`agentOptions.reasoningEffort` are the supported query-level overrides.
+- **Native settings are explicit when needed.** Omitted `settingSources` preserves Claude Code's normal lookup, while a configured list selects exact tiers and `[]` isolates the query from user, project, and local settings; configured `disallowedTools` adds native tool denials.
 - **Unattended by design.** `AskUserQuestion` is disabled and permission prompts are denied except in bypass mode, so the query never waits for a user interface.
 
 ### Source map
@@ -174,7 +176,7 @@ These limits define when this provider is a poor fit or needs special operationa
 
 - **One fresh query and process per run** — there is no continuation, resume, pooling, progress stream, or product-session persistence.
 - **Static provider selection** — Profile rows fix provider names and tool bindings; calls can override only the instance's model and reasoning effort through `agentOptions`, and every exposed tool needs a unique `toolName`.
-- **Host settings are intentionally authoritative** — when `model` is omitted, project and user settings choose it; native settings always retain the remaining tools and behavior, and the provider does not provide a filtered or hermetic production mode.
+- **Settings isolation is caller-owned** — omitted `settingSources` keeps native lookup authoritative; deployments that need isolation must explicitly choose tiers or `[]`, and `disallowedTools` is an additive deny list rather than a complete hermetic sandbox.
 - **Authentication and account state remain native** — the Bundle supplies the CLI but does not create an account, log in, or rewrite Claude settings; configuration and authentication failures surface with their lifecycle stage and the safe `unknown` fallback rather than a separate public classification.
 - **The SDK platform payload is required at delegation time** — installs that omit optional dependencies, unsupported platforms, and missing or damaged payloads fail at the first query; there is no host-CLI fallback.
 - **No human interaction path** — `AskUserQuestion` is disabled, permission prompts are denied, MCP elicitation is declined, and blocking dialogs fail closed instead of suspending.

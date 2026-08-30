@@ -44,6 +44,14 @@ import type {} from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-workflow'
 
+const PHASE_CONTRACTS: Record<ResolvedPhaseRunRequest['phase'], string> = {
+  plan: 'Inspect the repository and produce an implementation plan. Do not edit files.',
+  plan_audit: 'Audit the predecessor plan and repository evidence. Do not edit files.',
+  execute: 'Implement only the approved objective and requested corrections, then verify the change.',
+  review: 'Inspect the implementation against the objective. Do not edit files; request changes for any mismatch.',
+  host_verify: 'Return a read-only verification workflow. Do not edit files.',
+}
+
 export type * from './types.ts'
 export { DiorPhaseAttemptId, DiorPhaseRunId } from './runtime.ts'
 export { DiorPhaseRunError } from './error.ts'
@@ -148,8 +156,20 @@ function leaderPrompt(request: ResolvedPhaseRunRequest): string {
   const artifacts = JSON.stringify(request.artifactRefs)
   return [
     `You are the Dior-agent ${request.phase} phase leader.`,
+    `Current phase contract: ${PHASE_CONTRACTS[request.phase]}`,
+    `The workflow and every child it starts must perform only the ${request.phase} phase; never perform another phase's duties.`,
     'Return exactly one JSON object with keys meta, script, and args.',
-    'The script must be a DSH workflow body; do not add Markdown fences or prose.',
+    'The script must be a DSH workflow body. Prefer raw JSON with { as the first character and } as the last; a single json fence is tolerated, but no prose is allowed.',
+    'Do not use tools or inspect the filesystem; generate the workflow directly from this complete contract.',
+    'The script runs inside an async function with globals agent(prompt, opts?), parallel(thunks), pipeline(items, ...stages), phase(title), log(message), and args.',
+    'Do not set provider, model, or reasoningEffort in agent() options; the phase runner supplies the selected route to every child.',
+    'agent() resolves to child text or null on child failure. The workflow must return exactly { decision, summary }, where decision is pass, changes_requested, or blocked.',
+    'Never copy unbounded child output into summary; retain at most 512 characters of actionable child feedback.',
+    'A minimal valid script is:',
+    `const child = await agent('Perform the ${request.phase} phase for the supplied objective.', { label: '${request.phase}', phase: '${request.phase}' })`,
+    `if (child === null) return { decision: 'blocked', summary: '${request.phase} child failed' }`,
+    `return { decision: 'pass', summary: '${request.phase} child completed' }`,
+    'Put that body (adapted to the objective) in the JSON script string; meta needs non-empty name and description, and args must be plain JSON.',
     `Objective: ${request.objective}`,
     `Input artifact references: ${artifacts}`,
   ].join('\n')
@@ -417,7 +437,7 @@ export class DiorPhaseRunnerService extends TypertRemoteService {
         signal: run.controller.signal,
         agentOptions: {
           model: run.request.profile.model,
-          reasoningEffort: ReasoningEffortId(run.request.profile.reasoningEffort),
+          reasoningEffort: ReasoningEffortId('low'),
         },
       })
       run.leader = leader
@@ -437,6 +457,8 @@ export class DiorPhaseRunnerService extends TypertRemoteService {
         script: workflow.script,
         args: workflow.args,
         subagentProvider: run.request.profile.providerName,
+        subagentModel: run.request.profile.model,
+        subagentReasoningEffort: ReasoningEffortId(run.request.profile.reasoningEffort),
         maxTotalAgents: run.request.bounds.maxTotalAgents,
         parent: run.agent,
         signal: run.controller.signal,

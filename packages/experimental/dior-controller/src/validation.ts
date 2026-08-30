@@ -17,8 +17,10 @@ import type {
 } from './types.ts'
 import type { DiorPhaseId } from './types.ts'
 
+/** Fixed controller phase order accepted by command and control APIs. */
 export const PHASE_IDS: readonly DiorPhaseId[] = ['plan', 'plan_audit', 'execute', 'review', 'host_verify']
 
+/** Default controller retention, retry, artifact, and disposal limits. */
 export const DEFAULTS = {
   maxSummaryLength: 2_048,
   maxReasonMessageLength: 512,
@@ -55,8 +57,14 @@ function candidateOrigin(value: unknown): CandidateOrigin {
   return value
 }
 
+/** Controller config after defaults and hard-limit validation. */
 export type ResolvedConfig = { -readonly [Key in keyof typeof DEFAULTS]: number }
 
+/**
+ * Test whether unknown input is a plain object record.
+ * @param value - unknown value from a public boundary.
+ * @returns true when value is a non-array object.
+ */
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -67,6 +75,13 @@ function strictKeys(value: Record<string, unknown>, allowed: readonly string[], 
   }
 }
 
+/**
+ * Normalize a non-empty text field and enforce a character cap.
+ * @param value - unknown value to validate.
+ * @param label - field label used in diagnostics.
+ * @param maximum - inclusive character limit.
+ * @returns trimmed text within the requested limit.
+ */
 export function boundedText(value: unknown, label: string, maximum: number): string {
   if (typeof value !== 'string' || value.trim().length === 0) {
     throw new DiorControllerError(`${label} must be non-empty text`, 'DIOR_CONTROLLER_INVALID_INPUT')
@@ -83,6 +98,11 @@ function positive(value: unknown, label: string, maximum = Number.MAX_SAFE_INTEG
   return value as number
 }
 
+/**
+ * Resolve controller config defaults and hard limits.
+ * @param config - optional deployment config.
+ * @returns validated controller config.
+ */
 export function resolveConfig(config: Config = {}): ResolvedConfig {
   if (!isRecord(config)) throw new DiorControllerError('controller config must be a record', 'DIOR_CONTROLLER_INVALID_INPUT')
   strictKeys(config, Object.keys(DEFAULTS), 'controller config')
@@ -94,6 +114,12 @@ export function resolveConfig(config: Config = {}): ResolvedConfig {
   return resolved
 }
 
+/**
+ * Validate and detach one phase provider profile.
+ * @param value - unknown profile input.
+ * @param config - resolved controller limits.
+ * @returns normalized provider profile snapshot.
+ */
 export function resolveProfile(value: unknown, config: ResolvedConfig): DiorProviderProfileSnapshot {
   if (!isRecord(value)) throw new DiorControllerError('phase profile must be a record', 'DIOR_CONTROLLER_INVALID_INPUT')
   strictKeys(value, ['approvalPolicy', 'bounds', 'model', 'providerName', 'reasoningEffort'], 'phase profile')
@@ -122,6 +148,12 @@ export function resolveProfile(value: unknown, config: ResolvedConfig): DiorProv
   }
 }
 
+/**
+ * Validate one host verification specification.
+ * @param value - unknown verification input.
+ * @param config - resolved controller limits.
+ * @returns normalized verification spec.
+ */
 export function resolveVerification(value: unknown, config: ResolvedConfig): DiorVerificationSpec {
   if (!isRecord(value)) throw new DiorControllerError('verification must be a record', 'DIOR_CONTROLLER_INVALID_INPUT')
   strictKeys(value, ['artifacts', 'expected', 'worktreePath', 'workspacePath'], 'verification')
@@ -150,6 +182,11 @@ export function resolveVerification(value: unknown, config: ResolvedConfig): Dio
   }
 }
 
+/**
+ * Validate a controller CAS revision reference.
+ * @param value - unknown request input.
+ * @returns normalized expected revision reference.
+ */
 export function resolveRef(value: unknown): DiorControllerRef {
   if (!isRecord(value)) throw new DiorControllerError('controller ref must be a record', 'DIOR_CONTROLLER_INVALID_INPUT')
   strictKeys(value, ['expectedRevision'], 'controller ref')
@@ -158,6 +195,11 @@ export function resolveRef(value: unknown): DiorControllerRef {
   return { expectedRevision: expectedRevision as number }
 }
 
+/**
+ * Validate a phase control request.
+ * @param value - unknown request input.
+ * @returns normalized phase control request.
+ */
 export function resolveControl(value: unknown): DiorPhaseControlRequest {
   if (!isRecord(value)) throw new DiorControllerError('phase control must be a record', 'DIOR_CONTROLLER_INVALID_INPUT')
   strictKeys(value, ['expectedRevision', 'goalAction', 'phase', 'signal'], 'phase control')
@@ -180,6 +222,12 @@ export function resolveControl(value: unknown): DiorPhaseControlRequest {
   }
 }
 
+/**
+ * Validate a phase profile update request.
+ * @param value - unknown request input.
+ * @param config - resolved controller limits.
+ * @returns normalized phase profile update.
+ */
 export function resolveProfileRequest(value: unknown, config: ResolvedConfig): DiorUpdatePhaseProfileRequest {
   if (!isRecord(value)) throw new DiorControllerError('profile update must be a record', 'DIOR_CONTROLLER_INVALID_INPUT')
   strictKeys(value, ['expectedRevision', 'phase', 'profile'], 'profile update')
@@ -187,6 +235,12 @@ export function resolveProfileRequest(value: unknown, config: ResolvedConfig): D
   return { phase: control.phase, expectedRevision: control.expectedRevision, profile: resolveProfile(value['profile'], config) }
 }
 
+/**
+ * Validate a host verification configuration request.
+ * @param value - unknown request input.
+ * @param config - resolved controller limits.
+ * @returns normalized verification configuration request.
+ */
 export function resolveVerificationRequest(value: unknown, config: ResolvedConfig): DiorConfigureVerificationRequest {
   if (!isRecord(value)) throw new DiorControllerError('verification request must be a record', 'DIOR_CONTROLLER_INVALID_INPUT')
   strictKeys(value, ['expectedRevision', 'verification'], 'verification request')
@@ -194,6 +248,12 @@ export function resolveVerificationRequest(value: unknown, config: ResolvedConfi
   return { expectedRevision: ref.expectedRevision, verification: resolveVerification(value['verification'], config) }
 }
 
+/**
+ * Validate a request to block or pause a phase.
+ * @param value - unknown request input.
+ * @param config - resolved controller limits.
+ * @returns normalized block request.
+ */
 export function resolveBlockRequest(value: unknown, config: ResolvedConfig): DiorBlockPhaseRequest {
   if (!isRecord(value)) throw new DiorControllerError('block request must be a record', 'DIOR_CONTROLLER_INVALID_INPUT')
   strictKeys(value, ['expectedRevision', 'goalAction', 'phase', 'reason', 'signal'], 'block request')
@@ -219,14 +279,31 @@ export function resolveBlockRequest(value: unknown, config: ResolvedConfig): Dio
   }
 }
 
+/**
+ * Validate one phase result decision from a runner.
+ * @param value - unknown phase result value.
+ * @param maxSummaryLength - maximum retained summary characters.
+ * @returns normalized decision and bounded summary.
+ */
 export function resolveDecision(value: unknown, maxSummaryLength: number): { decision: DiorPhaseDecision; summary: string } {
   if (!isRecord(value)) throw new DiorControllerError('phase result must be an object', 'DIOR_CONTROLLER_EXECUTION_FAILED')
   strictKeys(value, ['decision', 'summary'], 'phase result')
   const decision = value['decision']
   if (decision !== 'pass' && decision !== 'changes_requested' && decision !== 'blocked') throw new DiorControllerError('phase result decision is invalid', 'DIOR_CONTROLLER_EXECUTION_FAILED')
-  return { decision, summary: boundedText(value['summary'], 'phase result.summary', maxSummaryLength) }
+  const rawSummary = value['summary']
+  if (typeof rawSummary !== 'string' || rawSummary.trim().length === 0) {
+    throw new DiorControllerError('phase result.summary must be non-empty text', 'DIOR_CONTROLLER_EXECUTION_FAILED')
+  }
+  return { decision, summary: rawSummary.trim().slice(0, maxSummaryLength) }
 }
 
+/**
+ * Redact and bound an arbitrary error message for durable logs.
+ * @param error - unknown thrown cause.
+ * @param fallback - message used when the cause has no usable text.
+ * @param maxLength - maximum returned characters.
+ * @returns redacted durable error summary.
+ */
 export function sanitizeError(error: unknown, fallback: string, maxLength: number): string {
   const message = error instanceof Error ? error.message : fallback
   const redacted = message
@@ -238,7 +315,12 @@ export function sanitizeError(error: unknown, fallback: string, maxLength: numbe
   return redacted.slice(0, maxLength) || fallback.slice(0, maxLength)
 }
 
-/** Validate bounded output metadata without accepting model-provided content. */
+/**
+ * Validate bounded output metadata without accepting model-provided content.
+ * @param value - unknown artifact reference list.
+ * @param maximum - maximum accepted reference count.
+ * @returns normalized artifact references.
+ */
 export function resolveArtifactRefs(value: unknown, maximum: number): readonly DiorControllerArtifactRef[] {
   if (value === undefined) return []
   if (!Array.isArray(value) || value.length > maximum) {
@@ -255,7 +337,12 @@ export function resolveArtifactRefs(value: unknown, maximum: number): readonly D
   })
 }
 
-/** Validate the memory-candidate boundary while keeping raw owner types private. */
+/**
+ * Validate the memory-candidate boundary while keeping raw owner types private.
+ * @param value - unknown memory candidate input.
+ * @param maxLength - maximum accepted candidate text length.
+ * @returns normalized memory candidate input.
+ */
 export function resolveMemoryCandidateInput(value: unknown, maxLength: number): DiorControllerMemoryCandidateInput {
   if (!isRecord(value)) throw new DiorControllerError('memory candidate must be a record', 'DIOR_CONTROLLER_INVALID_INPUT')
   strictKeys(value, ['content', 'file', 'origin', 'target'], 'memory candidate')
@@ -272,7 +359,11 @@ export function resolveMemoryCandidateInput(value: unknown, maxLength: number): 
   return result
 }
 
-/** Validate one memory candidate CAS request before delegating to its owner. */
+/**
+ * Validate one memory candidate CAS request before delegating to its owner.
+ * @param value - unknown memory candidate control input.
+ * @returns normalized memory candidate control request.
+ */
 export function resolveMemoryCandidateControl(value: unknown): DiorControllerMemoryCandidateControl {
   if (!isRecord(value)) throw new DiorControllerError('memory candidate control must be a record', 'DIOR_CONTROLLER_INVALID_INPUT')
   strictKeys(value, ['candidateId', 'expectedRevision'], 'memory candidate control')

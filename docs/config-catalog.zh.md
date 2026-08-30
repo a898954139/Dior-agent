@@ -2544,6 +2544,10 @@ export interface Config {
   model?: string
   /** Native Claude reasoning effort fixed for this instance; omitted to inherit Claude settings. */
   reasoningEffort?: ClaudeCodeEffortLevel
+  /** Native settings tiers loaded by Claude Code; omitted to preserve its default lookup. */
+  settingSources?: SettingSource[]
+  /** Additional native Claude tools denied for every run from this provider. */
+  disallowedTools?: string[]
   /**
    * Explicit environment entries layered over the subprocess seam's
    * credential-scrubbed parent environment.

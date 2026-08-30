@@ -4,7 +4,8 @@
 import { execFile as execFileCallback } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, realpath, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
@@ -299,14 +300,16 @@ describe.skipIf(MODE === 'record')('web e2e: Dior-agent HostVerify', () => {
   let tripwire: ReturnType<typeof watchConsole>
   let agent: Agent
   let savedEnvironment: Record<string, string | undefined>
+  let codexHome: string | undefined
   // Durable seq of the seeded setup turn's `turn/end` (see openConversation);
   // scopes the "Dior opens no model turn" assertions to events at or after it.
   let dialogTurnEndSeq: number
 
   beforeAll(async () => {
     const gitPath = await resolveGitPath()
-    savedEnvironment = saveEnv(['DIOR_GIT_PATH', ...Object.keys(DIOR_ENV)])
-    Object.assign(process.env, DIOR_ENV, { DIOR_GIT_PATH: gitPath })
+    codexHome = await mkdtemp(join(tmpdir(), 'dior-web-e2e-codex-'))
+    savedEnvironment = saveEnv(['DIOR_GIT_PATH', 'DIOR_CODEX_HOME', ...Object.keys(DIOR_ENV)])
+    Object.assign(process.env, DIOR_ENV, { DIOR_GIT_PATH: gitPath, DIOR_CODEX_HOME: codexHome })
     scaffold = await launchWebScaffold({ extraOverlayPath: OVERLAY, extraInstallAnchors: INSTALL_ANCHORS })
     browser = await chromium.launch()
     page = await newEnglishPage(browser)
@@ -324,6 +327,7 @@ describe.skipIf(MODE === 'record')('web e2e: Dior-agent HostVerify', () => {
     await browser?.close()
     await scaffold?.close()
     if (savedEnvironment !== undefined) restoreEnv(savedEnvironment)
+    if (codexHome !== undefined) await rm(codexHome, { recursive: true, force: true })
   })
 
   it('creates a Dior run through the real slash command and renders five phases across six columns', async () => {

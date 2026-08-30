@@ -20,7 +20,7 @@ The core service provisions recoverable state only: it creates one Goal and five
 
 The controller is the mutation surface after provisioning. Every write uses an exact live Agent plus a root-Session compare-and-set revision. It claims and releases Team tasks, asks memory for source-attributed untrusted context, delegates one bounded attempt to the phase runner, records phase decisions, and completes the Goal only after all five Team tasks are complete and HostVerify has passed.
 
-The phase runner owns execution mechanics for one phase attempt, not policy. It records bounded input metadata, starts a leader through the existing Subagent service, accepts only strict JSON workflow output, starts the Workflow Engine, and returns a holder-owned handle. Team status, retries, approval, and phase readiness remain controller responsibilities.
+The phase runner owns execution mechanics for one phase attempt, not policy. It records bounded input metadata, starts a low-effort workflow-generating leader through the existing Subagent service, accepts raw strict JSON or one prose-free `json` fence, and starts the Workflow Engine with the phase-selected provider, model, and reasoning effort as child defaults. Team status, retries, approval, and phase readiness remain controller responsibilities.
 
 Memory and Host verification are side capabilities. Memory recall is explicit untrusted model context and never authorization, task state, or evidence. Host verification reads one supplied local worktree and artifact manifest without creating, switching, merging, repairing, or deleting a checkout; worktree, artifact, and Host outcomes remain independently visible.
 
@@ -39,10 +39,14 @@ Memory and Host verification are side capabilities. Memory recall is explicit un
 | [`dior-agent-profile`](../../packages/experimental/dior-agent-profile/README.md) | Ordered Host composition for providers, services, presets, and `/create-task` |
 | [`dior-agent-web-profile`](../../packages/experimental/dior-agent-web-profile/README.md) | Static Web composition for the Dior Client UI |
 
+## Live dispatch evidence
+
+[`apps/cli/tests/dior-agent-live-dispatch.e2e.ts`](../../apps/cli/tests/dior-agent-live-dispatch.e2e.ts) is an explicit opt-in E2E guarded by `DSH_DIOR_LIVE_DISPATCH=1`. It composes the real Dior profile in an isolated temporary Git repository and dedicated Codex home, then drives native Claude Plan, native Codex PlanAudit, native Codex Execute, native Claude Review, and deterministic HostVerify to Goal completion. Assertions require real phase and workflow run identities, corrective rewind attempts when Review requests changes, independent Host evidence, and an artifact that appears only after Execute. The test skips without the opt-in environment variable and never prints authentication contents.
+
 ## Boundaries
 
 - Dior-agent is private and experimental; package contracts can change and official releases must not depend on them.
-- Provider profiles are durable snapshots, but provider resolution, model turns, token accounting, and child-agent accounting stay with the existing LLM, Subagent, Workflow, Agent, and Session services.
+- Provider profiles are durable snapshots, but provider resolution, model turns, token accounting, and child-agent accounting stay with the existing LLM, Subagent, Workflow, Agent, and Session services. Dior uses separate read-only audit and workspace-write execution Codex providers backed by a dedicated `DIOR_CODEX_HOME`; Claude loads no settings tiers and denies native write tools for Plan and Review.
 - Worktree creation, merge, repair, cleanup, automatic retry, and promotion remain explicit future capabilities outside the current service split.
 - The native desktop shell is deferred; the Web profile is the reusable Client surface for a later desktop host.
 

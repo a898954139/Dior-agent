@@ -41,9 +41,10 @@ pnpm dsh plugin --profile dior-agent add ./packages/experimental/dior-agent-web-
 | 变量 | 用途 |
 |---|---|
 | `DIOR_PLAN_MODEL`、`DIOR_PLAN_REASONING_EFFORT` | 通过 `dior-claude` 执行 `plan` |
-| `DIOR_PLAN_AUDIT_MODEL`、`DIOR_PLAN_AUDIT_REASONING_EFFORT` | 通过 `dior-codex` 执行 `plan_audit` |
+| `DIOR_PLAN_AUDIT_MODEL`、`DIOR_PLAN_AUDIT_REASONING_EFFORT` | 通过只读的 `dior-codex-audit` 执行 `plan_audit` |
 | `DIOR_EXECUTE_MODEL`、`DIOR_EXECUTE_REASONING_EFFORT` | 通过 `dior-codex` 执行 `execute` |
 | `DIOR_REVIEW_MODEL`、`DIOR_REVIEW_REASONING_EFFORT` | 通过 `dior-claude` 执行 `review` |
+| `DIOR_CODEX_HOME` | 专用 Codex home；包含身份验证，但不含个人 config 或 `AGENTS.md` |
 | `DIOR_GIT_PATH` | `HostVerify` 使用的绝对 Git executable |
 
 如果任一 phase 的 model 或 reasoning 值缺失，profile 会在 configuration 阶段失败。`HostVerify` 使用 deterministic host metadata，不读取 model setting。Dior memory root 是 `$DSH_HOME/dior-agent`。
@@ -58,7 +59,7 @@ pnpm dsh --profile dior-agent
 
 ### 本层提供的功能
 
-- 命名的 dormant native provider `dior-codex` 与 `dior-claude`，分别使用 `never` 与 `dontAsk`；每个 provider 都接受 per-run model 与 reasoning override。
+- 三个命名的 dormant native provider：只读审计 Codex（`dior-codex-audit`）、可写入 workspace 的执行 Codex（`dior-codex`），以及只开放只读工具的 Claude（`dior-claude`）；每个 provider 都接受 per-run model 与 reasoning override。
 - `ctx.diorMemory`，root 为 `dshHomePath('dior-agent')`，支持有界的 `MEMORY.md`、`USER.md` recall 与显式接受的 learning candidate。
 - `ctx.diorWorktreeVerifier`，通过必需的绝对 `DIOR_GIT_PATH` executable 独立执行只读 worktree、artifact 与 Host 检查。
 - `ctx.diorOrchestration`、`ctx.diorPhaseRunner` 与 `ctx.diorController`，负责固定的 `plan`、`plan_audit`、`execute`、`review` 与 deterministic `host_verify` lifecycle。
@@ -82,7 +83,7 @@ pnpm dsh --profile dior-agent
 | [`src/invariant.ts`](src/invariant.ts) | 静态 bundle 的 package-owned invariant companion |
 | [`tests/profile.spec.ts`](tests/profile.spec.ts) | manifest、composition、expression、缺少 input 与 disposal 覆盖 |
 
-每个 provider row 都明确声明 registry identity，并在 provider 建立时省略 model 与 reasoning，让 Dior phase snapshot 提供 per-run 值。command row 从 required environment expression 提供四个 model phase，并为 `host_verify` 记录 deterministic metadata；本层不包含 credential 或 endpoint 值。
+每个 provider row 都明确声明 registry identity，并在 provider 建立时省略 model 与 reasoning，让 Dior phase snapshot 提供 per-run 值。两个 Codex provider 都使用专用的 `DIOR_CODEX_HOME`；Claude 明确不加载任何 settings tier，并禁用原生写入工具。command row 从 required environment expression 提供四个 model phase，并为 `host_verify` 记录 deterministic metadata；本层不包含 credential 或 endpoint 值。
 
 </details>
 
@@ -111,6 +112,7 @@ command 不创建 model request，也不会改变可重用 request prefix。
 
 - **私有源码 checkout**——这个 bundle 属于 experimental，正式 release payload 不包含它，也没有稳定的安装契约。
 - **显式 environment**——四个 model phase 必须由 deployment 提供 model 与 reasoning 值；缺失时在 Loader evaluation 阶段失败，不会选用过期 default。
+- **隔离 native settings**——Codex 需要一个具有有效身份验证、但不含个人指令的专用 home；Dior 的 Claude run 不加载 user、project 或 local settings tier。
 - **显式 phase control**——`/create-task` 只负责建立 run；必须由用户或受信任 Client 通过 controller 显式 start、approve、retry、block 或 cancel phase。
 - **显式 worktree**——Host verification 检查给定的 worktree，不会创建、切换、合并、删除或隔离 worktree。
 - **共享 authority**——Agent Teams、Workflow、Session 与 Web UI 行为仍由前置 bundle 及其 component package 所有。

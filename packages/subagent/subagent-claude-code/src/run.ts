@@ -15,6 +15,7 @@ import {
   type SDKResultMessage,
   type SpawnOptions,
   type EffortLevel,
+  type SettingSource,
 } from '@anthropic-ai/claude-agent-sdk'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
@@ -154,6 +155,10 @@ export interface ClaudeCodeRunSpec {
   readonly model?: string
   /** Effective native Claude reasoning effort; omitted to preserve Claude settings. */
   readonly effort?: EffortLevel
+  /** Native settings tiers loaded by the SDK; omitted to preserve Claude defaults. */
+  readonly settingSources?: SettingSource[]
+  /** Additional native Claude tools denied for this provider instance. */
+  readonly disallowedTools?: string[]
   /** Profile-selected native non-interactive permission mode. */
   readonly permissionMode: ClaudeCodePermissionMode
   /** Explicit deployment/test environment layered after shared scrubbing. */
@@ -319,16 +324,19 @@ export function claudeQueryOptions(
   ) => void,
   captureDiagnostic: (diagnostic: string) => void,
 ): Options {
+  const modeTools = spec.permissionMode === 'plan'
+    ? ['AskUserQuestion', 'ExitPlanMode']
+    : ['AskUserQuestion']
+  const disallowedTools = [...new Set([...modeTools, ...(spec.disallowedTools ?? [])])]
   return {
     abortController: controller,
     cwd: spec.cwd,
     ...spec.model === undefined ? {} : { model: spec.model },
     ...spec.effort === undefined ? {} : { effort: spec.effort },
+    ...spec.settingSources === undefined ? {} : { settingSources: [...spec.settingSources] },
     env: { ...scrubbedParentEnv(), ...spec.env },
     persistSession: false,
-    disallowedTools: spec.permissionMode === 'plan'
-      ? ['AskUserQuestion', 'ExitPlanMode']
-      : ['AskUserQuestion'],
+    disallowedTools,
     permissionMode: spec.permissionMode,
     ...spec.permissionMode === 'bypassPermissions'
       ? { allowDangerouslySkipPermissions: true }

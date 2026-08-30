@@ -46,6 +46,8 @@ dsh --profile <name>
 | `providerName` | `claude-code` | `ctx.subagents` 上的非空注册名称；每个已挂载实例都需要唯一值 |
 | `model` | Claude 原生设置 | 为本提供方实例的每次运行固定的可选非空模型名称；省略时不发送 SDK 覆盖 |
 | `reasoningEffort` | Claude 原生设置 | 可选的原生推理强度默认值：`low`、`medium`、`high`、`xhigh` 或 `max` |
+| `settingSources` | Claude 原生设置 | 可选的 settings tier：`user`、`project` 和／或 `local`；`[]` 会隔离 settings lookup |
+| `disallowedTools` | `[]` | 每次运行额外禁用的非空原生工具名称 |
 | `env` | `{}` | 叠加在已清理凭据的父环境之上的显式 SDK/CLI 环境 |
 | `permissionMode` | `dontAsk` | 为本提供方实例的每次运行固定的原生非交互权限策略 |
 | `disposeGraceMs` | `3000` | 共享进程树责任方各终止层级之间的宽限 |
@@ -58,7 +60,7 @@ dsh --profile <name>
 | `plan` | 使用原生规划模式，拒绝执行审批，并把完整计划作为最终答案返回 |
 | `bypassPermissions` | 显式设置 SDK 的危险确认并跳过权限检查 |
 
-生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-subagent-claude-code)是每个受支持字段及其 JSDoc 的穷尽式真源。已配置的 `model` 与 `reasoningEffort` 会传给该提供方实例的每次 query，除非请求提供每次运行的 `agentOptions.model` 或 `agentOptions.reasoningEffort`；两者都省略时保留 Claude 原生默认值。由于本提供方无法处理，`agentOptions.provider` 与 `agentOptions.maxTokens` 会在 SDK query 前被拒绝。具有凭证特征的环境变量会在显式 `env` 覆盖生效前被移除，因此供子进程使用的 API 密钥必须在该配置中显式提供。提供方省略 SDK 的 `settingSources` 选项，因此 Claude Code 会相对于父会话 cwd 读取宿主机常规的用户、项目与本地设置。它不会复制或过滤这些文件、创建或修改登录状态、检查 `PATH`，也不会回退到宿主 `claude` 可执行文件。
+生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-subagent-claude-code)是每个受支持字段及其 JSDoc 的穷尽式真源。已配置的 `model` 与 `reasoningEffort` 会传给该提供方实例的每次 query，除非请求提供每次运行的 `agentOptions.model` 或 `agentOptions.reasoningEffort`；两者都省略时保留 Claude 原生默认值。由于本提供方无法处理，`agentOptions.provider` 与 `agentOptions.maxTokens` 会在 SDK query 前被拒绝。具有凭证特征的环境变量会在显式 `env` 覆盖生效前被移除，因此供子进程使用的 API 密钥必须在该配置中显式提供。默认情况下，提供方省略 SDK 的 `settingSources` 选项，因此 Claude Code 会相对于父会话 cwd 读取常规 settings tier；配置列表可选择准确 tier，`[]` 则完全不加载。`disallowedTools` 会在不替换 SDK 安全默认值的前提下增加原生工具禁用项。提供方不会复制或过滤 settings file、创建或修改登录状态、检查 `PATH`，也不会回退到宿主 `claude` 可执行文件。
 
 ### 暴露工具
 
@@ -101,7 +103,7 @@ dsh --profile <name>
 ### 设计理念
 
 - **每次运行一个全新 query。** 每次运行都拥有独立的 SDK query、取消控制器、CLI 进程与不持久化的产品会话；没有续接、恢复或池化。
-- **原生设置是权威。** 提供方故意省略 SDK 的 `settingSources` 选项，因此 Claude Code 读取宿主机常规的用户、项目与本地设置；配置的 `model`/`reasoningEffort` 默认值和每次运行的 `agentOptions.model`/`agentOptions.reasoningEffort` 是受支持的 query 级覆盖。
+- **需要时显式选择原生设置。** 省略 `settingSources` 会保留 Claude Code 的常规 lookup；配置列表可选择准确 tier，`[]` 会隔离 user、project 与 local settings；`disallowedTools` 会增加原生工具禁用项。
 - **刻意无人值守。** `AskUserQuestion` 被禁用，除 bypass 模式外权限提示都会被拒绝，因此 query 绝不会等待用户界面。
 
 ### 源码地图
@@ -174,7 +176,7 @@ Claude Code 子级会在一个全新的 SDK query 中接收独立文本任务。
 
 - **每次运行均新建一个 query 和一个进程**——不支持续接、恢复、池化、进度流或产品会话持久化。
 - **提供方静态选择**——Profile 配置项固定提供方名称与工具绑定；调用只能通过 `agentOptions` 覆盖实例的模型与推理强度，而且每个公开工具都需要唯一的 `toolName`。
-- **宿主设置有意保持权威**——省略 `model` 时由项目与用户设置选择模型；原生设置始终保留其余工具和行为，本提供方不提供经过筛选或与宿主环境隔离的生产模式。
+- **Settings isolation 由调用方负责**——省略 `settingSources` 时仍以原生 lookup 为准；需要隔离的 deployment 必须显式选择 tier 或 `[]`，而 `disallowedTools` 是附加 deny list，不是完整的 hermetic sandbox。
 - **身份验证与账户状态仍由原生机制管理**——Bundle 会提供 CLI，但不会创建账户、登录或改写 Claude 设置；配置与身份验证失败会公开其生命周期阶段与安全的 `unknown` 回退，而不会增加单独的公开分类。
 - **委派时必须存在 SDK 平台载荷**——省略 optional dependencies 的安装、不受支持的平台以及缺失或损坏的载荷都会在第一次 query 时失败；不会回退到宿主 CLI。
 - **没有人工交互路径**——`AskUserQuestion` 被禁用，权限提示会被拒绝，MCP elicitation 会被拒绝，阻塞对话会快速失败而不会挂起。
