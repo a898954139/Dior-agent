@@ -4,7 +4,11 @@ import {
   boundedJsonSnapshot,
   digestJson,
   digestText,
+  FORBIDDEN_AGENT_OPTIONS,
+  isMutatingKind,
   leaderText,
+  NODE_CONTRACTS,
+  nodeKinds,
   parseDshWorkflow,
   resolveConfig,
   resolveRequest,
@@ -14,7 +18,8 @@ import type { DiorPhaseRunRequest } from '../src/types.ts'
 
 const profile = { providerName: 'p', model: 'm', reasoningEffort: 'high' } as const
 const request: DiorPhaseRunRequest = {
-  phase: 'plan',
+  nodeId: 'node-1' as never,
+  kind: 'plan',
   taskId: 'task-1' as never,
   attemptId: 'attempt-1',
   objective: 'objective',
@@ -22,8 +27,8 @@ const request: DiorPhaseRunRequest = {
   artifactRefs: [],
 }
 
-describe('Dior phase-run boundaries', () => {
-  it('brands phase and attempt identities without changing their runtime strings', () => {
+describe('Dior node-run boundaries', () => {
+  it('brands node and attempt identities without changing their runtime strings', () => {
     expect(DiorPhaseAttemptId('attempt')).toBe('attempt')
     expect(DiorPhaseRunId('run')).toBe('run')
   })
@@ -43,7 +48,8 @@ describe('Dior phase-run boundaries', () => {
     const config = resolveConfig({})
     const invalids: unknown[] = [
       { ...request, objective: '' },
-      { ...request, phase: 'bad' },
+      { ...request, kind: 'bad' },
+      { ...request, nodeId: '' },
       { ...request, profile: { ...profile, unexpected: true } },
       { ...request, artifactRefs: [{ id: 'a', digest: 'd', size: 0 }] },
       { ...request, bounds: { maxTotalAgents: 0 } },
@@ -56,7 +62,8 @@ describe('Dior phase-run boundaries', () => {
     for (const invalid of [null, [], 1]) expect(() => resolveRequest({ ...request, bounds: invalid } as never, config)).toThrow()
     for (const invalid of [null, 1]) expect(() => resolveRequest({ ...request, artifactRefs: invalid } as never, config)).toThrow()
     expect(resolveRequest({
-      phase: request.phase,
+      nodeId: request.nodeId,
+      kind: request.kind,
       taskId: request.taskId,
       objective: request.objective,
       profile: request.profile,
@@ -128,6 +135,59 @@ describe('Dior phase-run boundaries', () => {
     expect(boundedJsonSnapshot(nullPrototype, 100, 10, 'null-prototype')).toEqual({ value: 1 })
     const symbols = { value: 1, [Symbol('key')]: 2 }
     expect(() => boundedJsonSnapshot(symbols, 100, 10, 'symbol')).toThrow()
+  })
+
+  it('rejects a script naming a route option and accepts one that only reads the inherited route', () => {
+    const config = resolveConfig({})
+    const bounds = resolveRequest(request, config).bounds
+    const workflow = (script: string): string => JSON.stringify({
+      meta: { name: 'flow', description: 'run it' }, script, args: null,
+    })
+    const rejected = [
+      "await agent('x', { provider: 'other' })",
+      "await agent('x', { model: 'other' })",
+      "await agent('x', { reasoningEffort: 'low' })",
+      "await agent('x', { 'provider': 'other' })",
+      'await agent(\'x\', { "model": \'other\' })',
+      "const o = {}; o.provider = 'other'; await agent('x', o)",
+      "const o = { label: 'l',\n  provider: 'other' }; await agent('x', o)",
+    ]
+    for (const script of rejected) {
+      expect(() => parseDshWorkflow(workflow(script), bounds, config)).toThrow(/provider|model|reasoningEffort/u)
+    }
+    for (const script of rejected) {
+      const error = (() => {
+        try {
+          parseDshWorkflow(workflow(script), bounds, config)
+          return undefined
+        } catch (cause: unknown) { return cause as { code?: string } }
+      })()
+      expect(error?.code).toBe('DIOR_PHASE_ROUTE_OVERRIDE')
+    }
+    const accepted = [
+      "await agent('x', { label: 'plan' })",
+      "// provider: 'other'\nawait agent('x', { label: 'l' })",
+      "/* model: 'other' */ await agent('x', { label: 'l' })",
+      "await agent('describe the provider selection', { label: 'l' })",
+      "const providers = await agent('x'); return { providers }",
+    ]
+    for (const script of accepted) {
+      expect(parseDshWorkflow(workflow(script), bounds, config).script).toBe(script)
+    }
+    expect(FORBIDDEN_AGENT_OPTIONS).toEqual(['provider', 'model', 'reasoningEffort'])
+  })
+
+  it('gives every node kind a contract and derives its worktree duty', () => {
+    expect(nodeKinds()).toEqual([
+      'plan', 'audit', 'execute', 'review', 'security_review', 'host_verify', 'research', 'synthesis',
+    ])
+    for (const kind of nodeKinds()) {
+      expect(NODE_CONTRACTS[kind].leaderContract.length).toBeGreaterThan(0)
+    }
+    expect(isMutatingKind('execute')).toBe(true)
+    for (const kind of nodeKinds().filter(candidate => candidate !== 'execute')) {
+      expect(isMutatingKind(kind)).toBe(false)
+    }
   })
 
   it('covers workflow meta phases, optional fields, and exact item/script boundaries', () => {

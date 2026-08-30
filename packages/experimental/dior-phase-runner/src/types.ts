@@ -1,20 +1,18 @@
-/** Client-safe contracts for one Dior-agent phase execution. */
+/** Client-safe contracts for one Dior-agent node execution. */
 
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TeamTaskId } from '@deepseek-ai/dsh-experimental-agent-team'
+import type { DiorNodeId, DiorNodeKind } from '@deepseek-ai/dsh-experimental-dior-contracts'
 import type { DiorProviderProfileSnapshot as CoreDiorProviderProfileSnapshot } from '@deepseek-ai/dsh-experimental-dior-agent/types'
 
-/** The fixed Dior phase vocabulary owned by the core coordinator. */
-export type DiorPhaseId = 'plan' | 'plan_audit' | 'execute' | 'review' | 'host_verify'
-
-/** One provider snapshot captured by the core coordinator for a phase. */
+/** One provider snapshot captured by the core coordinator for a node. */
 export type DiorProviderProfileSnapshot = CoreDiorProviderProfileSnapshot
 
-/** Identity of one accepted phase attempt. */
+/** Identity of one accepted node attempt. */
 export type DiorPhaseAttemptId = Branded<'DiorPhaseAttemptId'>
 
-/** Identity of one phase-run service operation. */
+/** Identity of one node-run service operation. */
 export type DiorPhaseRunId = Branded<'DiorPhaseRunId'>
 
 /** One bounded input artifact identity; content is never copied into the run log. */
@@ -24,7 +22,7 @@ export interface DiorInputArtifactRef {
   readonly size: number
 }
 
-/** Byte/item/agent limits for one phase execution. */
+/** Byte/item/agent limits for one node execution. */
 export interface DiorPhaseRunBounds {
   readonly maxLeaderOutputBytes?: number
   readonly maxWorkflowScriptBytes?: number
@@ -34,7 +32,7 @@ export interface DiorPhaseRunBounds {
   readonly maxTotalAgents?: number
 }
 
-/** Fully resolved bounds retained in a phase-run snapshot. */
+/** Fully resolved bounds retained in a node-run snapshot. */
 export interface DiorResolvedPhaseRunBounds {
   readonly maxLeaderOutputBytes: number
   readonly maxWorkflowScriptBytes: number
@@ -44,19 +42,25 @@ export interface DiorResolvedPhaseRunBounds {
   readonly maxTotalAgents: number
 }
 
-/** Input for one explicit phase attempt. */
+/**
+ * Input for one explicit node attempt. The node is an arbitrary GraphSpec node
+ * — its `nodeId` and `kind` come from the graph, not from a fixed phase list.
+ */
 export interface DiorPhaseRunRequest {
-  readonly phase: DiorPhaseId
+  readonly nodeId: DiorNodeId
+  readonly kind: DiorNodeKind
   readonly taskId: TeamTaskId
   readonly attemptId?: string
   readonly objective: string
+  /** Node-specific duties appended to the leader contract; empty when the kind contract suffices. */
+  readonly instructions?: string
   readonly profile: DiorProviderProfileSnapshot
   readonly artifactRefs?: readonly DiorInputArtifactRef[]
   readonly bounds?: DiorPhaseRunBounds
   readonly signal?: AbortSignal
 }
 
-/** Bounded immutable artifact metadata retained in a durable phase event. */
+/** Bounded immutable artifact metadata retained in a durable node event. */
 export interface DiorPhaseArtifactSnapshot extends DiorInputArtifactRef {}
 
 /** Sanitized failure safe for durable and Remote surfaces. */
@@ -71,12 +75,13 @@ export interface DiorPhaseValueDigest {
   readonly size: number
 }
 
-/** One phase-run lifecycle state folded from its log-only event pair. */
+/** One node-run lifecycle state folded from its log-only event pair. */
 export interface DiorPhaseRunSnapshot {
   readonly id: DiorPhaseRunId
   readonly revision: number
   readonly rootSessionId: SessionId
-  readonly phase: DiorPhaseId
+  readonly nodeId: DiorNodeId
+  readonly kind: DiorNodeKind
   readonly taskId: TeamTaskId
   readonly attemptId: string
   readonly profile: DiorProviderProfileSnapshot
@@ -110,16 +115,16 @@ export interface DiorPhaseRunProjection {
   readonly runs: readonly DiorPhaseRunSnapshot[]
 }
 
-/** Host view of all phase attempts currently present in one root Session. */
+/** Host view of all node attempts currently present in one root Session. */
 export type DiorPhaseRunView = DiorPhaseRunSnapshot
 
-/** A bounded terminal value returned by a phase handle. */
+/** A bounded terminal value returned by a node handle. */
 export interface DiorPhaseRunResult {
   readonly run: DiorPhaseRunSnapshot
   readonly value?: unknown
 }
 
-/** Holder-owned phase execution handle. */
+/** Holder-owned node execution handle. */
 export interface DiorPhaseRunHandle {
   readonly id: DiorPhaseRunId
   readonly attemptId: string
@@ -141,11 +146,11 @@ export type DiorPhaseRunRemoteResult<T> =
 
 /** Service deployment bounds. */
 export interface Config {
-  /** Maximum UTF-16 code units accepted in the complete phase objective. */
+  /** Maximum UTF-16 code units accepted in the complete node objective. */
   readonly maxObjectiveLength?: number
   /** Maximum UTF-16 code units accepted in one bounded text field. */
   readonly maxTextLength?: number
-  /** Maximum number of predecessor artifact references per phase. */
+  /** Maximum number of predecessor artifact references per node. */
   readonly maxArtifactRefs?: number
   /** Maximum UTF-16 code units accepted in one artifact identity. */
   readonly maxArtifactIdLength?: number
@@ -153,7 +158,7 @@ export interface Config {
   readonly maxArtifactDigestLength?: number
   /** Maximum UTF-16 code units retained in one sanitized failure message. */
   readonly maxFailureMessageLength?: number
-  /** Maximum UTF-8 bytes accepted from the phase leader. */
+  /** Maximum UTF-8 bytes accepted from the node leader. */
   readonly maxLeaderOutputBytes?: number
   /** Maximum UTF-8 bytes accepted in the generated Workflow script. */
   readonly maxWorkflowScriptBytes?: number
@@ -163,7 +168,7 @@ export interface Config {
   readonly maxWorkflowResultBytes?: number
   /** Maximum array or object entries accepted in bounded Workflow values. */
   readonly maxWorkflowItems?: number
-  /** Maximum subagents admitted by one phase Workflow. */
+  /** Maximum subagents admitted by one node Workflow. */
   readonly maxTotalAgents?: number
   /** Maximum milliseconds allowed for service-owned disposal. */
   readonly disposalTimeoutMs?: number
@@ -171,8 +176,15 @@ export interface Config {
 
 declare module '@deepseek-ai/dsh-session/types' {
   interface SessionEventMap {
-    /** Log-only phase execution lifecycle snapshot. */
-    'dior/phase-run': DiorPhaseRunChange
+    /**
+     * Records one bounded Dior node attempt at its start and again at its
+     * terminal transition. The payload carries the node identity, kind, Team
+     * task, attempt id, provider profile snapshot, resolved bounds, the exact
+     * objective text used in the leader prompt, and digest/size metadata for
+     * the objective and result; workflow scripts, arguments, and result values
+     * are never copied into the log.
+     */
+    'dior/node-run': DiorPhaseRunChange
   }
 }
 

@@ -12,6 +12,7 @@ Private experimental Dior-agent packages turn one root Session into a bounded fi
 | `ctx.diorController` | [`packages/experimental/dior-controller`](../../packages/experimental/dior-controller/README.md) | Exact-revision phase controls, current phase attempts, handoffs, Host evidence, and Goal completion coordination |
 | `ctx.diorMemory` | [`packages/experimental/dior-memory`](../../packages/experimental/dior-memory/README.md) | Bounded recall from fixed trusted memory files and explicitly accepted learning candidates |
 | `ctx.diorPhaseRunner` | [`packages/experimental/dior-phase-runner`](../../packages/experimental/dior-phase-runner/README.md) | One already-authorized phase attempt through a bounded leader and workflow run |
+| `ctx.diorWorkflowCatalog` | [`packages/experimental/dior-workflow-catalog`](../../packages/experimental/dior-workflow-catalog/README.md) | The six reusable workflow definitions, deterministic objective selection, and bounded `custom` composition into a validated GraphSpec |
 | `ctx.diorWorktreeVerifier` | [`packages/experimental/dior-worktree-verifier`](../../packages/experimental/dior-worktree-verifier/README.md) | Read-only Git worktree, artifact, and Host evidence for an explicit HostVerify request |
 
 ## Current architecture
@@ -34,6 +35,7 @@ Memory and Host verification are side capabilities. Memory recall is explicit un
 | [`client-ui-dior-agent`](../../packages/experimental/client-ui-dior-agent/README.md) | Browser board, controls, trace, and Host evidence view |
 | [`dior-memory`](../../packages/experimental/dior-memory/README.md) | Bounded memory recall and learning candidate lifecycle |
 | [`dior-phase-runner`](../../packages/experimental/dior-phase-runner/README.md) | Authorized phase attempt execution |
+| [`dior-workflow-catalog`](../../packages/experimental/dior-workflow-catalog/README.md) | The six workflow definitions, objective selection, and bounded composition |
 | [`dior-worktree-verifier`](../../packages/experimental/dior-worktree-verifier/README.md) | Local read-only HostVerify evidence |
 | [`dior-agent-presets`](../../packages/experimental/dior-agent-presets/README.md) | Static role-scoped preset tree for phase agents |
 | [`dior-agent-profile`](../../packages/experimental/dior-agent-profile/README.md) | Ordered Host composition for providers, services, presets, and `/create-task` |

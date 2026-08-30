@@ -65,7 +65,8 @@ async function mount(): Promise<{ readonly ctx: Context; readonly parent: Return
 }
 
 const request: DiorPhaseRunRequest = {
-  phase: 'execute',
+  nodeId: 'node-execute' as never,
+  kind: 'execute',
   taskId: 'real-task' as never,
   attemptId: 'real-attempt',
   objective: 'run dynamic worker workflow',
@@ -73,7 +74,7 @@ const request: DiorPhaseRunRequest = {
   artifactRefs: [],
 }
 
-describe('Dior phase runner with a real worker-thread WorkflowEngine', () => {
+describe('Dior node runner with a real worker-thread WorkflowEngine', () => {
   it('runs a dynamically parallel workflow through the real worker and reloads the durable view', async () => {
     const { ctx, parent, provider } = await mount()
     const handle = await ctx.diorPhaseRunner.start(parent, request)

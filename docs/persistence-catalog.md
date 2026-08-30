@@ -423,16 +423,23 @@ Source: [`packages/experimental/dior-memory/src/types.ts:197`](../packages/exper
 
 Source: [`packages/experimental/dior-memory/src/types.ts:192`](../packages/experimental/dior-memory/src/types.ts)
 
-<a id="diorphase-run--log-only"></a>
+<a id="diornode-run--log-only"></a>
 
-#### `dior/phase-run` — log-only
+#### `dior/node-run` — log-only
 
 ```ts persistence-catalog
-/** Log-only phase execution lifecycle snapshot. */
-'dior/phase-run': DiorPhaseRunChange
+/**
+ * Records one bounded Dior node attempt at its start and again at its
+ * terminal transition. The payload carries the node identity, kind, Team
+ * task, attempt id, provider profile snapshot, resolved bounds, the exact
+ * objective text used in the leader prompt, and digest/size metadata for
+ * the objective and result; workflow scripts, arguments, and result values
+ * are never copied into the log.
+ */
+'dior/node-run': DiorPhaseRunChange
 ```
 
-Source: [`packages/experimental/dior-phase-runner/src/types.ts:175`](../packages/experimental/dior-phase-runner/src/types.ts)
+Source: [`packages/experimental/dior-phase-runner/src/types.ts:187`](../packages/experimental/dior-phase-runner/src/types.ts)
 
 <a id="diorrun--log-only"></a>
 

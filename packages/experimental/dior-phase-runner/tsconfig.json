@@ -19,6 +19,7 @@
     { "path": "../../typert/protocol" },
     { "path": "../../session/session-projection" },
     { "path": "../../runtime-diagnostics/invariants" },
-    { "path": "../dior-agent" }
+    { "path": "../dior-agent" },
+    { "path": "../dior-contracts" }
   ]
 }

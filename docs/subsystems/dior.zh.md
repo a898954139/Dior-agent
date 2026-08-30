@@ -12,6 +12,7 @@
 | `ctx.diorController` | [`packages/experimental/dior-controller`](../../packages/experimental/dior-controller/README.zh.md) | exact-revision phase control、当前 phase attempt、handoff、Host evidence 与 Goal completion 协调 |
 | `ctx.diorMemory` | [`packages/experimental/dior-memory`](../../packages/experimental/dior-memory/README.zh.md) | 从固定 trusted memory file 进行 bounded recall，以及需要显式接受的 learning candidate |
 | `ctx.diorPhaseRunner` | [`packages/experimental/dior-phase-runner`](../../packages/experimental/dior-phase-runner/README.zh.md) | 通过有界 leader 与 workflow run 执行一个已经授权的 phase attempt |
+| `ctx.diorWorkflowCatalog` | [`packages/experimental/dior-workflow-catalog`](../../packages/experimental/dior-workflow-catalog/README.zh.md) | 六个可复用的 workflow definition、确定性 objective 选择，以及有界的 `custom` 组合到已校验的 GraphSpec |
 | `ctx.diorWorktreeVerifier` | [`packages/experimental/dior-worktree-verifier`](../../packages/experimental/dior-worktree-verifier/README.zh.md) | 针对显式 HostVerify request 的只读 Git worktree、artifact 与 Host evidence |
 
 ## 当前架构
@@ -34,6 +35,7 @@ Memory 与 Host verification 是旁路能力。Memory recall 是显式 untrusted
 | [`client-ui-dior-agent`](../../packages/experimental/client-ui-dior-agent/README.zh.md) | Browser board、control、trace 与 Host evidence view |
 | [`dior-memory`](../../packages/experimental/dior-memory/README.zh.md) | Bounded memory recall 与 learning candidate lifecycle |
 | [`dior-phase-runner`](../../packages/experimental/dior-phase-runner/README.zh.md) | 已授权 phase attempt execution |
+| [`dior-workflow-catalog`](../../packages/experimental/dior-workflow-catalog/README.zh.md) | 六个 workflow definition、objective 选择与有界组合 |
 | [`dior-worktree-verifier`](../../packages/experimental/dior-worktree-verifier/README.zh.md) | 本地只读 HostVerify evidence |
 | [`dior-agent-presets`](../../packages/experimental/dior-agent-presets/README.zh.md) | phase agent 使用的静态 role-scoped preset tree |
 | [`dior-agent-profile`](../../packages/experimental/dior-agent-profile/README.zh.md) | providers、services、presets 与 `/create-task` 的有序 Host composition |

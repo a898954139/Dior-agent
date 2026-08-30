@@ -804,6 +804,21 @@
         "@deepseek-ai/dsh-experimental-client-ui-dior-agent"
       ]
     },
+    "packages/experimental/dior-contracts": {
+      "entry": [
+        "tests/**/*.spec.ts"
+      ]
+    },
+    "packages/experimental/dior-workflow-catalog": {
+      "entry": [
+        "tests/**/*.spec.ts"
+      ]
+    },
+    "packages/experimental/dior-worktree-manager": {
+      "entry": [
+        "tests/**/*.spec.ts"
+      ]
+    },
     "packages/experimental/dior-controller": {
       "entry": [
         "tests/**/*.spec.ts",

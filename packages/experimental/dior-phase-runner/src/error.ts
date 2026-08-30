@@ -1,4 +1,4 @@
-/** Typed failures raised by the Dior-agent phase execution boundary. */
+/** Typed failures raised by the Dior-agent node execution boundary. */
 
 import { HarnessError } from '@deepseek-ai/dsh-llm'
 
@@ -18,8 +18,9 @@ export type DiorPhaseRunErrorCode =
   | 'DIOR_PHASE_ABORTED'
   | 'DIOR_PHASE_DISPOSED'
   | 'DIOR_PHASE_INVALID_EVENT'
+  | 'DIOR_PHASE_ROUTE_OVERRIDE'
 
-/** Phase-run business error with a bounded stable code. */
+/** Node-run business error with a bounded stable code. */
 export class DiorPhaseRunError extends HarnessError {
   constructor(message: string, code: DiorPhaseRunErrorCode) {
     super(message, code)

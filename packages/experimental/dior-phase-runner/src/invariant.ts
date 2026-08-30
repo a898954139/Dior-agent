@@ -1,4 +1,4 @@
-/** Runtime invariant companion for Dior phase-run lifecycle events. */
+/** Runtime invariant companion for Dior node-run lifecycle events. */
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { InvariantFailure, InvariantInstaller } from '@deepseek-ai/dsh-invariants'
@@ -23,8 +23,8 @@ const install: InvariantInstaller = Object.assign((ctx: Context, fail: Invariant
       applyDiorPhaseRunEvent(state, event)
     } catch (error: unknown) {
       /* v8 ignore next -- the strict fold only throws Error instances. */
-      const message = error instanceof Error ? error.message : 'invalid phase-run event'
-      fail(`session event ${event.seq} violates the Dior phase-run stream: ${message}`)
+      const message = error instanceof Error ? error.message : 'invalid node-run event'
+      fail(`session event ${event.seq} violates the Dior node-run stream: ${message}`)
     }
   }, { global: true })
 }, { inject: ['sessions'] })

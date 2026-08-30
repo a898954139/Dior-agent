@@ -4,7 +4,7 @@ import InvariantRegistry from '@deepseek-ai/dsh-invariants'
 import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import * as invariant from '../src/invariant.ts'
 
-describe('Dior phase-runner invariant companion', () => {
+describe('Dior node-runner invariant companion', () => {
   it('exports the package registration and can be disposed', async () => {
     const ctx = new Context()
     await ctx.plugin(InvariantRegistry)
@@ -15,7 +15,7 @@ describe('Dior phase-runner invariant companion', () => {
     await fiber.dispose()
   })
 
-  it('checks valid and malformed phase-run events at the Session append boundary', async () => {
+  it('checks valid and malformed node-run events at the Session append boundary', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
     await ctx.plugin(InvariantRegistry)
@@ -30,14 +30,14 @@ describe('Dior phase-runner invariant companion', () => {
       maxTotalAgents: 1,
     }
     const run = {
-      id: 'run-1', revision: 1, rootSessionId: session.id, phase: 'plan', taskId: 'task-1', attemptId: 'attempt-1',
+      id: 'run-1', revision: 1, rootSessionId: session.id, nodeId: 'node-1', kind: 'plan', taskId: 'task-1', attemptId: 'attempt-1',
       profile: { providerName: 'p', model: 'm', reasoningEffort: 'high' }, bounds,
       objectiveText: 'objective',
       objective: { digest: 'sha256:o', size: 1 }, artifactRefs: [], status: 'running',
     }
-    session.append('dior/phase-run', { version: 1, kind: 'start', run } as never)
+    session.append('dior/node-run', { version: 1, kind: 'start', run } as never)
     session.append('turn/start', { turn: 1 })
-    expect(() => session.append('dior/phase-run', { version: 1, kind: 'start', run: { ...run, id: '' } } as never)).toThrow()
+    expect(() => session.append('dior/node-run', { version: 1, kind: 'start', run: { ...run, id: '' } } as never)).toThrow()
     await ctx.fiber.dispose()
   })
 })

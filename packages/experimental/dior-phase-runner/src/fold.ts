@@ -1,8 +1,11 @@
-/** Strict replay fold and optional projection for Dior phase-run events. */
+/** Strict replay fold and optional projection for Dior node-run events. */
 
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { TeamTaskId } from '@deepseek-ai/dsh-experimental-agent-team'
+import { DiorNodeId } from '@deepseek-ai/dsh-experimental-dior-contracts'
+import type { DiorNodeKind } from '@deepseek-ai/dsh-experimental-dior-contracts'
+import { nodeKinds } from './contracts.ts'
 import { DiorPhaseRunId } from './runtime.ts'
 import type {
   DiorPhaseRunChange,
@@ -71,11 +74,11 @@ function profile(value: unknown): DiorPhaseRunSnapshot['profile'] {
 
 function snapshot(value: unknown): DiorPhaseRunSnapshot {
   const record = strictRecord(value, [
-    'artifactRefs', 'attemptId', 'bounds', 'failure', 'id', 'leaderRunId', 'objective', 'objectiveText',
-    'phase', 'profile', 'result', 'revision', 'rootSessionId', 'status', 'stopReason', 'taskId', 'workflowRunId',
+    'artifactRefs', 'attemptId', 'bounds', 'failure', 'id', 'kind', 'leaderRunId', 'nodeId', 'objective', 'objectiveText',
+    'profile', 'result', 'revision', 'rootSessionId', 'status', 'stopReason', 'taskId', 'workflowRunId',
   ], 'run')
-  const phase = record['phase']
-  if (phase !== 'plan' && phase !== 'plan_audit' && phase !== 'execute' && phase !== 'review' && phase !== 'host_verify') throw new Error('run.phase is invalid')
+  const kind = record['kind']
+  if (typeof kind !== 'string' || !nodeKinds().includes(kind as DiorNodeKind)) throw new Error('run.kind is invalid')
   const status = record['status']
   if (status !== 'running' && status !== 'completed' && status !== 'failed' && status !== 'cancelled') throw new Error('run.status is invalid')
   const rawArtifacts = record['artifactRefs']
@@ -97,7 +100,8 @@ function snapshot(value: unknown): DiorPhaseRunSnapshot {
     id: DiorPhaseRunId(text(record['id'], 'run.id', 256)),
     revision: positive(record['revision'], 'run.revision'),
     rootSessionId: SessionId(text(record['rootSessionId'], 'run.rootSessionId', 256)),
-    phase,
+    nodeId: DiorNodeId(text(record['nodeId'], 'run.nodeId', 256)),
+    kind: kind as DiorNodeKind,
     taskId: TeamTaskId(text(record['taskId'], 'run.taskId', 256)),
     attemptId: text(record['attemptId'], 'run.attemptId', 256),
     profile: profile(record['profile']),
@@ -125,8 +129,8 @@ function snapshot(value: unknown): DiorPhaseRunSnapshot {
 }
 
 function decodeChange(value: unknown): DiorPhaseRunChange {
-  const record = strictRecord(value, ['kind', 'run', 'version'], 'phase-run change')
-  if (record['version'] !== 1 || record['kind'] !== 'start' && record['kind'] !== 'end' && record['kind'] !== 'failure') throw new Error('phase-run change is invalid')
+  const record = strictRecord(value, ['kind', 'run', 'version'], 'node-run change')
+  if (record['version'] !== 1 || record['kind'] !== 'start' && record['kind'] !== 'end' && record['kind'] !== 'failure') throw new Error('node-run change is invalid')
   return { version: 1, kind: record['kind'], run: snapshot(record['run']) }
 }
 
@@ -138,36 +142,36 @@ export interface DiorPhaseRunFoldState {
 }
 
 /** Session event type owned by this package. */
-export type DiorPhaseRunEvent = SessionEvent<'dior/phase-run'>
+export type DiorPhaseRunEvent = SessionEvent<'dior/node-run'>
 
 /**
  * Construct an empty root-scoped fold state.
- * @param rootSessionId - root Session whose phase-run events are accepted.
- * @returns mutable phase-run fold accumulator.
+ * @param rootSessionId - root Session whose node-run events are accepted.
+ * @returns mutable node-run fold accumulator.
  */
 export function emptyDiorPhaseRunFoldState(rootSessionId: string): DiorPhaseRunFoldState {
   return { rootSessionId, runs: new Map(), attemptKeys: new Set() }
 }
 
 /**
- * Narrow a Session event to the phase-run family.
+ * Narrow a Session event to the node-run family.
  * @param event - arbitrary persisted Session event.
- * @returns true when the event is a Dior phase-run event.
+ * @returns true when the event is a Dior node-run event.
  */
 export function isDiorPhaseRunEvent(event: SessionEvent): event is DiorPhaseRunEvent {
-  return event.type === 'dior/phase-run'
+  return event.type === 'dior/node-run'
 }
 
 /**
- * Decode one strict persisted phase-run event payload.
- * @param value - untrusted persisted phase-run payload.
- * @returns validated phase-run change.
+ * Decode one strict persisted node-run event payload.
+ * @param value - untrusted persisted node-run payload.
+ * @returns validated node-run change.
  */
 export function decodeDiorPhaseRunChange(value: unknown): DiorPhaseRunChange {
   try {
     return decodeChange(value)
   } catch (error: unknown) {
-    throw new Error('persisted Dior phase-run payload is invalid', { cause: error })
+    throw new Error('persisted Dior node-run payload is invalid', { cause: error })
   }
 }
 
@@ -184,7 +188,8 @@ function belongsToRoot(value: unknown, rootSessionId: string): boolean {
 function sameImmutableFacts(left: DiorPhaseRunSnapshot, right: DiorPhaseRunSnapshot): boolean {
   return left.id === right.id
     && left.rootSessionId === right.rootSessionId
-    && left.phase === right.phase
+    && left.nodeId === right.nodeId
+    && left.kind === right.kind
     && left.taskId === right.taskId
     && left.attemptId === right.attemptId
     && left.objectiveText === right.objectiveText
@@ -196,22 +201,22 @@ function sameImmutableFacts(left: DiorPhaseRunSnapshot, right: DiorPhaseRunSnaps
 
 /** Validate a terminal transition without mutating the preceding fold state. */
 function validateProgression(previous: DiorPhaseRunSnapshot, next: DiorPhaseRunSnapshot, kind: DiorPhaseRunChange['kind']): void {
-  if (!sameImmutableFacts(previous, next)) throw new Error('Dior phase-run immutable facts changed')
-  if (next.revision !== previous.revision + 1) throw new Error('Dior phase-run revision is not contiguous')
+  if (!sameImmutableFacts(previous, next)) throw new Error('Dior node-run immutable facts changed')
+  if (next.revision !== previous.revision + 1) throw new Error('Dior node-run revision is not contiguous')
   if (previous.status !== 'running') {
     if (kind === 'failure' && next.status === 'failed' && next.failure?.code === 'durability-unavailable') return
-    throw new Error('Dior phase-run is already terminal')
+    throw new Error('Dior node-run is already terminal')
   }
-  if (kind === 'start' || next.status === 'running') throw new Error('Dior phase-run start may only be recorded once')
-  if (kind === 'failure' && next.status !== 'failed') throw new Error('phase-run failure event requires failed status')
+  if (kind === 'start' || next.status === 'running') throw new Error('Dior node-run start may only be recorded once')
+  if (kind === 'failure' && next.status !== 'failed') throw new Error('node-run failure event requires failed status')
   if (kind === 'end' && next.status !== 'completed' && next.status !== 'cancelled') {
-    throw new Error('phase-run end event requires completed or cancelled status')
+    throw new Error('node-run end event requires completed or cancelled status')
   }
 }
 
 /**
  * Validate and apply one committed event to a strict fold.
- * @param state - mutable phase-run replay accumulator.
+ * @param state - mutable node-run replay accumulator.
  * @param event - arbitrary persisted Session event.
  */
 export function applyDiorPhaseRunEvent(state: DiorPhaseRunFoldState, event: SessionEvent): void {
@@ -224,10 +229,10 @@ export function applyDiorPhaseRunEvent(state: DiorPhaseRunFoldState, event: Sess
   if (previous === undefined) {
     /* v8 ignore next -- the decoded root identity and start event are validated at the projection boundary. */
     if (change.kind !== 'start' || run.status !== 'running' || run.revision !== 1) {
-      throw new Error('Dior phase-run must begin with a running start event at revision one')
+      throw new Error('Dior node-run must begin with a running start event at revision one')
     }
-    const attemptKey = `${run.rootSessionId}\u0000${run.phase}\u0000${run.taskId}\u0000${run.attemptId}`
-    if (state.attemptKeys.has(attemptKey)) throw new Error('Dior phase-run attempt tuple is duplicated')
+    const attemptKey = `${run.rootSessionId}\u0000${run.nodeId}\u0000${run.taskId}\u0000${run.attemptId}`
+    if (state.attemptKeys.has(attemptKey)) throw new Error('Dior node-run attempt tuple is duplicated')
     state.runs.set(run.id, structuredClone(run))
     state.attemptKeys.add(attemptKey)
     return
@@ -237,10 +242,10 @@ export function applyDiorPhaseRunEvent(state: DiorPhaseRunFoldState, event: Sess
 }
 
 /**
- * Fold all current phase attempts from one root Session log.
+ * Fold all current node attempts from one root Session log.
  * @param rootSessionId - root Session whose events are accepted.
  * @param events - ordered Session events to replay.
- * @returns detached phase-run snapshots.
+ * @returns detached node-run snapshots.
  */
 export function foldDiorPhaseRuns(rootSessionId: string, events: readonly SessionEvent[]): readonly DiorPhaseRunSnapshot[] {
   const state = emptyDiorPhaseRunFoldState(rootSessionId)
@@ -261,7 +266,7 @@ export function applyDiorPhaseRunProjection(state: DiorPhaseRunProjection, event
     for (const run of state.runs) {
       const prior = structuredClone(run)
       folded.runs.set(prior.id, prior)
-      folded.attemptKeys.add(`${prior.rootSessionId}\u0000${prior.phase}\u0000${prior.taskId}\u0000${prior.attemptId}`)
+      folded.attemptKeys.add(`${prior.rootSessionId}\u0000${prior.nodeId}\u0000${prior.taskId}\u0000${prior.attemptId}`)
     }
     applyDiorPhaseRunEvent(folded, event)
     return { rootSessionId: state.rootSessionId, runs: [...folded.runs.values()].map(run => structuredClone(run)) }

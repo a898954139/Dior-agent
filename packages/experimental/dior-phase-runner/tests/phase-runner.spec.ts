@@ -96,7 +96,8 @@ const profile: DiorProviderProfileSnapshot = {
 }
 
 const request: DiorPhaseRunRequest = {
-  phase: 'plan' as const,
+  nodeId: 'node-plan' as never,
+  kind: 'plan' as const,
   taskId: 'task-1' as never,
   attemptId: 'attempt-1',
   objective: 'inspect the repository',
@@ -138,7 +139,7 @@ async function harness(withProjection = false): Promise<Harness> {
 const contexts: Context[] = []
 
 describe('@deepseek-ai/dsh-experimental-dior-phase-runner', () => {
-  it('exports a phase runner service', () => {
+  it('exports a node runner service', () => {
     expect(PhaseRunner).toBeDefined()
   })
 
@@ -158,17 +159,18 @@ describe('@deepseek-ai/dsh-experimental-dior-phase-runner', () => {
     expect(result.run.status).toBe('completed')
     expect(result.value).toEqual({ done: true })
     expect(test.subagents.starts[0]?.name).toBe('scripted')
-    expect(test.subagents.starts[0]?.request.agentOptions).toEqual({ model: 'model-a', reasoningEffort: 'low' })
+    expect(test.subagents.starts[0]?.request.agentOptions).toEqual({ model: 'model-a', reasoningEffort: 'high' })
     const leaderPrompt = test.subagents.starts[0]?.request.prompt[0]
     expect(leaderPrompt?.type).toBe('text')
     if (leaderPrompt?.type !== 'text') throw new Error('expected text leader prompt')
-    expect(leaderPrompt.text).toContain('Current phase contract: Inspect the repository and produce an implementation plan. Do not edit files.')
-    expect(leaderPrompt.text).toContain('must perform only the plan phase')
+    expect(leaderPrompt.text).toContain('Current node contract: Inspect the repository and produce an implementation plan. Do not edit files.')
+    expect(leaderPrompt.text).toContain("must perform only this plan node's duties")
     expect(leaderPrompt.text).toContain('Do not use tools or inspect the filesystem')
     expect(leaderPrompt.text).toContain('const child = await agent(')
     expect(leaderPrompt.text).toContain("return { decision: 'pass', summary:")
     expect(leaderPrompt.text).toContain('retain at most 512 characters of actionable child feedback')
-    expect(leaderPrompt.text).toContain('Do not set provider, model, or reasoningEffort')
+    expect(leaderPrompt.text).toContain('Never write provider, model, or reasoningEffort anywhere in the script')
+    expect(leaderPrompt.text).toContain('may start several children and synthesize their outputs')
     expect(test.workflows.starts[0]).toMatchObject({
       subagentProvider: 'scripted',
       subagentModel: 'model-a',
@@ -176,9 +178,9 @@ describe('@deepseek-ai/dsh-experimental-dior-phase-runner', () => {
       parent: test.agent,
       maxTotalAgents: request.bounds?.maxTotalAgents ?? 64,
     })
-    expect(test.session.events.filter(event => event.type === 'dior/phase-run')).toHaveLength(2)
+    expect(test.session.events.filter(event => event.type === 'dior/node-run')).toHaveLength(2)
     const end = test.session.events.at(-1)
-    if (end?.type !== 'dior/phase-run') throw new Error('expected phase-run end event')
+    if (end?.type !== 'dior/node-run') throw new Error('expected node-run end event')
     const objective = end.data.run.objective
     expect((end.data.run as { objectiveText?: string }).objectiveText).toBe(request.objective)
     expect(typeof objective.digest).toBe('string')
@@ -189,7 +191,68 @@ describe('@deepseek-ai/dsh-experimental-dior-phase-runner', () => {
     expect(test.workflows.disposals[0]).toHaveBeenCalledOnce()
   })
 
-  it('rejects duplicate root/phase/task/attempt ownership before a second provider start', async () => {
+  it('rejects a script naming provider, model, or reasoningEffort and starts no workflow', async () => {
+    for (const option of ['provider', 'model', 'reasoningEffort']) {
+      const test = await harness()
+      contexts.push(test.ctx)
+      test.subagents.plans = [{
+        result: {
+          output: [{
+            type: 'text',
+            text: JSON.stringify({
+              meta: { name: 'override', description: 'switch a child route' },
+              script: `const child = await agent('do work', { label: 'x', ${option}: 'other' }); return { decision: 'pass', summary: child }`,
+              args: {},
+            }),
+          }],
+          stopReason: 'completed',
+        },
+      }]
+      const handle = await test.ctx.diorPhaseRunner.start(test.agent, { ...request, attemptId: `override-${option}` })
+      const result = await handle.result
+      expect(result.run.status).toBe('failed')
+      expect(result.run.failure?.code).toBe('route-override')
+      expect(test.workflows.starts).toHaveLength(0)
+      await handle.dispose()
+    }
+  })
+
+  it('runs a node kind absent from the former five-phase vocabulary through the full leader path', async () => {
+    const test = await harness()
+    contexts.push(test.ctx)
+    const handle = await test.ctx.diorPhaseRunner.start(test.agent, {
+      ...request,
+      nodeId: 'node-research' as never,
+      kind: 'research',
+      instructions: 'Cover the three candidate libraries.',
+    })
+    const result = await handle.result
+    expect(result.run.status).toBe('completed')
+    expect(result.run.kind).toBe('research')
+    expect(result.run.nodeId).toBe('node-research')
+    const leaderPrompt = test.subagents.starts[0]?.request.prompt[0]
+    if (leaderPrompt?.type !== 'text') throw new Error('expected text leader prompt')
+    expect(leaderPrompt.text).toContain('Current node contract: Gather and summarize the evidence the objective asks for.')
+    expect(leaderPrompt.text).toContain('Node instructions: Cover the three candidate libraries.')
+    expect(test.workflows.starts).toHaveLength(1)
+    await handle.dispose()
+  })
+
+  it('gives the leader the node profile effort rather than a fixed one', async () => {
+    const test = await harness()
+    contexts.push(test.ctx)
+    const handle = await test.ctx.diorPhaseRunner.start(test.agent, {
+      ...request,
+      attemptId: 'effort-low',
+      profile: { ...profile, reasoningEffort: 'low' },
+    })
+    await handle.result
+    expect(test.subagents.starts[0]?.request.agentOptions).toEqual({ model: 'model-a', reasoningEffort: 'low' })
+    expect(test.workflows.starts[0]?.subagentReasoningEffort).toBe('low')
+    await handle.dispose()
+  })
+
+  it('rejects duplicate root/node/task/attempt ownership before a second provider start', async () => {
     const test = await harness()
     contexts.push(test.ctx)
     const first = test.ctx.diorPhaseRunner.start(test.agent, request)

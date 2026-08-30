@@ -37,6 +37,7 @@ The experimental group contains prototype capabilities that are not part of any 
 | [`dior-controller`](dior-controller/README.md) | Dior-agent phase control plane and Goal/Team/HostVerify coordination | `ctx.diorController` |
 | [`dior-memory`](dior-memory/README.md) | Bounded untrusted memory recall and explicit learning candidates | `ctx.diorMemory` |
 | [`dior-phase-runner`](dior-phase-runner/README.md) | Bounded leader plus workflow execution for one authorized Dior phase | `ctx.diorPhaseRunner` |
+| [`dior-workflow-catalog`](dior-workflow-catalog/README.md) | Six Dior-agent workflow definitions, objective selection, and bounded composition | `ctx.diorWorkflowCatalog` |
 | [`dior-worktree-verifier`](dior-worktree-verifier/README.md) | Read-only Git worktree and artifact verification for HostVerify | `ctx.diorWorktreeVerifier` |
 | [`inspector`](inspector/README.md) | Cross-realm CDP hub for Host debugging, Client Runtime inspection, network capture, and Cordis trees | `ctx.inspector` |
 | [`tool-agent-team`](tool-agent-team/README.md) | Ten tools that let the model create, message, and coordinate teammates | registers scoped tools on `ctx.tools` |

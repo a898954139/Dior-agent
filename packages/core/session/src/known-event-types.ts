@@ -32,7 +32,7 @@ export const KNOWN_SESSION_EVENT_TYPES: ReadonlySet<string> = new Set([
   'dior/control',
   'dior/memory/candidate',
   'dior/memory/recall',
-  'dior/phase-run',
+  'dior/node-run',
   'dior/run',
   'feedback/record',
   'goal/change',

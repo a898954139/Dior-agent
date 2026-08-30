@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/experimental/dior-phase-runner/README.md
-README.md: 66c614e044083d3c665384e1383b9ef793343338
-README.zh.md: b147ef8ef51015ae17ac360e1a02196de7c41fdc
+README.md: 42c7f225f78572c7686a2877108cc58e691c92c1
+README.zh.md: bc1acbf8e0aa7765684a324ea97e0db6afcabbec

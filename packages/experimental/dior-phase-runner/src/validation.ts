@@ -1,9 +1,12 @@
-/** Validation and model-boundary helpers for one Dior phase attempt. */
+/** Validation and model-boundary helpers for one Dior node attempt. */
 
 import { randomUUID } from 'node:crypto'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { WorkflowMeta, WorkflowPhase } from '@deepseek-ai/dsh-workflow'
+import { DiorNodeId } from '@deepseek-ai/dsh-experimental-dior-contracts'
+import type { DiorNodeKind } from '@deepseek-ai/dsh-experimental-dior-contracts'
 import { DiorPhaseRunError } from './error.ts'
+import { nodeKinds } from './contracts.ts'
 import { boundedJsonSnapshot, digestJson, utf8Size } from './json.ts'
 import type {
   Config,
@@ -12,7 +15,6 @@ import type {
   DiorProviderProfileSnapshot,
   DiorResolvedPhaseRunBounds,
 } from './types.ts'
-import type { DiorPhaseId } from './types.ts'
 
 /** Deployment defaults; every retained or emitted value is below one of these caps. */
 export const DEFAULT_LIMITS = {
@@ -55,10 +57,12 @@ export type ResolvedConfig = {
 
 /** Validated detached request used by the asynchronous run owner. */
 export interface ResolvedPhaseRunRequest {
-  readonly phase: DiorPhaseId
+  readonly nodeId: DiorNodeId
+  readonly kind: DiorNodeKind
   readonly taskId: string
   readonly attemptId: string
   readonly objective: string
+  readonly instructions?: string
   readonly profile: DiorProviderProfileSnapshot
   readonly artifactRefs: readonly DiorInputArtifactRef[]
   readonly bounds: DiorResolvedPhaseRunBounds
@@ -115,15 +119,15 @@ function strictKeys(value: Record<string, unknown>, allowed: readonly string[], 
 
 /**
  * Resolve service limits without retaining caller-owned configuration.
- * @param config - optional phase-runner deployment config.
+ * @param config - optional node-runner deployment config.
  * @returns validated service limits.
  */
 export function resolveConfig(config: Config = {}): ResolvedConfig {
-  if (!isRecord(config)) throw new DiorPhaseRunError('Dior phase runner config must be a record', 'DIOR_PHASE_INVALID_CONFIG')
+  if (!isRecord(config)) throw new DiorPhaseRunError('Dior node runner config must be a record', 'DIOR_PHASE_INVALID_CONFIG')
   const keys = Object.keys(config)
   const allowed = Object.keys(DEFAULT_LIMITS)
   if (keys.some(key => !allowed.includes(key))) {
-    throw new DiorPhaseRunError('Dior phase runner config contains an unknown field', 'DIOR_PHASE_INVALID_CONFIG')
+    throw new DiorPhaseRunError('Dior node runner config contains an unknown field', 'DIOR_PHASE_INVALID_CONFIG')
   }
   const result = {} as Record<keyof typeof DEFAULT_LIMITS, number>
   for (const key of allowed as (keyof typeof DEFAULT_LIMITS)[]) {
@@ -136,26 +140,26 @@ export function resolveConfig(config: Config = {}): ResolvedConfig {
 /**
  * Validate the parent-owned profile snapshot while detaching every nested value.
  * @param value - unknown profile input.
- * @param config - resolved phase-runner limits.
+ * @param config - resolved node-runner limits.
  * @returns normalized provider profile snapshot.
  */
 export function resolveProfile(value: unknown, config: ResolvedConfig): DiorProviderProfileSnapshot {
-  if (!isRecord(value)) throw new DiorPhaseRunError('Dior phase profile must be a record', 'DIOR_PHASE_INVALID_PROFILE')
-  strictKeys(value, ['approvalPolicy', 'bounds', 'model', 'providerName', 'reasoningEffort'], 'Dior phase profile')
+  if (!isRecord(value)) throw new DiorPhaseRunError('Dior node profile must be a record', 'DIOR_PHASE_INVALID_PROFILE')
+  strictKeys(value, ['approvalPolicy', 'bounds', 'model', 'providerName', 'reasoningEffort'], 'Dior node profile')
   const approvalPolicy = value['approvalPolicy']
   if (approvalPolicy !== undefined
     && approvalPolicy !== 'manual'
     && approvalPolicy !== 'automatic'
     && approvalPolicy !== 'required'
     && approvalPolicy !== 'not-required') {
-    throw new DiorPhaseRunError('Dior phase profile approvalPolicy is invalid', 'DIOR_PHASE_INVALID_PROFILE')
+    throw new DiorPhaseRunError('Dior node profile approvalPolicy is invalid', 'DIOR_PHASE_INVALID_PROFILE')
   }
   const rawBounds = value['bounds']
   let bounds: DiorProviderProfileSnapshot['bounds']
   if (rawBounds !== undefined) {
-    if (!isRecord(rawBounds)) throw new DiorPhaseRunError('Dior phase profile bounds must be a record', 'DIOR_PHASE_INVALID_PROFILE')
-    strictKeys(rawBounds, ['maxTurns', 'maxTokens', 'timeoutMs'], 'Dior phase profile bounds')
-    if (Object.keys(rawBounds).length === 0) throw new DiorPhaseRunError('Dior phase profile bounds cannot be empty', 'DIOR_PHASE_INVALID_PROFILE')
+    if (!isRecord(rawBounds)) throw new DiorPhaseRunError('Dior node profile bounds must be a record', 'DIOR_PHASE_INVALID_PROFILE')
+    strictKeys(rawBounds, ['maxTurns', 'maxTokens', 'timeoutMs'], 'Dior node profile bounds')
+    if (Object.keys(rawBounds).length === 0) throw new DiorPhaseRunError('Dior node profile bounds cannot be empty', 'DIOR_PHASE_INVALID_PROFILE')
     bounds = {
       ...rawBounds['maxTurns'] === undefined ? {} : { maxTurns: positiveLimit(rawBounds['maxTurns'], 'profile maxTurns', Number.MAX_SAFE_INTEGER) },
       ...rawBounds['maxTokens'] === undefined ? {} : { maxTokens: positiveLimit(rawBounds['maxTokens'], 'profile maxTokens', Number.MAX_SAFE_INTEGER) },
@@ -174,12 +178,12 @@ export function resolveProfile(value: unknown, config: ResolvedConfig): DiorProv
 /**
  * Resolve run bounds against deployment ceilings.
  * @param value - unknown per-run bounds input.
- * @param config - resolved phase-runner limits.
- * @returns normalized phase-run bounds.
+ * @param config - resolved node-runner limits.
+ * @returns normalized node-run bounds.
  */
 export function resolveBounds(value: unknown, config: ResolvedConfig): DiorResolvedPhaseRunBounds {
   if (value !== undefined && !isRecord(value)) {
-    throw new DiorPhaseRunError('Dior phase run bounds must be a record', 'DIOR_PHASE_INVALID_BOUNDS')
+    throw new DiorPhaseRunError('Dior node run bounds must be a record', 'DIOR_PHASE_INVALID_BOUNDS')
   }
   const record = value
   if (record !== undefined) strictKeys(record, [
@@ -189,7 +193,7 @@ export function resolveBounds(value: unknown, config: ResolvedConfig): DiorResol
     'maxWorkflowResultBytes',
     'maxWorkflowItems',
     'maxTotalAgents',
-  ], 'Dior phase run bounds')
+  ], 'Dior node run bounds')
   const resolve = (key: keyof DiorResolvedPhaseRunBounds): number => positiveLimit(
     record?.[key] ?? config[key],
     key,
@@ -208,7 +212,7 @@ export function resolveBounds(value: unknown, config: ResolvedConfig): DiorResol
 /**
  * Resolve input artifact refs as bounded detached metadata.
  * @param value - unknown artifact reference list.
- * @param config - resolved phase-runner limits.
+ * @param config - resolved node-runner limits.
  * @returns normalized input artifact references.
  */
 export function resolveArtifactRefs(value: unknown, config: ResolvedConfig): readonly DiorInputArtifactRef[] {
@@ -237,24 +241,28 @@ export function resolveSignal(value: unknown): AbortSignal | undefined {
   if (typeof value !== 'object' || value === null
     || typeof (value as { addEventListener?: unknown }).addEventListener !== 'function'
     || typeof (value as { removeEventListener?: unknown }).removeEventListener !== 'function') {
-    throw new DiorPhaseRunError('Dior phase signal must be an AbortSignal', 'DIOR_PHASE_INVALID_INPUT')
+    throw new DiorPhaseRunError('Dior node signal must be an AbortSignal', 'DIOR_PHASE_INVALID_INPUT')
   }
   return value as AbortSignal
 }
 
 /**
- * Validate and detach a full phase request before any append or provider call.
- * @param request - untrusted phase run request.
- * @param config - resolved phase-runner limits.
- * @returns detached phase run request.
+ * Validate and detach a full node request before any append or provider call.
+ * @param request - untrusted node run request.
+ * @param config - resolved node-runner limits.
+ * @returns detached node run request.
  */
 export function resolveRequest(request: DiorPhaseRunRequest, config: ResolvedConfig): ResolvedPhaseRunRequest {
-  if (!isRecord(request)) throw new DiorPhaseRunError('Dior phase run request must be a record', 'DIOR_PHASE_INVALID_INPUT')
-  strictKeys(request, ['artifactRefs', 'attemptId', 'bounds', 'objective', 'phase', 'profile', 'signal', 'taskId'], 'Dior phase run request')
-  const phase: unknown = request['phase']
-  if (phase !== 'plan' && phase !== 'plan_audit' && phase !== 'execute' && phase !== 'review' && phase !== 'host_verify') {
-    throw new DiorPhaseRunError('Dior phase is invalid', 'DIOR_PHASE_INVALID_INPUT')
+  if (!isRecord(request)) throw new DiorPhaseRunError('Dior node run request must be a record', 'DIOR_PHASE_INVALID_INPUT')
+  strictKeys(request, ['artifactRefs', 'attemptId', 'bounds', 'instructions', 'kind', 'nodeId', 'objective', 'profile', 'signal', 'taskId'], 'Dior node run request')
+  const kind: unknown = request['kind']
+  if (typeof kind !== 'string' || !nodeKinds().includes(kind as DiorNodeKind)) {
+    throw new DiorPhaseRunError('Dior node kind is invalid', 'DIOR_PHASE_INVALID_INPUT')
   }
+  const nodeId = DiorNodeId(boundedText(request['nodeId'], 'Dior nodeId', 256, 'DIOR_PHASE_INVALID_INPUT'))
+  const instructions = request['instructions'] === undefined
+    ? undefined
+    : boundedText(request['instructions'], 'Dior node instructions', config.maxObjectiveLength, 'DIOR_PHASE_INVALID_INPUT')
   const taskId = boundedText(request['taskId'], 'Dior taskId', 256, 'DIOR_PHASE_INVALID_INPUT')
   const attemptId = request['attemptId'] === undefined
     ? `attempt-${randomUUID()}`
@@ -265,10 +273,12 @@ export function resolveRequest(request: DiorPhaseRunRequest, config: ResolvedCon
   const bounds = resolveBounds(request['bounds'], config)
   const signal = resolveSignal(request['signal'])
   return {
-    phase,
+    nodeId,
+    kind: kind as DiorNodeKind,
     taskId,
     attemptId,
     objective,
+    ...instructions === undefined ? {} : { instructions },
     profile: structuredClone(profile),
     artifactRefs: structuredClone(artifactRefs),
     bounds,
@@ -302,6 +312,39 @@ export interface DshWorkflow {
   readonly args: unknown
 }
 
+/**
+ * Route options the generated script may never set. `agent()` accepts them
+ * (`SUPPORTED_AGENT_OPTIONS` in dsh-workflow-worker-thread), so a script that
+ * names one could give a child a different provider, model, or effort than the
+ * node's profile. Every child inherits the node's single route instead.
+ */
+export const FORBIDDEN_AGENT_OPTIONS: readonly string[] = ['provider', 'model', 'reasoningEffort']
+
+/**
+ * Reject a script that names a route option in `agent()` option position.
+ *
+ * The script is untrusted source text evaluated later inside the worker, so
+ * this is a lexical check over the whole body: any occurrence of a forbidden
+ * key used as an object key or assigned property rejects the run. That refuses
+ * some scripts that would not in fact override a route — the node's route is
+ * an invariant, and a leader has no reason to write these names at all.
+ * @param script - generated workflow body.
+ */
+function assertNoRouteOverride(script: string): void {
+  const stripped = script
+    .replace(/\/\*[\s\S]*?\*\//gu, ' ')
+    .replace(/\/\/[^\n]*/gu, ' ')
+  for (const option of FORBIDDEN_AGENT_OPTIONS) {
+    const named = new RegExp(`(?:^|[^\\p{ID_Continue}$])(?:${option}|['"\`]${option}['"\`])\\s*[:=]`, 'u')
+    if (named.test(stripped)) {
+      throw new DiorPhaseRunError(
+        `Dior workflow script sets the ${option} option; every child inherits the node profile`,
+        'DIOR_PHASE_ROUTE_OVERRIDE',
+      )
+    }
+  }
+}
+
 /** Validate a workflow meta phase object without evaluating model text. */
 function workflowPhase(value: unknown, index: number, config: ResolvedConfig): WorkflowPhase {
   if (!isRecord(value)) throw new DiorPhaseRunError(`workflow meta phases[${index}] must be a record`, 'DIOR_PHASE_OUTPUT_INVALID')
@@ -319,7 +362,7 @@ function workflowPhase(value: unknown, index: number, config: ResolvedConfig): W
  * Parse one leader final text as a strict, bounded DSH workflow request.
  * @param text - leader-produced text.
  * @param bounds - per-run workflow bounds.
- * @param config - resolved phase-runner limits.
+ * @param config - resolved node-runner limits.
  * @returns normalized workflow start payload.
  */
 export function parseDshWorkflow(text: string, bounds: DiorResolvedPhaseRunBounds, config: ResolvedConfig): DshWorkflow {
@@ -361,6 +404,7 @@ export function parseDshWorkflow(text: string, bounds: DiorResolvedPhaseRunBound
     ...phases === undefined ? {} : { phases },
   }
   const script = boundedUtf8Text(detached['script'], 'workflow script', bounds.maxWorkflowScriptBytes)
+  assertNoRouteOverride(script)
   let args: unknown
   try {
     args = boundedJsonSnapshot(detached['args'], bounds.maxWorkflowArgsBytes, bounds.maxWorkflowItems, 'workflow args')
@@ -392,25 +436,29 @@ export function boundWorkflowResult(value: unknown, bounds: DiorResolvedPhaseRun
  * @param maxLength - maximum retained failure message characters.
  * @returns durable failure facts.
  */
-export function failureFor(error: unknown, fallback: 'leader' | 'workflow' | 'output' | 'durability' | 'cancelled', maxLength: number): { readonly code: string; readonly message: string } {
+export function failureFor(error: unknown, fallback: 'leader' | 'workflow' | 'output' | 'route-override' | 'durability' | 'cancelled', maxLength: number): { readonly code: string; readonly message: string } {
   const code = fallback === 'leader'
     ? 'leader-failed'
     : fallback === 'workflow'
       ? 'workflow-failed'
       : fallback === 'output'
         ? 'output-invalid'
-        : fallback === 'durability'
-          ? 'durability-unavailable'
-          : 'cancelled'
+        : fallback === 'route-override'
+          ? 'route-override'
+          : fallback === 'durability'
+            ? 'durability-unavailable'
+            : 'cancelled'
   const message = fallback === 'cancelled'
-    ? 'Dior phase run was cancelled'
+    ? 'Dior node run was cancelled'
     : fallback === 'durability'
-      ? 'Dior phase Session durability is unavailable'
+      ? 'Dior node Session durability is unavailable'
       : fallback === 'leader'
         ? 'Dior leader did not produce a valid workflow'
         : fallback === 'workflow'
           ? 'Dior workflow did not complete successfully'
-          : 'Dior phase output was invalid or exceeded its limits'
+          : fallback === 'route-override'
+            ? 'Dior workflow script set a per-child provider, model, or reasoning effort'
+            : 'Dior node output was invalid or exceeded its limits'
   void error
   return { code, message: message.slice(0, maxLength) }
 }

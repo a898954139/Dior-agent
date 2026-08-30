@@ -37,6 +37,7 @@ kind: "package-group"
 | [`dior-controller`](dior-controller/README.zh.md) | Dior-agent phase control plane 以及 Goal/Team/HostVerify 协调 | `ctx.diorController` |
 | [`dior-memory`](dior-memory/README.zh.md) | 有界 untrusted memory recall 与显式 learning candidate | `ctx.diorMemory` |
 | [`dior-phase-runner`](dior-phase-runner/README.zh.md) | 对一个已授权 Dior phase 执行有界 leader 加 workflow | `ctx.diorPhaseRunner` |
+| [`dior-workflow-catalog`](dior-workflow-catalog/README.zh.md) | 六个 Dior-agent workflow definition、objective 选择与有界组合 | `ctx.diorWorkflowCatalog` |
 | [`dior-worktree-verifier`](dior-worktree-verifier/README.zh.md) | HostVerify 使用的只读 Git worktree 与 artifact verification | `ctx.diorWorktreeVerifier` |
 | [`inspector`](inspector/README.zh.md) | 用于 Host 调试、Client Runtime 检查、网络采集与 Cordis 树的跨 realm CDP hub | `ctx.inspector` |
 | [`tool-agent-team`](tool-agent-team/README.zh.md) | 让模型创建、发消息与协调 teammate 的十个工具 | 按作用域注册工具到 `ctx.tools` |
