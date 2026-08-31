@@ -215,6 +215,18 @@ export interface DiorControllerNodeSnapshot {
 }
 
 /**
+ * The isolated worktree and unique task branch created for one mutating attempt
+ * (AC-011). It is recorded per attempt rather than per run because attempt N+1
+ * always gets a fresh worktree, so a run has no single worktree to name.
+ */
+export interface DiorControllerAttemptWorktree {
+  /** Absolute managed worktree path this attempt's work happens in. */
+  readonly path: string
+  /** Unique task branch created for this attempt. */
+  readonly branch: string
+}
+
+/**
  * One durable attempt record: the contracts' {@link Attempt} plus the run ids
  * and artifacts this attempt produced. A superseded attempt keeps every field
  * it was completed with; a retry never rewrites it.
@@ -226,6 +238,11 @@ export interface DiorControllerAttempt extends Attempt {
   readonly decision?: DiorNodeDecision
   readonly summary?: string
   readonly outputArtifacts?: readonly DiorControllerArtifactRef[]
+  /**
+   * The isolated worktree this attempt runs in, present only on a mutating
+   * node's attempt because non-mutating nodes are read-only and get none.
+   */
+  readonly worktree?: DiorControllerAttemptWorktree
 }
 
 /** Durable whole-value controller state. */

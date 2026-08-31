@@ -10,7 +10,7 @@ Sources: browser-safe vocabulary in [`packages/workflow/workflow/src/types.ts`](
 
 ## The start request
 
-What a caller asks for when starting a run. The ordinary workflow tool builds this from the model's `{ script, meta, args }` call plus the calling agent; specialized consumers may also select engine-wide child provider, model, and reasoning defaults and lower `maxTotalAgents` for the run, but the script cannot observe those policies. `meta` and `args` are plain JSON DATA (the engine validates `meta` against its schema and rejects loud BEFORE anything runs — no script text is ever evaluated to obtain it). `parent` is REQUIRED — every child the script starts is attributed to it, and cwd, lineage, and depth pass through the [subagent seam](subagent.md).
+What a caller asks for when starting a run. The ordinary workflow tool builds this from the model's `{ script, meta, args }` call plus the calling agent; specialized consumers may also select engine-wide child provider, model, and reasoning defaults, lock every child to that route with `childRouteLocked`, and lower `maxTotalAgents` for the run, but the script cannot observe those policies. `meta` and `args` are plain JSON DATA (the engine validates `meta` against its schema and rejects loud BEFORE anything runs — no script text is ever evaluated to obtain it). `parent` is REQUIRED — every child the script starts is attributed to it, and cwd, lineage, and depth pass through the [subagent seam](subagent.md).
 
 ```ts type-equiv
 /**
@@ -31,6 +31,14 @@ interface WorkflowStartRequest {
   subagentModel?: string
   /** Optional reasoning effort inherited by child calls that do not select one explicitly. */
   subagentReasoningEffort?: ReasoningEffortId
+  /**
+   * When true, the engine REJECTS any `provider`, `model`, or `reasoningEffort`
+   * the script passes to `agent()`, failing that call and the run. A caller
+   * whose route is an invariant of the run — every child on the one route the
+   * request names — sets it so the guarantee holds against a computed or
+   * spread option key, which no check over the script's source text can see.
+   */
+  childRouteLocked?: boolean
   /** Optional per-run total-child ceiling. */
   maxTotalAgents?: number
   /** The agent on whose behalf the run executes (parent of every child). */

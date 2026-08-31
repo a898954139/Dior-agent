@@ -64,6 +64,7 @@ class StubProvider implements SubagentProvider {
     depthLimit: true,
     toolFilter: true,
     persona: false,
+    cwd: true,
   }
   readonly inheritsParentContext = false
   readonly runs: ControlledRun[] = []
@@ -341,6 +342,54 @@ describe('dsh-workflow-worker-thread', { timeout: 120_000 }, () => {
       })
     })
 
+    it('confines every child of a run to the request working directory and rejects a script that names one', async () => {
+      const { ctx, parent, provider } = await setup()
+      const confined = ctx.workflowEngine.start({
+        ...scripted("return await agent('run in the confined directory')"),
+        parent,
+        subagentCwd: tmpdir(),
+      })
+      await confined.result
+      await confined.dispose()
+      expect(provider.runs[0]?.request.cwd).toBe(tmpdir())
+
+      // `cwd` is not in the `agent()` option vocabulary, so a script naming one
+      // fails that call outright rather than relocating its child.
+      const attempted = ctx.workflowEngine.start({
+        ...scripted("return await agent('try to escape', { cwd: '/elsewhere' })"),
+        parent,
+        subagentCwd: tmpdir(),
+      })
+      const attemptedResult = await attempted.result
+      await attempted.dispose()
+      expect(attemptedResult.stopReason).not.toBe('completed')
+      expect(provider.runs).toHaveLength(1)
+
+      const ambient = ctx.workflowEngine.start({
+        ...scripted("return await agent('inherit the ambient workspace')"),
+        parent,
+      })
+      await ambient.result
+      await ambient.dispose()
+      expect(provider.runs[1]?.request).not.toHaveProperty('cwd')
+    })
+
+    it('rejects a relative or unnormalized subagentCwd before publishing a run', async () => {
+      const { ctx, parent } = await setup()
+      let starts = 0
+      ctx.on('workflow/start', () => { starts += 1 })
+      const messages: string[] = []
+      for (const subagentCwd of ['', ' /tmp ', 'relative/worktree']) {
+        try {
+          ctx.workflowEngine.start({ ...scripted("return 'must not start'"), parent, subagentCwd })
+        } catch (error: unknown) {
+          messages.push(error instanceof Error ? error.message : '')
+        }
+      }
+      expect(messages).toEqual(new Array(3).fill('workflow subagentCwd must be a normalized absolute path'))
+      expect(starts).toBe(0)
+    })
+
     it('rejects invalid start-request provider routes before publishing a run', async () => {
       const { ctx, parent } = await setup()
       let starts = 0
@@ -586,7 +635,7 @@ describe('dsh-workflow-worker-thread', { timeout: 120_000 }, () => {
       await ctx.plugin(SubagentRuntime)
       const provider: SubagentProvider = {
         name: 'rejecting',
-        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false },
+        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false, cwd: false },
         inheritsParentContext: false,
         start: async () => ({
           id: SessionId('reject-child'),
@@ -645,7 +694,7 @@ describe('dsh-workflow-worker-thread', { timeout: 120_000 }, () => {
       await ctx.plugin(SubagentRuntime)
       const provider: SubagentProvider = {
         name: 'bad-dispose',
-        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false },
+        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false, cwd: false },
         inheritsParentContext: false,
         start: async () => ({
           id: SessionId('bad-dispose-child'),
@@ -667,7 +716,7 @@ describe('dsh-workflow-worker-thread', { timeout: 120_000 }, () => {
       await ctx.plugin(SubagentRuntime)
       const provider: SubagentProvider = {
         name: 'coercion-trap-dispose',
-        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false },
+        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false, cwd: false },
         inheritsParentContext: false,
         start: async () => ({
           id: SessionId('trap-child'),
@@ -1018,7 +1067,7 @@ describe('dsh-workflow-worker-thread', { timeout: 120_000 }, () => {
       const aborted: string[] = []
       const provider: SubagentProvider = {
         name: 'signal-only',
-        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false },
+        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false, cwd: false },
         inheritsParentContext: false,
         start: async (request) => {
           let settle!: (result: SubagentResult) => void
@@ -1316,7 +1365,7 @@ describe('dsh-workflow-worker-thread', { timeout: 120_000 }, () => {
       const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => ctx.logger)
       const provider: SubagentProvider = {
         name: 'late-ready',
-        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false },
+        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false, cwd: false },
         inheritsParentContext: false,
         start: (request) => {
           requested.resolve(request)
@@ -1377,7 +1426,7 @@ describe('dsh-workflow-worker-thread', { timeout: 120_000 }, () => {
       const signalAborts: unknown[] = []
       const provider: SubagentProvider = {
         name: 'doomed',
-        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false },
+        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false, cwd: false },
         inheritsParentContext: false,
         start: async (request) => {
           request.signal.addEventListener('abort', () => {

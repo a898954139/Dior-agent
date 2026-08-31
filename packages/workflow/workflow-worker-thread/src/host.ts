@@ -27,6 +27,12 @@ import type { ChildResult, ChildStartRequest, WorkerInit } from './types.ts'
 export interface WorkflowChildDefaults {
   readonly model?: string
   readonly reasoningEffort?: ReasoningEffortId
+  /**
+   * Working directory every child of the run starts in. Unlike the route
+   * fields, no `agent()` option can override it: the script never sees or names
+   * a working directory, so a run confined to one directory stays confined.
+   */
+  readonly cwd?: string
 }
 
 /** One published child and its shared quiescent-disposal transaction. */
@@ -364,6 +370,7 @@ export class WorkerRun implements WorkflowRun {
         prompt: [{ type: 'text', text: request.prompt }],
         parent: this.parent,
         signal: this.controller.signal,
+        ...this.childDefaults.cwd === undefined ? {} : { cwd: this.childDefaults.cwd },
         ...request.schema !== undefined ? { outputSchema: request.schema } : {},
         ...request.provider !== undefined || model !== undefined || reasoningEffort !== undefined
           ? {

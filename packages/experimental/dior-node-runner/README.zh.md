@@ -23,11 +23,15 @@ kind: "package-reference"
 <a id="use-this-package"></a>
 ## 使用本包
 
-服務掛載在 `ctx.diorNodeRunner`。`start` 會在接觸 Session 或 provider registry 前驗證所有欄位，追加 log-only `dior/node-run` start event，並要求 Session flush 成功。它透過 `ctx.subagents.start(profile.providerName, ...)` 啟動一個 bounded leader，使用 node profile 的 model 與 reasoning effort 產生 workflow。`NODE_CONTRACTS` 依 `DiorNodeKind` 提供 leader 的職責：只有 `execute` 這個 kind 的 contract 允許修改檔案，其餘 kind 一律 read-only。Leader 的 final text 必須只包含 `{ meta, script, args }`；允許單一 `json` fence，但 surrounding prose、未知 workflow keys、cycle，以及超過 byte/item limit 的內容，都會在 `ctx.workflowEngine.start` 前拒絕。
+服務掛載在 `ctx.diorNodeRunner`。`start` 會在接觸 Session 或 provider registry 前驗證所有欄位，追加 log-only `dior/node-run` start event，並要求 Session flush 成功。它透過 `ctx.subagents.start` 啟動一個 bounded leader，使用 node profile 的 model 與 reasoning effort 產生 workflow。
 
-產生的 script 若寫出 `provider`、`model` 或 `reasoningEffort`，會在 parse 階段以 `DIOR_PHASE_ROUTE_OVERRIDE` 拒絕，且不會啟動任何 workflow。`agent()` 接受這些 option，因此 script 寫出其中之一就可能讓 child 取得 node 未宣告的 route；此檢查對整段 script body 做 lexical 比對，絕不 silent strip。Script 仍可啟動多個 children 並綜合其輸出——它們全部繼承 node 的單一 route。
+Profile 指名的是 provider **kind**——`claude-code`、`codex` 或 `deepseek`——這是 contract 詞彙，而非 registry 名稱。`providerDispatch` config 是一組 `{ kind, duty, provider }` rule 清單，其中 duty 來自執行中 node kind 自身的 `NODE_CONTRACTS` duty。正是這個切分，讓同一個 kind 能以一組權限執行 read-only audit，並以另一組權限執行會寫入的 `execute`。已設定的 rules 一律 fail closed：沒有任何 rule 指名的組合，會在任何 provider start 之前拋出 `DIOR_PHASE_PROVIDER_UNMAPPED`，絕不退回使用 kind 名稱。同一組合出現兩條 rule 會在 load 時被拒絕，而不是依順序擇一。若完全未設定 rule——欄位省略，或空清單——則直接以 kind 名稱作為 provider 名稱，這正是 direct-construction 測試與「以 kind 詞彙註冊 provider 的 deployment」所依賴的行為。`NODE_CONTRACTS` 依 `DiorNodeKind` 提供 leader 的職責：只有 `execute` 這個 kind 的 contract 允許修改檔案，其餘 kind 一律 read-only。Leader 的 final text 必須只包含 `{ meta, script, args }`；允許單一 `json` fence，但 surrounding prose、未知 workflow keys、cycle，以及超過 byte/item limit 的內容，都會在 `ctx.workflowEngine.start` 前拒絕。
 
-Workflow 會收到相同 provider、作為 child default 的 node-selected model 與 reasoning effort、parent Agent、cancellation signal，以及 `maxTotalAgents` bound。產生的 workflow 與每個 child 都受該 node 的 kind contract 與可選 instructions 限制，且 workflow 只回傳 decision 與 concise bounded summary。Leader 和 workflow handles 一律 dispose 到 quiescence。回傳的 holder-owned handle 提供 `result`、`cancel()`、`dispose()`；此服務不修改 Team task、不 retry，也不建立第二個 scheduler。
+每個 child 都繼承 node 的單一 route，並由兩處共同enforce。產生的 script 若在 source text 寫出 `provider`、`model` 或 `reasoningEffort`，會在 parse 階段以 `DIOR_PHASE_ROUTE_OVERRIDE` 拒絕，且不會啟動任何 workflow。該檢查讀的是 source text，因此看不見 script 在 runtime 組出的 key；runner 於是讓每個 workflow 都以 `childRouteLocked` 啟動，engine 會拒絕出現在已 resolve 的 `agent()` options object 中的 route option——不論是 computed key、unicode escape 或 spread——並讓該次呼叫與整個 run 失敗。兩條路徑都絕不 silent strip。Script 仍可啟動多個 children 並綜合其輸出。
+
+Request 上可選的 `worktreePath` 會約束單一 attempt：leader 以該絕對目錄作為 `cwd` 啟動，workflow 則以 `subagentCwd` 繼承它，因此每個 child 也在該處啟動。要隔離 mutating node 的 caller 會傳入該 attempt 的 worktree；省略此欄位則讓 children 留在 root session 的 ambient workspace，這正是 read-only 的立場。該路徑必須是絕對路徑，因為它會成為 child process 的 working directory，相對路徑會被重新錨定到 harness 的啟動目錄。選定的 provider 必須具備 `cwd` capability，否則該 start 會被拒絕，而不是默默忽略此約束。
+
+Workflow 會收到同一個已解析的 provider、作為 child default 的 node-selected model 與 reasoning effort、parent Agent、cancellation signal，以及 `maxTotalAgents` bound。產生的 workflow 與每個 child 都受該 node 的 kind contract 與可選 instructions 限制，且 workflow 只回傳 decision 與 concise bounded summary。Leader 和 workflow handles 一律 dispose 到 quiescence。回傳的 holder-owned handle 提供 `result`、`cancel()`、`dispose()`；此服務不修改 Team task、不 retry，也不建立第二個 scheduler。
 
 Durable events 會保留 bounded node/kind/task/attempt identities、leader prompt 使用的 bounded exact objective/context text（因此不得放入 secrets）、provider profile snapshot、stop reason、artifact digest/size metadata，以及 result digest/size metadata。Workflow script、arguments 與 result value 不會複製進 Session log。`view()` 嚴格 replay root-scoped event stream；可選的 `diorNodeRuns` Session projection 使用相同 transition/CAS 規則，並忽略 foreign 或 malformed events。
 
@@ -44,7 +48,7 @@ Leader 使用 node profile 的 provider、model 與 reasoning effort，以及 `s
 
 #### Token effect
 
-Leader 的一次 bounded turn 消耗的 token 由選定 provider 與 Session 依 `profile.providerName` 計算。runner 不會另外新增 cache 或 token store。
+Leader 的一次 bounded turn 消耗的 token 由選定 provider 與 Session 依已 dispatch 的 provider 名稱計算。runner 不會另外新增 cache 或 token store。
 
 #### KV Cache effect
 
@@ -71,7 +75,7 @@ runner 不為 workflow children 管理 KV-cache 行為。
 - 核心 coordinator 必須在呼叫此服務前負責 Team task readiness、attempt policy 與 authorization；runner 刻意不修改 Team，也不自動 retry。
 - Artifact refs 只有 metadata。獨立的 Host artifact verification 與 worktree policy 屬於其他 Dior capability。
 - Session flush 失敗會回報 failed node result；呼叫端必須先檢查 durable stream，再進行明確 recovery。
-- Route-override 檢查是 lexical，因此 script 只要把 `provider`、`model` 或 `reasoningEffort` 寫成 object key 就會被拒絕，即使它實際上不會改變 child 的 route。Node 的 route 是 invariant，leader 沒有理由寫出這些名稱。
+- 對 script source text 做的 `DIOR_PHASE_ROUTE_OVERRIDE` 檢查是 fast path，而非 route 的保證：它會拒絕把 `provider`、`model` 或 `reasoningEffort` 寫成 object key 的 script，即使那實際上不會改變 child 的 route，而且它看不見 runtime 才組出的 key。真正的保證是 `childRouteLocked` workflow start request：engine 會拒絕已 resolve 的 `agent()` options object 中的 route option，不論該 key 是怎麼寫出來的。
 
 <a id="dev-note"></a>
 ### 开发备注

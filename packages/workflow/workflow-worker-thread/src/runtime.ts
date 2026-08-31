@@ -39,6 +39,8 @@ export interface ExecutionObserver {
 const SUPPORTED_AGENT_OPTIONS = new Set(['label', 'phase', 'schema', 'provider', 'model', 'reasoningEffort'])
 /** Deferred Claude Code options we name explicitly in the rejection message. */
 const DEFERRED_AGENT_OPTIONS = new Set(['effort', 'isolation', 'agentType'])
+/** The options that pick a child's route — refused outright under `childRouteLocked`. */
+const ROUTE_AGENT_OPTIONS = ['provider', 'model', 'reasoningEffort'] as const
 
 /** Flatten a child's final output blocks to text (the non-schema `agent()` result). */
 function outputText(blocks: ContentBlock[]): string {
@@ -373,6 +375,19 @@ export class WorkflowExecution {
         throw new WorkflowError(`agent() option "${key}" is deferred and not supported by this engine (supported: label, phase, schema, provider, model, reasoningEffort)`, 'UNSUPPORTED_OPTION')
       }
       throw new WorkflowError(`agent() option "${key}" is not recognized (supported: label, phase, schema, provider, model, reasoningEffort)`, 'UNSUPPORTED_OPTION')
+    }
+    if (this.limits.childRouteLocked) {
+      // The run's caller declared one route for every child. This reads the
+      // MATERIALIZED options object, so a computed, escaped, or spread key
+      // presents here exactly as a literal one does; a check over the script's
+      // source text can see none of those spellings.
+      for (const key of ROUTE_AGENT_OPTIONS) {
+        if (record[key] === undefined) continue
+        throw new WorkflowError(
+          `agent() option "${key}" is not allowed: this run locks every child to the route its caller selected`,
+          'UNSUPPORTED_OPTION',
+        )
+      }
     }
     for (const key of ['label', 'phase', 'provider', 'model', 'reasoningEffort'] as const) {
       if (record[key] !== undefined && typeof record[key] !== 'string') {

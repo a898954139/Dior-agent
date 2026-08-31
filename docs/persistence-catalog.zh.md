@@ -395,7 +395,7 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 'dior/control': DiorControllerChange
 ```
 
-来源：[`packages/experimental/dior-controller/src/types.ts:361`](../packages/experimental/dior-controller/src/types.ts)
+来源：[`packages/experimental/dior-controller/src/types.ts:378`](../packages/experimental/dior-controller/src/types.ts)
 
 <a id="diorgit--log-only"></a>
 
@@ -459,7 +459,7 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 'dior/node-run': DiorNodeRunChange
 ```
 
-来源：[`packages/experimental/dior-node-runner/src/types.ts:187`](../packages/experimental/dior-node-runner/src/types.ts)
+来源：[`packages/experimental/dior-node-runner/src/types.ts:216`](../packages/experimental/dior-node-runner/src/types.ts)
 
 <a id="diorrun--log-only"></a>
 

@@ -8,7 +8,7 @@ import type { ChildResult, WorkerInit } from '../src/types.ts'
 
 /** Default limits for in-process sessions (concurrency pinned; auto is machine-derived). */
 function limits(overrides?: Partial<WorkerInit['limits']>): WorkerInit['limits'] {
-  return { maxConcurrentAgents: 8, maxTotalAgents: 1000, maxItemsPerCall: 4096, syncTimeoutMs: 5000, ...overrides }
+  return { maxConcurrentAgents: 8, maxTotalAgents: 1000, maxItemsPerCall: 4096, syncTimeoutMs: 5000, childRouteLocked: false, ...overrides }
 }
 
 /** Wrap a body in the minimal valid meta header (the session receives it pre-extracted). */
@@ -167,6 +167,51 @@ describe('runWorkerSession over an in-process MessageChannel', () => {
     expect(start.request.provider).toBe('openai')
     expect(start.request.model).toBe('gpt-5')
     expect(start.request.reasoningEffort).toBe('high')
+    host.close()
+  })
+
+  it.each([
+    ['a literal key', "return await agent('route me', { model: 'gpt-5' })", 'model'],
+    ['a computed key', "return await agent('route me', { ['mod' + 'el']: 'gpt-5' })", 'model'],
+    ['a unicode-escaped key', "return await agent('route me', { \\u006dodel: 'gpt-5' })", 'model'],
+    ['a spread bag', "const o = { provider: 'openai' }; return await agent('route me', { ...o })", 'provider'],
+    ['a spread reasoningEffort', "const o = { reasoningEffort: 'high' }; return await agent('route me', { ...o })", 'reasoningEffort'],
+  ])('a childRouteLocked run rejects a route option written as %s, starting no child', async (_label, body, option) => {
+    const host = fakeHost({ reply: () => text('must not run') })
+    void runWorkerSession(host.port, init(body, undefined, { childRouteLocked: true }))
+    const result = await host.result()
+    expect(result.stopReason).toBe('error')
+    expect(result.error).toContain(`agent() option "${option}" is not allowed`)
+    expect(host.ofType(WorkerToHostType.ChildStart)).toHaveLength(0)
+    host.close()
+  })
+
+  it('a childRouteLocked route rejection is fatal: a combinator cannot null it into a completed run', async () => {
+    const host = fakeHost({ reply: () => text('must not run') })
+    void runWorkerSession(host.port, init(
+      "return await parallel([() => agent('p', { ['mod' + 'el']: 'gpt-5' })])",
+      undefined,
+      { childRouteLocked: true },
+    ))
+    const result = await host.result()
+    expect(result.stopReason).toBe('error')
+    expect(result.error).toContain('agent() option "model" is not allowed')
+    expect(host.ofType(WorkerToHostType.ChildStart)).toHaveLength(0)
+    host.close()
+  })
+
+  it('a childRouteLocked run still accepts the non-route options', async () => {
+    const host = fakeHost({ reply: () => text('ok') })
+    void runWorkerSession(host.port, init(
+      "return await agent('route me', { label: 'child', phase: 'work' })",
+      undefined,
+      { childRouteLocked: true },
+    ))
+    const result = await host.result()
+    expect(result.value).toBe('ok')
+    const start = host.ofType(WorkerToHostType.ChildStart)[0]!
+    expect(start.request.provider).toBeUndefined()
+    expect(start.request.model).toBeUndefined()
     host.close()
   })
 

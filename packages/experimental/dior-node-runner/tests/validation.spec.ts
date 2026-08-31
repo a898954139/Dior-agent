@@ -11,7 +11,10 @@ import {
   nodeKinds,
   parseDshWorkflow,
   resolveConfig,
+  resolveDispatchProvider,
+  resolveProviderDispatch,
   resolveRequest,
+  resolveWorktreePath,
 } from '../src/index.ts'
 import { DiorNodeAttemptId, DiorNodeRunId } from '../src/runtime.ts'
 import type { DiorNodeRunRequest } from '../src/types.ts'
@@ -26,6 +29,79 @@ const request: DiorNodeRunRequest = {
   profile,
   artifactRefs: [],
 }
+
+describe('Dior provider dispatch', () => {
+  it('separates a kind\'s read-only and write duties into different registered providers', () => {
+    const dispatch = resolveProviderDispatch([
+      { kind: 'claude-code', duty: 'read-only', provider: 'dior-claude' },
+      { kind: 'codex', duty: 'read-only', provider: 'dior-codex-audit' },
+      { kind: 'codex', duty: 'write', provider: 'dior-codex' },
+    ])
+    expect(resolveDispatchProvider(dispatch, 'codex', 'read-only')).toBe('dior-codex-audit')
+    expect(resolveDispatchProvider(dispatch, 'codex', 'write')).toBe('dior-codex')
+    expect(resolveDispatchProvider(dispatch, 'claude-code', 'read-only')).toBe('dior-claude')
+  })
+
+  it('fails closed on a pair no configured rule names rather than falling back to the kind name', () => {
+    const dispatch = resolveProviderDispatch([{ kind: 'codex', duty: 'write', provider: 'dior-codex' }])
+    expect(() => resolveDispatchProvider(dispatch, 'codex', 'read-only')).toThrow('no read-only provider for codex')
+    expect(() => resolveDispatchProvider(dispatch, 'claude-code', 'write')).toThrow('no write provider for claude-code')
+  })
+
+  it('uses the kind name as the provider name when no rule is configured', () => {
+    expect(resolveDispatchProvider(undefined, 'deepseek', 'write')).toBe('deepseek')
+    expect(resolveDispatchProvider(undefined, 'claude-code', 'read-only')).toBe('claude-code')
+    // schemastery defaults an omitted array field to `[]`, which states no
+    // routing decision and so must mean the same as an absent field.
+    const empty = resolveProviderDispatch([])
+    expect(empty).toBeUndefined()
+    expect(resolveDispatchProvider(empty, 'codex', 'write')).toBe('codex')
+  })
+
+  it('rejects an unknown kind, unknown duty, duplicate pair, or unusable provider name at load', () => {
+    expect(resolveProviderDispatch(undefined)).toBeUndefined()
+    for (const invalid of [null, {}, 'rules', 1]) {
+      expect(() => resolveProviderDispatch(invalid)).toThrow('must be an array of rules')
+    }
+    expect(() => resolveProviderDispatch(['rule'])).toThrow('providerDispatch[0] must be a record')
+    expect(() => resolveProviderDispatch([{ kind: 'codex', duty: 'write', provider: 'x', extra: 1 }])).toThrow('unknown field')
+    expect(() => resolveProviderDispatch([{ kind: 'gemini', duty: 'write', provider: 'x' }])).toThrow('not a known provider kind')
+    expect(() => resolveProviderDispatch([{ kind: 'codex', duty: 'audit', provider: 'x' }])).toThrow('not a known node duty')
+    for (const provider of ['', ' ', ' padded', 1, null, 'x'.repeat(257)]) {
+      expect(() => resolveProviderDispatch([{ kind: 'codex', duty: 'write', provider }])).toThrow('non-empty normalized provider name')
+    }
+    // A repeated pair is a deployment stating two answers for one question;
+    // silently keeping either one would hide the contradiction.
+    expect(() => resolveProviderDispatch([
+      { kind: 'codex', duty: 'write', provider: 'first' },
+      { kind: 'codex', duty: 'write', provider: 'second' },
+    ])).toThrow('names codex write more than once')
+  })
+
+  it('carries the rules through config resolution alongside the numeric limits', () => {
+    const config = resolveConfig({ providerDispatch: [{ kind: 'codex', duty: 'write', provider: 'dior-codex' }] })
+    expect(config.maxTotalAgents).toBe(64)
+    expect(resolveDispatchProvider(config.providerDispatch, 'codex', 'write')).toBe('dior-codex')
+    expect(resolveConfig({}).providerDispatch).toBeUndefined()
+  })
+})
+
+describe('Dior attempt worktree confinement', () => {
+  it('accepts an absolute path and rejects a relative or unnormalized one', () => {
+    expect(resolveWorktreePath('/tmp/dior-worktree')).toBe('/tmp/dior-worktree')
+    expect(resolveWorktreePath(undefined)).toBeUndefined()
+    for (const invalid of ['', '  ', ' /tmp/x', 'relative/worktree', 42, null]) {
+      expect(() => resolveWorktreePath(invalid)).toThrow()
+    }
+  })
+
+  it('threads a request worktree onto the resolved request and omits it otherwise', () => {
+    const config = resolveConfig({})
+    expect(resolveRequest({ ...request, worktreePath: '/tmp/dior-attempt' }, config).worktreePath).toBe('/tmp/dior-attempt')
+    expect(resolveRequest(request, config).worktreePath).toBeUndefined()
+    expect(() => resolveRequest({ ...request, worktreePath: 'relative' } as never, config)).toThrow()
+  })
+})
 
 describe('Dior node-run boundaries', () => {
   it('brands node and attempt identities without changing their runtime strings', () => {

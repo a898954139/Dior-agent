@@ -8,6 +8,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { availableParallelism } from 'node:os'
+import { isAbsolute } from 'node:path'
 import * as vm from 'node:vm'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
@@ -98,6 +99,20 @@ function resolveChildDefault(value: string | undefined, field: string): string |
   return value
 }
 
+/**
+ * Validate the run's optional child working directory before a run is
+ * published. It must be absolute: it becomes a child process working directory,
+ * and a relative path would be re-anchored to the harness launch directory
+ * rather than the confinement the caller asked for.
+ */
+function resolveSubagentCwd(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined
+  if (value.length === 0 || value !== value.trim() || !isAbsolute(value)) {
+    throw new WorkflowError('workflow subagentCwd must be a normalized absolute path', 'INVALID_ARGUMENT')
+  }
+  return value
+}
+
 /** Resolve one run's total-child cap against the engine deployment ceiling. */
 function resolveMaxTotalAgents(requested: number | undefined, ceiling: number): number {
   if (requested === undefined) return ceiling
@@ -145,7 +160,8 @@ class WorkerThreadWorkflowEngine extends WorkflowEngine {
    * {@link WorkflowError} synchronously (`META_INVALID` for a malformed meta
    * block, `SCRIPT_PARSE` for a body that does not compile) for a request
    * that cannot begin; once a run is returned, every failure resolves through
-   * `result.stopReason` instead.
+   * `result.stopReason` instead. A `childRouteLocked` request refuses a
+   * script-supplied child route at the `agent()` call that passes one.
    * @param request - the script body, its meta data and `args`, the parent
    *   agent, and an optional cancel signal.
    * @returns the live run (its `result` resolves when the script settles).
@@ -159,6 +175,7 @@ class WorkerThreadWorkflowEngine extends WorkflowEngine {
       request.subagentReasoningEffort,
       'subagentReasoningEffort',
     ) as ReasoningEffortId | undefined
+    const subagentCwd = resolveSubagentCwd(request.subagentCwd)
     const maxTotalAgents = resolveMaxTotalAgents(request.maxTotalAgents, this.config.maxTotalAgents)
     const id = WorkflowRunId(randomUUID())
     const info: WorkflowRunInfo = { id, meta }
@@ -169,6 +186,7 @@ class WorkerThreadWorkflowEngine extends WorkflowEngine {
       maxTotalAgents,
       maxItemsPerCall: this.config.maxItemsPerCall,
       syncTimeoutMs: this.config.syncTimeoutMs,
+      childRouteLocked: request.childRouteLocked === true,
     }
     const init: WorkerInit = {
       meta,
@@ -195,6 +213,7 @@ class WorkerThreadWorkflowEngine extends WorkflowEngine {
       {
         ...subagentModel === undefined ? {} : { model: subagentModel },
         ...subagentReasoningEffort === undefined ? {} : { reasoningEffort: subagentReasoningEffort },
+        ...subagentCwd === undefined ? {} : { cwd: subagentCwd },
       },
       this.config.disposeGraceMs,
       {

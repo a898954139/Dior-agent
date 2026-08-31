@@ -11,6 +11,7 @@ import type {
   DiorControllerChange,
   DiorControllerArtifactRef,
   DiorControllerAttempt,
+  DiorControllerAttemptWorktree,
   DiorControllerHandoff,
   DiorControllerNodeSnapshot,
   DiorControllerProjection,
@@ -94,7 +95,7 @@ function verification(value: unknown): DiorVerificationSpec {
  * plus the run ids and artifacts that attempt produced.
  */
 function attempt(value: unknown, index: number): DiorControllerAttempt {
-  const item = record(value, ['decision', 'id', 'leaderRunId', 'nodeId', 'nodeRunId', 'ordinal', 'outputArtifacts', 'rejectionFeedback', 'status', 'summary', 'supersedes', 'workflowRunId'], `attempt[${index}]`)
+  const item = record(value, ['decision', 'id', 'leaderRunId', 'nodeId', 'nodeRunId', 'ordinal', 'outputArtifacts', 'rejectionFeedback', 'status', 'summary', 'supersedes', 'workflowRunId', 'worktree'], `attempt[${index}]`)
   const base = parseAttempt({
     id: item['id'],
     nodeId: item['nodeId'],
@@ -111,6 +112,7 @@ function attempt(value: unknown, index: number): DiorControllerAttempt {
   const workflowRunId = optionalText('workflowRunId')
   const summary = optionalText('summary', 2_048)
   const outputArtifacts = artifactRefs(item['outputArtifacts'], `attempt[${index}].outputArtifacts`)
+  const worktree = attemptWorktree(item['worktree'], index)
   return {
     ...base,
     ...nodeRunId === undefined ? {} : { nodeRunId },
@@ -119,6 +121,17 @@ function attempt(value: unknown, index: number): DiorControllerAttempt {
     ...decision === undefined ? {} : { decision },
     ...summary === undefined ? {} : { summary },
     ...outputArtifacts === undefined ? {} : { outputArtifacts },
+    ...worktree === undefined ? {} : { worktree },
+  }
+}
+
+/** Decode the isolated worktree recorded on one mutating node's attempt (AC-011). */
+function attemptWorktree(value: unknown, index: number): DiorControllerAttemptWorktree | undefined {
+  if (value === undefined) return undefined
+  const item = record(value, ['branch', 'path'], `attempt[${index}].worktree`)
+  return {
+    path: text(item['path'], `attempt[${index}].worktree.path`, 4_096),
+    branch: text(item['branch'], `attempt[${index}].worktree.branch`, 256),
   }
 }
 

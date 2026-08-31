@@ -65,7 +65,7 @@ const verified = await ctx.diorGitGateway.verifyTests({
 
 `command` 是 argv 数组，绝不是 shell 字符串。第 0 个元素是精确的绝对可执行文件路径，在启动前以及紧接启动之前都会检查其可执行位；不经由 `PATH` 解析，任何元素都不会被 shell 解释。
 
-结果携带 `receipt`、网关所做的 `observation` 以及有界的 `failures`。从未产生观察结果的请求返回 `receipt: null`，因此调用方绝不会把“无法验证”读成“验证为通过”。
+结果携带 `receipt`、网关所做的 `observation` 以及有界的 `failures`。`observation.stdout`/`stderr` 会经过与失败诊断相同的脱敏处理，因此测试命令打印出的凭据不会泄露。从未产生观察结果的请求返回 `receipt: null`，因此调用方绝不会把”无法验证”读成”验证为通过”。
 
 <a id="the-contradiction-rule"></a>
 ## 矛盾规则
@@ -120,11 +120,13 @@ Dior-Run: run-1/attempt-1
 
 | 操作 | 探测 | 探测发现已存在时的恢复动作 |
 |---|---|---|
-| `commit` | 此分支上是否有携带 `Dior-Run: <runId>/<attemptId>` 的提交 | 报告该提交，不创建任何内容，`alreadyPresent: true` |
+| `commit` | 此分支上是否有解析出的 **trailer** 为 `Dior-Run: <runId>/<attemptId>` 的提交 | 报告该提交，不创建任何内容，`alreadyPresent: true` |
 | `push` | 远端引用是否已停在本地 head | 不发送任何内容，`alreadyPresent: true` |
 | `createPullRequest` | 通过传输层查询是否已有从该分支发出的开放请求 | 返回其 URL，不打开新请求 |
 
 提交探测被有意放在允许列表检查*之前*运行。提交后发生的崩溃可能会在工作树中留下后续、无关的改动，而一次被恢复的提交必须仍被识别出来，不能因为一个它从未暂存过的脏路径而被拒绝。
+
+提交探测按位置匹配 trailer，绝不按消息文本匹配。`--grep` 只用于收窄遍历范围，只有当 git 把 `Dior-Run: <runId>/<attemptId>` 解析为该提交的 trailer 时才算命中——因此仅仅在正文中写出该行，无法让某次 attempt 跳过一个它从未做过的提交。校验在写入端封住同一个缺口：包含 `Dior-Run:` 行的正文段落会被拒绝。
 
 <a id="security-triggers"></a>
 ## 安全触发器

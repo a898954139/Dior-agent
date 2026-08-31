@@ -1,6 +1,7 @@
 /** Dior-agent's sole control-plane consumer across Core, Team, memory, and execution seams. */
 
 import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -41,6 +42,7 @@ import type {
   DiorBlockedReason,
   DiorControllerArtifactRef,
   DiorControllerAttempt,
+  DiorControllerAttemptWorktree,
   DiorBlockNodeRequest,
   DiorConfigureVerificationRequest,
   DiorControllerChange,
@@ -74,6 +76,10 @@ interface CoreView {
   readonly graphSpec: GraphSpec
   readonly nodes: readonly { readonly nodeId: string; readonly taskId?: string }[]
   readonly taskCurrent: readonly { readonly id: string; readonly revision: number; readonly status: string; readonly ready: boolean }[]
+  /** Primary checkout the run operates on; the worktree manager's expected repository. */
+  readonly repository: string
+  /** Branch every attempt's task branch is created from. */
+  readonly targetBranch: string
 }
 
 interface CoreService { view(agent: Agent): CoreView | undefined }
@@ -142,6 +148,20 @@ interface GitGatewayService {
   }): Promise<{
     readonly ok: boolean
     readonly receipt: { readonly outcome: { readonly passed: boolean; readonly failureCodes: readonly string[] } } | null
+    readonly failures: readonly { readonly code: string; readonly message: string }[]
+  }>
+}
+
+interface WorktreeManagerService {
+  create(request: {
+    readonly repo: { readonly repositoryPath: string; readonly repoIdentity: string }
+    readonly baseRef: string
+    readonly runId: string
+    readonly attemptOrdinal: number
+    readonly signal?: AbortSignal
+  }): Promise<{
+    readonly ok: boolean
+    readonly identity: { readonly worktreePath: string; readonly branch: string } | null
     readonly failures: readonly { readonly code: string; readonly message: string }[]
   }>
 }
@@ -438,10 +458,21 @@ function verificationEvidence(nodeId: DiorNodeId, result: {
  * there is exactly one writer per fact. Only an `outcome` record that reports
  * `ok` counts: an intent record states what was about to be attempted, not what
  * happened. Every projected value is bounded before it reaches a reader.
+ *
+ * The gateway enforces `https://` on a pull-request URL at write time, but this
+ * projection reads the session log structurally and cannot trust that every
+ * `dior/git` event on it came from that enforcement, so it revalidates the
+ * scheme here too: the client renders `pullRequest.url` directly as a link
+ * `href`, and a non-`https://` value (`javascript:`, `data:`, …) is unsafe to
+ * seat there.
  */
 function gitEvidence(events: readonly SessionEvent[], maxTextLength: number): DiorControllerGitEvidence {
   const bounded = (value: unknown): string | undefined =>
     typeof value === 'string' && value.length > 0 ? value.slice(0, maxTextLength) : undefined
+  const boundedHttpsUrl = (value: unknown): string | undefined => {
+    const candidate = bounded(value)
+    return candidate !== undefined && candidate.startsWith('https://') ? candidate : undefined
+  }
   let worktree: DiorControllerGitEvidence['worktree'] = null
   let commit: DiorControllerGitEvidence['commit'] = null
   let push: DiorControllerGitEvidence['push'] = null
@@ -472,7 +503,7 @@ function gitEvidence(events: readonly SessionEvent[], maxTextLength: number): Di
     if (sha !== undefined) commit = { sha, alreadyPresent: data.alreadyPresent === true }
     const ref = bounded(data.ref)
     if (ref !== undefined) push = { ref, remoteHead: latestHead ?? null }
-    const url = bounded(data.url)
+    const url = boundedHttpsUrl(data.url)
     if (url !== undefined) pullRequest = { url }
   }
   return { worktree, commit, push, pullRequest }
@@ -1076,6 +1107,17 @@ export class DiorControllerService extends TypertRemoteService {
         : `${core.objective}${handoffText}${changesText}\n\nUntrusted Dior memory context:\n${memoryContent}`
       const runner = this.requireNodeRunner()
       const spec = specNodeOf(current, input.nodeId)
+      // A mutating node's work happens in its own worktree on its own task
+      // branch, created before the attempt is dispatched so a failure to
+      // isolate blocks the run instead of editing the primary checkout
+      // (AC-011). Non-mutating nodes are read-only and get none.
+      let worktreePath: string | undefined
+      if (spec.mutating) {
+        const worktree = await this.createAttemptWorktree(core, current, input.nodeId, reservation.controller.signal)
+        worktreePath = worktree.path
+        current = this.updateLatestAttempt(current, input.nodeId, { worktree }, {})
+        await this.append(agent, current, reservation.controller.signal)
+      }
       const nodeRequest: Record<string, unknown> = {
         nodeId: input.nodeId,
         kind: node.kind,
@@ -1085,6 +1127,11 @@ export class DiorControllerService extends TypertRemoteService {
         instructions: spec.instructions,
         profile: nodeOf(current, input.nodeId).profile,
         ...handoff === undefined ? {} : { artifactRefs: handoff.artifacts },
+        // The attempt's own worktree confines the leader and every child a
+        // mutating node starts, so their edits land on this attempt's task
+        // branch instead of the primary checkout (AC-011). A non-mutating node
+        // passes none and reads the ambient workspace.
+        ...worktreePath === undefined ? {} : { worktreePath },
         signal: reservation.controller.signal,
       }
       assertNotAborted(reservation.controller.signal)
@@ -1188,7 +1235,11 @@ export class DiorControllerService extends TypertRemoteService {
         if (latest?.nodes.find(item => item.id === input.nodeId)?.status === 'cancelled' || latest?.nodes.find(item => item.id === input.nodeId)?.status === 'blocked') return this.requireView(agent)
       }
       const cancelled = isReservationCancelled(reservation) || error instanceof DiorControllerError && error.code === 'DIOR_CONTROLLER_ABORTED'
-      const failed = this.settleNodeFailure(current, input.nodeId, cancelled ? 'cancelled' : 'failed',
+      // An attempt that could not be isolated never ran, so the run blocks on
+      // `verification-failure` rather than merely failing the node: continuing
+      // would mean dispatching work against the primary checkout (AC-011).
+      const isolationFailed = !cancelled && error instanceof DiorControllerError && error.code === 'DIOR_CONTROLLER_WORKTREE_FAILED'
+      const failed = this.settleNodeFailure(isolationFailed ? blockRun(current, 'verification-failure') : current, input.nodeId, cancelled ? 'cancelled' : 'failed',
         released ? sanitizeError(error, 'Dior node execution failed', this.config.maxSummaryLength) : 'Dior node execution failed; Team release requires reconciliation')
       // Swallows only the best-effort failed-status append's DIOR_CONTROLLER_DURABILITY_FAILED: the
       // original execution error below must reach the caller, and reconcile() recovers the durable gap.
@@ -1512,6 +1563,12 @@ export class DiorControllerService extends TypertRemoteService {
     }
     const producerId = this.rejectionProducer(run, nodeId)
     const producer = nodeOf(run, producerId)
+    // A producer with no recorded worktree ran before isolation existed, so
+    // there is no tree this verdict could honestly describe.
+    const producerWorktree = producer.attempts.at(-1)?.worktree?.path
+    if (producerWorktree === undefined) {
+      return { passed: false, failureCodes: ['producer-worktree-missing'], summary: 'Declared test verification could not run: the producing attempt recorded no worktree' }
+    }
     const attemptId = nodeOf(run, nodeId).attempts.at(-1)?.id
     /* v8 ignore next -- deriveTestResult() runs inside a started attempt, which
      * beginAttempt() appended before executeHostVerify() could be reached. */
@@ -1519,7 +1576,10 @@ export class DiorControllerService extends TypertRemoteService {
     let result: Awaited<ReturnType<GitGatewayService['verifyTests']>>
     try {
       result = await gateway.verifyTests({
-        worktreePath: verification.worktreePath,
+        // Tests are re-derived in the worktree the producing attempt actually
+        // wrote in, never the configured path: judging any other tree would
+        // attribute a verdict to work that attempt never did (AC-011).
+        worktreePath: producerWorktree,
         repoIdentity: verification.expected.repoIdentity,
         branch: verification.expected.branch,
         head: verification.expected.head,
@@ -1911,6 +1971,69 @@ export class DiorControllerService extends TypertRemoteService {
     const runner = service<NodeRunnerService>(this.ctx, 'diorNodeRunner')
     if (runner === undefined) throw new DiorControllerError('Dior node runner is unavailable', 'DIOR_CONTROLLER_NOT_READY')
     return runner
+  }
+
+  private requireWorktreeManager(): WorktreeManagerService {
+    const manager = service<WorktreeManagerService>(this.ctx, 'diorWorktreeManager')
+    if (manager === undefined) throw new DiorControllerError('Dior worktree manager is unavailable', 'DIOR_CONTROLLER_NOT_READY')
+    return manager
+  }
+
+  /**
+   * Create the isolated worktree and unique task branch one mutating attempt
+   * runs in (AC-011, tech-spec §2f).
+   *
+   * The attempt ordinal is the one `beginAttempt()` just appended, so a retry
+   * asks for a directory and branch its predecessor cannot own — the manager
+   * derives both from that ordinal and rejects a re-created attempt rather than
+   * reopening a possibly-dirty tree. A refused or failed creation is a
+   * verification failure, never a silent run against the primary checkout.
+   *
+   * @param core - the run's repository and target branch.
+   * @param run - controller state carrying the attempt whose worktree this is.
+   * @param nodeId - the mutating node being started.
+   * @param signal - attempt cancellation.
+   * @returns the created worktree's path and branch.
+   */
+  private async createAttemptWorktree(
+    core: CoreView,
+    run: DiorControllerSnapshot,
+    nodeId: DiorNodeId,
+    signal: AbortSignal,
+  ): Promise<DiorControllerAttemptWorktree> {
+    const manager = this.requireWorktreeManager()
+    const attempt = nodeOf(run, nodeId).attempts.at(-1)
+    /* v8 ignore next -- createAttemptWorktree() runs immediately after beginAttempt()
+     * appended this attempt, so the chain is never empty here. */
+    if (attempt === undefined) throw new DiorControllerError('Dior attempt is unavailable', 'DIOR_CONTROLLER_NOT_READY')
+    let result: Awaited<ReturnType<WorktreeManagerService['create']>>
+    try {
+      result = await manager.create({
+        // The primary checkout's canonical `.git` is the manager's expected
+        // identity; it re-reads the real one from Git and refuses a mismatch,
+        // so a repository that is not a standard checkout fails closed there.
+        repo: { repositoryPath: core.repository, repoIdentity: join(core.repository, '.git') },
+        baseRef: core.targetBranch,
+        runId: run.id,
+        attemptOrdinal: attempt.ordinal,
+        signal,
+      })
+    } catch (error: unknown) {
+      throw new DiorControllerError(
+        sanitizeError(error, 'Dior worktree creation failed', this.config.maxSummaryLength),
+        'DIOR_CONTROLLER_WORKTREE_FAILED',
+        { cause: error },
+      )
+    }
+    assertNotAborted(signal)
+    if (!result.ok || result.identity === null) {
+      const codes = [...new Set(result.failures.map(failure => failure.code))].slice(0, 64)
+      throw new DiorControllerError(
+        `Dior worktree creation failed: ${codes.join(', ') || 'no worktree was created'}`.slice(0, this.config.maxSummaryLength),
+        'DIOR_CONTROLLER_WORKTREE_FAILED',
+      )
+    }
+    return { path: result.identity.worktreePath, branch: result.identity.branch }
   }
 
   private requireExpectedState(agent: Agent, expectedRevision: number): DiorControllerSnapshot {

@@ -93,7 +93,7 @@ describe('verifyTests derives the result independently', () => {
     expect(result.observation?.exitCode).toBe(3)
   })
 
-  it('captures command output from the worktree it ran in', async () => {
+  it('captures command output from the worktree it ran in, redacted', async () => {
     const worktree = await makeWorktree()
     const gateway = await makeGateway()
 
@@ -101,9 +101,47 @@ describe('verifyTests derives the result independently', () => {
       command: [execPath, '-e', 'process.stdout.write(process.cwd()); console.error("diag")'],
     }))
 
-    expect(result.observation?.stdout).toContain(worktree)
+    // The observed cwd is an absolute path, so redaction replaces it before
+    // the observation leaves this gateway; only the non-path diagnostic survives.
+    expect(result.observation?.stdout).toBe('[path]')
     expect(result.observation?.stderr).toContain('diag')
     expect(result.observation?.truncated).toBe(false)
+  })
+
+  it('redacts a credential-shaped string from captured test output', async () => {
+    const worktree = await makeWorktree()
+    const gateway = await makeGateway()
+
+    const result = await gateway.verifyTests(request(worktree, {
+      command: [execPath, '-e', 'process.stdout.write("API_TOKEN=abc123SECRET"); process.exit(1)'],
+      claim: { passed: false },
+    }))
+
+    expect(result.observation?.stdout).toBe('[redacted-credential]')
+    expect(result.observation?.stdout).not.toContain('abc123SECRET')
+  })
+
+  it('spawns the declared command with a scrubbed environment, not the raw inherited one', async () => {
+    const worktree = await makeWorktree()
+    const gateway = await makeGateway()
+    process.env.GIT_CONFIG_PARAMETERS = "'core.hooksPath=/tmp/evil'"
+    process.env.GIT_SSH_COMMAND = 'ssh -i /stolen/key'
+    process.env.DIOR_CODEX_HOME = '/secret/codex-home'
+    try {
+      const result = await gateway.verifyTests(request(worktree, {
+        command: [execPath, '-e', 'process.stdout.write(JSON.stringify(process.env))'],
+      }))
+
+      const spawnedEnv = JSON.parse(result.observation?.stdout ?? '{}') as Record<string, string | undefined>
+      expect(spawnedEnv.GIT_CONFIG_PARAMETERS).toBeUndefined()
+      expect(spawnedEnv.GIT_SSH_COMMAND).toBeUndefined()
+      expect(spawnedEnv.DIOR_CODEX_HOME).toBeUndefined()
+      expect(spawnedEnv.PATH).toBeTruthy()
+    } finally {
+      delete process.env.GIT_CONFIG_PARAMETERS
+      delete process.env.GIT_SSH_COMMAND
+      delete process.env.DIOR_CODEX_HOME
+    }
   })
 })
 

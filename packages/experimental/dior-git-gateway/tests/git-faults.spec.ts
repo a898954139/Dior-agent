@@ -153,7 +153,7 @@ describe('commit refuses output it cannot trust', () => {
       'status': { stdout: ' M change.txt\0' },
       // The trailer probe finds nothing, so the commit proceeds; the message
       // read back afterwards is missing the trailer the gateway just wrote.
-      'rev-list': { stdout: '', exitCode: 1 },
+      'log': { stdout: '', exitCode: 1 },
       'add': { stdout: '' },
       'commit': { stdout: '' },
       'show': { stdout: 'feat: change\n' },
@@ -166,12 +166,12 @@ describe('commit refuses output it cannot trust', () => {
     expectCode(result.failures, 'git-output-invalid')
   })
 
-  it('treats a rev-list probe that exits non-zero as no existing commit', async () => {
+  it('treats a trailer probe that exits non-zero as no existing commit', async () => {
     const gateway = await makeGateway({
       'branch': { stdout: 'task\n' },
       'rev-parse': { stdout: `${head}\n` },
       'status': { stdout: '' },
-      'rev-list': { stdout: '', exitCode: 128 },
+      'log': { stdout: '', exitCode: 128 },
     })
 
     const result = await gateway.commit(commitRequest(await makeWorktree()))
@@ -185,7 +185,7 @@ describe('commit refuses output it cannot trust', () => {
       'branch': { stdout: 'task\n' },
       'rev-parse': { stdout: '', exitCode: 128 },
       'status': { stdout: '' },
-      'rev-list': { stdout: '', exitCode: 1 },
+      'log': { stdout: '', exitCode: 1 },
     })
 
     const result = await gateway.commit(commitRequest(await makeWorktree()))
@@ -193,17 +193,22 @@ describe('commit refuses output it cannot trust', () => {
     expectCode(result.failures, 'nothing-to-commit')
   })
 
-  it('rejects a rev-list probe returning something that is not one commit id', async () => {
+  it('ignores a probe candidate whose parsed trailer names another attempt', async () => {
+    const other = 'b'.repeat(40)
     const gateway = await makeGateway({
       'branch': { stdout: 'task\n' },
       'rev-parse': { stdout: `${head}\n` },
-      'status': { stdout: ' M change.txt\0' },
-      'rev-list': { stdout: `${head}\n${head}\n` },
+      'status': { stdout: '' },
+      // `--grep` matched both on message text, but neither commit's PARSED
+      // trailer carries run-1/attempt-1: one names another attempt, the other
+      // spelled the trailer somewhere git does not read as a trailer.
+      'log': { stdout: `${head} run-1/attempt-9\n${other} \n` },
     })
 
     const result = await gateway.commit(commitRequest(await makeWorktree()))
 
-    expectCode(result.failures, 'git-output-invalid')
+    // No existing commit was accepted, so it proceeds and finds nothing dirty.
+    expectCode(result.failures, 'nothing-to-commit')
   })
 })
 
@@ -437,7 +442,7 @@ describe('branch and timeout resolution', () => {
       'branch': { stdout: '\n' },
       'rev-parse': { stdout: `${head}\n` },
       'status': { stdout: '' },
-      'rev-list': { stdout: '', exitCode: 1 },
+      'log': { stdout: '', exitCode: 1 },
     })
 
     const result = await gateway.commit(commitRequest(await makeWorktree()))

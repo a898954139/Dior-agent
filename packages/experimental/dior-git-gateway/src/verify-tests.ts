@@ -19,7 +19,8 @@ import type {
   SubprocessOutputRead,
   SubprocessSpawnSpec,
 } from '@deepseek-ai/dsh-subprocess'
-import { GatewayAbort, GatewayFailure, boundedText } from './errors.ts'
+import { GatewayAbort, GatewayFailure, boundedText, redactDiagnostic } from './errors.ts'
+import { safeTestEnv } from './git.ts'
 import { awaitWithAbort, joinHandle, throwIfAborted } from './lifecycle.ts'
 import type { ResolvedConfig } from './validation.ts'
 import { validateExecutable } from './validation.ts'
@@ -126,6 +127,7 @@ async function runCommand(
     },
     graceMs: config.graceMs,
     signal,
+    env: safeTestEnv(),
   }
   let handle: SubprocessHandle
   try {
@@ -143,8 +145,11 @@ async function runCommand(
     return {
       exitCode: outcome.exitCode,
       signal: outcome.signal,
-      stdout: stdout.text,
-      stderr: stderr.text,
+      // Bound before regex work so a hostile command's output cannot force an
+      // unbounded redaction allocation, then bound again: redaction can only
+      // shrink text, but the second pass keeps the guarantee explicit.
+      stdout: boundedText(redactDiagnostic(stdout.text), config.maxOutputBytes),
+      stderr: boundedText(redactDiagnostic(stderr.text), config.maxOutputBytes),
       truncated: stdout.truncated || stderr.truncated,
     }
   } catch (error: unknown) {

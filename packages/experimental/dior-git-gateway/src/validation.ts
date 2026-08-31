@@ -437,10 +437,26 @@ function singleLineText(value: unknown, name: string, max: number): string {
   return text
 }
 
-/** Validate a bounded array of prose paragraphs. */
+/** A prose line that would read as this gateway's run trailer. */
+const RUN_TRAILER_LINE = /^Dior-Run:/i
+
+/**
+ * Validate a bounded array of prose paragraphs.
+ *
+ * A paragraph may not carry a line reading as the `Dior-Run` trailer: the
+ * trailer is the idempotency key a recovery probe matches, so prose that
+ * spells one lets an attempt claim another attempt's identity.
+ */
 function paragraphs(value: unknown, name: string): readonly string[] {
   if (!Array.isArray(value)) throw new GitGatewayInputError(`${name} must be an array, got ${typeName(value)}`)
-  return value.map((entry, index) => boundedText(entry, `${name}[${index}]`, MAX_COMMIT_TEXT_LENGTH))
+  return value.map((entry, index) => {
+    const label = `${name}[${index}]`
+    const text = boundedText(entry, label, MAX_COMMIT_TEXT_LENGTH)
+    if (text.split(/\r?\n/).some(line => RUN_TRAILER_LINE.test(line.trim()))) {
+      throw new GitGatewayInputError(`${label} must not contain a Dior-Run trailer line`)
+    }
+    return text
+  })
 }
 
 /**

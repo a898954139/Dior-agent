@@ -4315,11 +4315,15 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'DiorControllerAttempt',
-    declaration: 'export interface DiorControllerAttempt extends Attempt {\n    readonly nodeRunId?: string;\n    readonly leaderRunId?: string;\n    readonly workflowRunId?: string;\n    readonly decision?: DiorNodeDecision;\n    readonly summary?: string;\n    readonly outputArtifacts?: readonly DiorControllerArtifactRef[];\n}',
+    declaration: 'export interface DiorControllerAttempt extends Attempt {\n    readonly nodeRunId?: string;\n    readonly leaderRunId?: string;\n    readonly workflowRunId?: string;\n    readonly decision?: DiorNodeDecision;\n    readonly summary?: string;\n    readonly outputArtifacts?: readonly DiorControllerArtifactRef[];\n    readonly worktree?: DiorControllerAttemptWorktree;\n}',
   },
   {
     name: 'DiorControllerAttemptId',
     declaration: 'export type DiorControllerAttemptId = Branded<\'DiorControllerAttemptId\'>;',
+  },
+  {
+    name: 'DiorControllerAttemptWorktree',
+    declaration: 'export interface DiorControllerAttemptWorktree {\n    readonly path: string;\n    readonly branch: string;\n}',
   },
   {
     name: 'DiorControllerGitCommit',
@@ -6903,7 +6907,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'WorkflowStartRequest',
-    declaration: 'export interface WorkflowStartRequest {\n    script: string;\n    meta: WorkflowMeta;\n    args?: unknown;\n    subagentProvider?: string;\n    subagentModel?: string;\n    subagentReasoningEffort?: ReasoningEffortId;\n    maxTotalAgents?: number;\n    parent: Agent;\n    signal?: AbortSignal;\n}',
+    declaration: 'export interface WorkflowStartRequest {\n    script: string;\n    meta: WorkflowMeta;\n    args?: unknown;\n    subagentProvider?: string;\n    subagentModel?: string;\n    subagentReasoningEffort?: ReasoningEffortId;\n    childRouteLocked?: boolean;\n    maxTotalAgents?: number;\n    parent: Agent;\n    signal?: AbortSignal;\n}',
   },
   {
     name: 'WorkflowStopReason',

@@ -16,7 +16,7 @@ Dior-agent MVP 只运行一种工作流：五个有序阶段以线性 Agent Team
 
 **工作流选择是确定性数据，不是模型调用。** `dior-workflow-catalog` 交付六个图形各异的纯数据定义，加一个结构上不可能剥除 review、HostVerify 或安全节点的受限组合器；选择器记录受限的 `selectionReason`，无匹配的目标显式回退而非猜测。每个变更定义携带一个 `conditional: true` 的 `security_review` 节点，每次运行都在场，路径/差异触发器未命中时给出未触发回执 —— 运行中禁止改图，因此条件性住在定义里。
 
-**Git 交付是带回执背书诚实性的网关能力。** `dior-git-gateway` 以 Conventional-Commit 主题提交，`Checks run:` 列表只能列出有真实 `VerificationReceipt` 背书的闸门，推送任务分支，并经抽象传输开 PR；它绝不合并（仓库闸门 `verify-dior-no-merge` 在整个 Dior 树上拒绝 merge/deploy/force-push 操作与退役命名）。每次变更先记录持久意图再行动，恢复先探测再补做 —— 提交尾注、远端引用比对、开启 PR 查询 —— 因此意图与行动之间的崩溃重放后恰好一个效果。独立测试重推导也住在这里，因为只读的工作树校验器不得获得命令执行：声明了测试命令的 HostVerify 在尝试工作树里重跑它，与生产节点的声称有任何矛盾即失败关闭。
+**Git 交付是带回执背书诚实性的网关能力。** `dior-git-gateway` 以 Conventional-Commit 主题提交，`Checks run:` 列表只能列出有真实 `VerificationReceipt` 背书的闸门，推送任务分支，并经抽象传输开 PR；它绝不合并（仓库闸门 `verify-dior-no-merge` 在整个 Dior 树上拒绝 merge/deploy/force-push 操作与退役命名）。每次变更先记录持久意图再行动，恢复先探测再补做 —— 提交尾注、远端引用比对、开启 PR 查询 —— 因此意图与行动之间的崩溃重放后恰好一个效果。提交探测按位置而非文本匹配：校验会拒绝携带 `Dior-Run:` 行的提交正文段落，而探测只有在 git 把尾注解析在真正的尾注位置时才算命中，因此模型撰写的正文无法写出某次 attempt 的 key，让它跳过一个自己从未做过的提交。独立测试重推导也住在这里，因为只读的工作树校验器不得获得命令执行：声明了测试命令的 HostVerify 在尝试工作树里重跑它，与生产节点的声称有任何矛盾即失败关闭。
 
 **UI 渲染图，而不是固定看板。** Kanban 泳道由节点状态派生、成员动态，DAG 视图渲染 `dependsOn` 边并高亮执行前沿，尝试渲染其 supersedes 链，git 证据与按类回执从控制器投影渲染（git 事实在读取时从 `dior/git`/`dior/worktree` 事件联接；回执由控制器记录，因为网关不落日志），缺失的供应商指标渲染显式不可用态，绝不是零。
 

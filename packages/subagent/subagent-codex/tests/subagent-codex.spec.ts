@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
@@ -933,6 +934,51 @@ describe('task admission and package contracts', () => {
     })).rejects.toThrow(
       'subagent-codex: no working directory for the child — delegate from a parent session that has one',
     )
+    expect(spawn).not.toHaveBeenCalled()
+    await ctx.fiber.dispose()
+  })
+
+  it('accepts a per-request cwd in place of the parent session workspace', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SubagentRuntime)
+    await ctx.plugin(LocalSubprocessRuntime)
+    const spawn = vi.spyOn(ctx.subprocess, 'spawn')
+    await ctx.plugin(codex, {})
+    expect(ctx.subagents.getProvider('codex')?.capabilities.cwd).toBe(true)
+
+    // A parent with no workspace of its own still reaches spawn, because the
+    // caller named the directory this one child is confined to. The spawn
+    // itself fails here (no real Codex binary), which is past the point at
+    // issue: the cwd resolved and was carried to the process.
+    await ctx.subagents.start('codex', {
+      prompt: [{ type: 'text', text: 'task' }],
+      parent: { id: 'parent-without-cwd', session: { header: {} } } as unknown as Agent,
+      signal: new AbortController().signal,
+      cwd: tmpdir(),
+    }).catch(() => undefined)
+    expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ cwd: tmpdir() }))
+    await ctx.fiber.dispose()
+  })
+
+  it('rejects a relative or absent per-request cwd before spawning, without echoing the path', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SubagentRuntime)
+    await ctx.plugin(LocalSubprocessRuntime)
+    const spawn = vi.spyOn(ctx.subprocess, 'spawn')
+    await ctx.plugin(codex, {})
+
+    for (const cwd of ['relative/SECRET_TOKEN', join(tmpdir(), 'dsh-codex-absent-SECRET_TOKEN')]) {
+      const thrown = await ctx.subagents.start('codex', {
+        prompt: [{ type: 'text', text: 'task' }],
+        parent: { id: 'parent', session: { header: { cwd: process.cwd() } } } as unknown as Agent,
+        signal: new AbortController().signal,
+        cwd,
+      }).then(() => undefined, (error: unknown) => error)
+      // Startup failures are sanitized, so the rejected path never reaches the
+      // caller's message the way the parent-cwd path is also withheld.
+      expect(thrown).toBeInstanceOf(Error)
+      expect((thrown as Error).message).not.toContain('SECRET_TOKEN')
+    }
     expect(spawn).not.toHaveBeenCalled()
     await ctx.fiber.dispose()
   })

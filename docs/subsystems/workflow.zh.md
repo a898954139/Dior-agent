@@ -10,7 +10,7 @@ Service Definition：[dsh-workflow](../../packages/workflow/workflow)（`ctx.wor
 
 ## 启动请求
 
-本节定义调用方启动一次运行时提交的请求。普通工作流工具会根据模型的 `{ script, meta, args }` 调用和发起调用的 agent 构建该请求；专用消费方还可以为本次运行选择引擎级 child provider、model 与 reasoning default，并将 `maxTotalAgents` 调低，但脚本无法观察这些策略。`meta` 与 `args` 是普通 JSON 数据；引擎会用 schema 校验 `meta`，并在任何工作开始前明确报错并拒绝无效数据。引擎绝不会通过对脚本文本求值来获取它们。`parent` 是必填字段——脚本启动的每个子 agent 都归属于它，cwd、谱系与深度通过 [subagent seam](subagent.zh.md) 传递。
+本节定义调用方启动一次运行时提交的请求。普通工作流工具会根据模型的 `{ script, meta, args }` 调用和发起调用的 agent 构建该请求；专用消费方还可以为本次运行选择引擎级 child provider、model 与 reasoning default，用 `childRouteLocked` 把每个子 agent 锁定在该 route 上，并将 `maxTotalAgents` 调低，但脚本无法观察这些策略。`meta` 与 `args` 是普通 JSON 数据；引擎会用 schema 校验 `meta`，并在任何工作开始前明确报错并拒绝无效数据。引擎绝不会通过对脚本文本求值来获取它们。`parent` 是必填字段——脚本启动的每个子 agent 都归属于它，cwd、谱系与深度通过 [subagent seam](subagent.zh.md) 传递。
 
 ```ts type-equiv
 /**
@@ -31,6 +31,14 @@ interface WorkflowStartRequest {
   subagentModel?: string
   /** Optional reasoning effort inherited by child calls that do not select one explicitly. */
   subagentReasoningEffort?: ReasoningEffortId
+  /**
+   * When true, the engine REJECTS any `provider`, `model`, or `reasoningEffort`
+   * the script passes to `agent()`, failing that call and the run. A caller
+   * whose route is an invariant of the run — every child on the one route the
+   * request names — sets it so the guarantee holds against a computed or
+   * spread option key, which no check over the script's source text can see.
+   */
+  childRouteLocked?: boolean
   /** Optional per-run total-child ceiling. */
   maxTotalAgents?: number
   /** The agent on whose behalf the run executes (parent of every child). */

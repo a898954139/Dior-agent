@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/experimental/dior-git-gateway/README.md
-README.md: 25b1d2a3942a3839f3f333cabc80d56a6567585d
-README.zh.md: 522b1e743136d51cae42d83a17f83559ea0e25b4
+README.md: d7070b1a5459061e0166ff32b1f8ec025ce0d6f8
+README.zh.md: 038440156c971443d6f0e7372864caefe1be402c

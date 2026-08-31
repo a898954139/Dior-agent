@@ -12,10 +12,12 @@ import { dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
-import type {
-  SubprocessHandle,
-  SubprocessOutcome,
-  SubprocessSpawnSpec,
+import {
+  DSH_ENV_PREFIX,
+  SENSITIVE_ENV_PATTERN,
+  type SubprocessHandle,
+  type SubprocessOutcome,
+  type SubprocessSpawnSpec,
 } from '@deepseek-ai/dsh-subprocess'
 import { GatewayAbort, GatewayFailure, boundedText } from './errors.ts'
 import { awaitWithAbort, joinHandle, throwIfAborted } from './lifecycle.ts'
@@ -271,6 +273,42 @@ export function transportEnv(clientPath: string, ambient: NodeJS.ProcessEnv = pr
   env.GIT_TERMINAL_PROMPT = '0'
   env.LC_ALL = 'C'
   env.LANG = 'C'
+  return env
+}
+
+/**
+ * Build the environment for a model-declared test command.
+ *
+ * Unlike `runGit`, this child's argv is not fixed by the gateway — it is
+ * whatever command the node declared — so its base is the same
+ * `scrubbedParentEnv()` scrub every other harness-managed child spawn starts
+ * from (reimplemented here over the given `ambient` so the function stays
+ * testable without mutating `process.env`): every credential-shaped name
+ * (`KEY`/`PASSWORD`/`SECRET`/`TOKEN`) and every `DSH_*` harness-identity name
+ * is dropped project-wide, which is strictly broader than `safeGitEnv`'s
+ * name-heuristic scrub and matches this child's much wider range of possible
+ * behavior. `DIOR_*` is swept in addition, since this package's own future
+ * harness-identity variables would use that prefix and the shared scrub
+ * cannot know it. The declared command can still invoke Git itself (a
+ * `git`-based test runner, a pre-test hook), so the same Git redirection
+ * family `safeGitEnv` tombstones — `GIT_SSH_COMMAND`, `GIT_CONFIG_PARAMETERS`,
+ * and the rest — is tombstoned here too, without the rest of `safeGitEnv`'s
+ * stricter isolation (fixed `HOME`, disabled pager), which a general test
+ * command should not have imposed on it. `PATH` is kept so the declared
+ * command resolves the same interpreters and tools a normal shell would.
+ *
+ * @param ambient - environment to scrub; defaults to this process's own.
+ * @returns explicit child environment for a declared test command.
+ */
+export function safeTestEnv(ambient: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(ambient)) {
+    if (value !== undefined && !SENSITIVE_ENV_PATTERN.test(key) && !key.toUpperCase().startsWith(DSH_ENV_PREFIX)) env[key] = value
+  }
+  for (const key of DANGEROUS_GIT_ENV) env[key] = undefined
+  for (const key of Object.keys(ambient)) {
+    if (key.toUpperCase().startsWith('GIT_CONFIG') || key.toUpperCase().startsWith('DIOR_')) env[key] = undefined
+  }
   return env
 }
 

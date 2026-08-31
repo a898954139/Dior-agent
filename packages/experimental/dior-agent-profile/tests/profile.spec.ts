@@ -372,6 +372,19 @@ describe('Dior-agent Host profile bundle', () => {
     expect(findInserted(patches, 'dior-claude').config).not.toHaveProperty('model')
     expect(findInserted(patches, 'dior-claude').config).not.toHaveProperty('reasoningEffort')
 
+    // The provider kinds the contracts allow are registry-agnostic, so the
+    // profile states which registered provider serves each kind under each
+    // duty. Codex splits audit (read-only) from execute (write); dior-claude
+    // has the edit tools removed, so claude-code carries no write entry and a
+    // write node routed to it fails closed rather than silently not writing.
+    expect(findInserted(patches, 'dior-node-runner').config).toEqual({
+      providerDispatch: [
+        { kind: 'claude-code', duty: 'read-only', provider: 'dior-claude' },
+        { kind: 'codex', duty: 'read-only', provider: 'dior-codex-audit' },
+        { kind: 'codex', duty: 'write', provider: 'dior-codex' },
+      ],
+    })
+
     expect(findInserted(patches, 'dior-memory')).toMatchObject({
       name: '@deepseek-ai/dsh-experimental-dior-memory',
       config: { root: { __jsExpr: "dshHomePath('dior-agent')" } },
@@ -481,6 +494,19 @@ describe('Dior-agent Host profile bundle', () => {
         settingSources: [],
         disallowedTools: ['Edit', 'Write', 'NotebookEdit', 'PowerShell', 'REPL'],
       })
+      // Every provider the map names must be a provider this same composition
+      // registers, or a run would resolve a name nothing serves.
+      const dispatch = (composition.configs.get('dior-node-runner') as {
+        providerDispatch: { kind: string; duty: string; provider: string }[]
+      }).providerDispatch
+      expect(dispatch).toEqual([
+        { kind: 'claude-code', duty: 'read-only', provider: 'dior-claude' },
+        { kind: 'codex', duty: 'read-only', provider: 'dior-codex-audit' },
+        { kind: 'codex', duty: 'write', provider: 'dior-codex' },
+      ])
+      for (const { provider: providerName } of dispatch) {
+        expect(composition.configs.get(providerName)).toMatchObject({ providerName })
+      }
       const commandConfig = composition.configs.get('command-dior-agent') as {
         profiles: Record<(typeof modelRoleIds)[number] | 'host', Record<string, unknown>>
       }

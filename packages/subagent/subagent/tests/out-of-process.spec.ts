@@ -27,6 +27,7 @@ describe('NO_START_CAPABILITIES', () => {
       depthLimit: false,
       toolFilter: false,
       persona: false,
+      cwd: false,
     })
     expect(Object.isFrozen(NO_START_CAPABILITIES)).toBe(true)
   })
@@ -42,6 +43,7 @@ describe('NO_START_CAPABILITIES', () => {
       depthLimit: false,
       toolFilter: false,
       persona: false,
+      cwd: false,
     })
     expect(NO_START_CAPABILITIES.agentOptions).toBe(false)
   })
@@ -108,6 +110,15 @@ describe('child cwd resolution', () => {
     expect(resolveChildCwd('p', undefined, tmpdir())).toBe(tmpdir())
     expect(() => resolveChildCwd('p', undefined, undefined)).toThrow('no working directory for the child')
     expect(() => resolveChildCwd('p', undefined, 'relative/parent')).toThrow('parent session cwd must be an absolute path')
+  })
+
+  it('resolveChildCwd: a request cwd outranks both the override and the parent, and is validated here', () => {
+    // The request value never passed load validation, so it is checked at the
+    // start it arrives on rather than trusted like the configured override.
+    expect(resolveChildCwd('p', '/configured', '/parent', tmpdir())).toBe(tmpdir())
+    expect(() => resolveChildCwd('p', undefined, tmpdir(), 'relative/request')).toThrow('request cwd must be an absolute path')
+    expect(() => resolveChildCwd('p', undefined, tmpdir(), join(tmpdir(), 'dsh-absent-request-cwd')))
+      .toThrow('request cwd is not an accessible directory')
   })
 })
 

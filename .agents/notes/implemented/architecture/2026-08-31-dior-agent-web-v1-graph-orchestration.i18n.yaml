@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-08-31-dior-agent-web-v1-graph-orchestration.md
-2026-08-31-dior-agent-web-v1-graph-orchestration.md: ae98f6afc120d559ea743c112d173e1d05faab3b
-2026-08-31-dior-agent-web-v1-graph-orchestration.zh.md: 0dae1d62aead16783f8357f6f6aa11a63e216633
+2026-08-31-dior-agent-web-v1-graph-orchestration.md: 12de962aa9ac9abb3ce82b33a6d9576e86d148ba
+2026-08-31-dior-agent-web-v1-graph-orchestration.zh.md: c5d36726f15d6a6859d7bd5d0e95c0418c1658f8

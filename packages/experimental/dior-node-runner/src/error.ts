@@ -19,6 +19,7 @@ export type DiorNodeRunErrorCode =
   | 'DIOR_PHASE_DISPOSED'
   | 'DIOR_PHASE_INVALID_EVENT'
   | 'DIOR_PHASE_ROUTE_OVERRIDE'
+  | 'DIOR_PHASE_PROVIDER_UNMAPPED'
 
 /** Node-run business error with a bounded stable code. */
 export class DiorNodeRunError extends HarnessError {

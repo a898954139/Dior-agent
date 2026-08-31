@@ -1,5 +1,5 @@
 ---
-description: "私有 Dior-agent control plane，协调 core run、Goal、Agent Teams task DAG、node runner、bounded memory recall 与 worktree verifier。"
+description: "私有 Dior-agent control plane，协调 core run、Goal、Agent Teams task DAG、node runner、bounded memory recall、per-attempt worktree 隔离与 worktree verifier。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@deepseek-ai/dsh-experimental-dior-controller` 是 Dior-agent 的私有 experimental control plane。它是唯一负责协调既有 Dior core run、Goal、Agent Teams task DAG、node runner、bounded memory recall，以及 read-only worktree verifier 的 consumer。它驱动 core run 已 materialize 的 immutable GraphSpec：每个 node kind、dependency edge 与 rejection route 都来自该 graph，而非固定的 phase 序列。
+`@deepseek-ai/dsh-experimental-dior-controller` 是 Dior-agent 的私有 experimental control plane。它是唯一负责协调既有 Dior core run、Goal、Agent Teams task DAG、node runner、bounded memory recall、per-attempt worktree 隔离，以及 read-only worktree verifier 的 consumer。它驱动 core run 已 materialize 的 immutable GraphSpec：每个 node kind、dependency edge 与 rejection route 都来自该 graph，而非固定的 phase 序列。
 
 ## 目录
 
@@ -23,7 +23,11 @@ kind: "package-reference"
 <a id="use-this-package"></a>
 ## 使用本包
 
-服务掛載於 `ctx.diorController`。每個 mutation 都要求 exact live Agent 與 durable root Session compare-and-set revision。Controller 不建立 worktree、不 merge、不修改 core task graph，也不會 implicit retry。
+服务掛載於 `ctx.diorController`。每個 mutation 都要求 exact live Agent 與 durable root Session compare-and-set revision。Controller 不 merge、不修改 core task graph，也不會 implicit retry。
+
+在 dispatch **mutating** node 的 attempt 之前，controller 會以該 run 的 repository、作為 base ref 的 target branch，以及新 attempt 的 ordinal 呼叫 `ctx.diorWorktreeManager.create`，並把得到的 `{ path, branch }` 記錄在該 attempt 上。因此每個 attempt 都在自己的隔離 worktree 與自己的 task branch 上工作；retry 會在下一個 ordinal 取得全新的 worktree，而不會沿用前一次可能已弄髒的樹（AC-011、tech-spec §2f）。Non-mutating node 為唯讀，不會取得 worktree。建立失敗或被拒絕時，run 會以 `verification-failure` block 且不 dispatch 任何工作，因此在無法隔離時 run 絕不會改動 primary checkout。該 worktree path 也會以 `worktreePath` 傳給 node runner，因此該 attempt 的 leader 與它啟動的每個 child 都在這棵隔離的樹裡執行，而非 ambient workspace。
+
+被 reject 的 attempt 其 worktree 刻意**不**刪除：attempt chain 是 append-only，而該樹正是這次 attempt 做了什麼的 durable evidence。移除某個 worktree 是 operator 透過 manager 自己的 `cleanup` 進行的動作，本 package 從不呼叫它。
 
 控制介面包括 `view`、`updateNodeProfile`、`configureVerification`、`startNode`、`retryNode`、`approveNode`、`requestChanges`、`blockNode`、`cancelNode` 與 CAS-based `reconcile`。只有 core run ready，且 exact Team task 仍為 current、pending、ready 時才能啟動 node。Readiness 只有一個 authority：Team board 的 `ready` flag，其語意正是「所有 blocker 皆已 completed」；`startNode` 會在信任該 flag 前，先確認 board 仍與 GraphSpec edges 一致。啟動會 claim task、取得 bounded 且具 source attribution 的 memory recall，將該 untrusted text 放入 node objective，再交給 `ctx.diorNodeRunner` 執行一次 bounded attempt。
 
@@ -78,9 +82,11 @@ Candidate list/create/accept/reject 呼叫是 log-only Session mutation；它們
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- Package 假設 deployment 會組合 Dior core、Team、node runner、memory、worktree verifier、Goal 與 Session services。缺少服務時會回傳 bounded business error，不會宣稱成功。
+- Package 假設 deployment 會組合 Dior core、Team、node runner、memory、worktree manager、worktree verifier、Goal 與 Session services。缺少服務時會回傳 bounded business error，不會宣稱成功。
 - Controller state 是 durable，但 live Team/Goal facts 會在 mutation 時重新讀取並 CAS-check；外部 stale update 必須使用新的 view 重試。
-- Automatic worktree creation、merge、repair 與 automatic node retry 刻意延後到未來明確 capability。
+- Merge、repair 與 automatic node retry 刻意延後到未來明確 capability。
+- 本 package 不會移除已建立的 worktree，因此長時間執行的 run 會為每個 mutating attempt 累積一個目錄。回收它們是 operator 透過 `ctx.diorWorktreeManager.cleanup` 進行的動作。
+- Worktree 隔離現已涵蓋執行本身：controller 會把 mutating attempt 的 worktree 以 node run 的 `worktreePath` 傳出，node runner 則在該目錄啟動 leader 與每個 workflow child。此約束是 child process 的 working directory，而非 kernel 強制的邊界，因此取得 worktree 之外絕對路徑的 tool 仍可觸及該處；限制它的仍是 deployment 自身的 provider permissions。
 - Budget 計量以 live service instance 為範圍：`maxWallClockMs` 與 `maxTotalTokens` 會在 plugin reload 時重新起算，因此它們限制的是單一 process 對某個 run 的視角，而非其完整的 durable 歷史。
 - Browser Remote surface 由 `./remote` 產生；它排除 Host-only `AbortSignal`，並回傳已 sanitize 的 business-error envelope。
 

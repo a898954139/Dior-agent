@@ -23,12 +23,15 @@ import {
   failureFor,
   leaderText,
   parseDshWorkflow,
+  resolveDispatchProvider,
+  resolveProviderDispatch,
   resolveRequest,
 } from './validation.ts'
 import { digestJson, digestText } from './json.ts'
 import type { ResolvedConfig, ResolvedNodeRunRequest } from './validation.ts'
 import type {
   Config,
+  DiorProviderDispatchRule,
   DiorNodeRunChange,
   DiorNodeRunHandle,
   DiorNodeRunProjection,
@@ -65,11 +68,20 @@ export {
   parseDshWorkflow,
   resolveBounds,
   resolveConfig,
+  resolveDispatchProvider,
   resolveProfile,
+  resolveProviderDispatch,
   resolveRequest,
+  resolveWorktreePath,
 } from './validation.ts'
 export { boundedJsonSnapshot, digestJson, digestText } from './json.ts'
-export type { DshWorkflow, ResolvedConfig, ResolvedNodeRunRequest } from './validation.ts'
+export type {
+  DshWorkflow,
+  ResolvedConfig,
+  ResolvedNodeRunRequest,
+  ResolvedProviderDispatch,
+  ResolvedProviderDispatchEntry,
+} from './validation.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -161,7 +173,7 @@ function leaderPrompt(request: ResolvedNodeRunRequest): string {
     'Do not use tools or inspect the filesystem; generate the workflow directly from this complete contract.',
     'The script runs inside an async function with globals agent(prompt, opts?), parallel(thunks), pipeline(items, ...stages), phase(title), log(message), and args.',
     'The script may start several children and synthesize their outputs; every child inherits this node\'s provider, model, and reasoning effort.',
-    'Never write provider, model, or reasoningEffort anywhere in the script; a script naming one of them is rejected and no workflow runs.',
+    'Never set provider, model, or reasoningEffort on agent(); the run rejects any child that is given one, however the option is written, and the workflow then fails.',
     'agent() resolves to child text or null on child failure. The workflow must return exactly { decision, summary }, where decision is pass, changes_requested, or blocked.',
     'Never copy unbounded child output into summary; retain at most 512 characters of actionable child feedback.',
     'A minimal valid script is:',
@@ -173,6 +185,17 @@ function leaderPrompt(request: ResolvedNodeRunRequest): string {
     `Input artifact references: ${artifacts}`,
   ].join('\n')
 }
+
+/**
+ * One (provider kind, duty) pair and the registered provider serving it. A
+ * deployment lists only the pairs its graphs reach; a pair a run does need but
+ * no rule names fails closed at dispatch.
+ */
+const PROVIDER_DISPATCH_RULE: z<DiorProviderDispatchRule> = z.object({
+  kind: z.union(['claude-code', 'codex', 'deepseek'] as const).required(),
+  duty: z.union(['read-only', 'write'] as const).required(),
+  provider: z.string().min(1).required(),
+})
 
 /** Service dependencies are looked up at each operation so stale service handles cannot survive HMR. */
 interface Dependencies {
@@ -199,6 +222,7 @@ export class DiorNodeRunnerService extends TypertRemoteService {
     maxWorkflowItems: z.number().step(1).min(1).default(DEFAULT_LIMITS.maxWorkflowItems),
     maxTotalAgents: z.number().step(1).min(1).default(DEFAULT_LIMITS.maxTotalAgents),
     disposalTimeoutMs: z.number().step(1).min(1).default(DEFAULT_LIMITS.disposalTimeoutMs),
+    providerDispatch: z.array(PROVIDER_DISPATCH_RULE),
   })
 
   private readonly config: ResolvedConfig
@@ -313,10 +337,10 @@ export class DiorNodeRunnerService extends TypertRemoteService {
   private resolveConfig(config: Config): ResolvedConfig {
     const merged = { ...DEFAULT_LIMITS, ...config }
     const keys = Object.keys(config)
-    if (keys.some(key => !(key in DEFAULT_LIMITS))) {
+    if (keys.some(key => !(key in DEFAULT_LIMITS) && key !== 'providerDispatch')) {
       throw new DiorNodeRunError('Dior node runner config contains an unknown field', 'DIOR_PHASE_INVALID_CONFIG')
     }
-    const values = {} as ResolvedConfig
+    const values = {} as Record<keyof typeof DEFAULT_LIMITS, number>
     for (const key of Object.keys(DEFAULT_LIMITS) as (keyof typeof DEFAULT_LIMITS)[]) {
       const value = merged[key]
       if (!Number.isSafeInteger(value) || value < 1 || value > HARD_LIMITS[key]) {
@@ -324,7 +348,7 @@ export class DiorNodeRunnerService extends TypertRemoteService {
       }
       values[key] = value
     }
-    return values
+    return { ...values, providerDispatch: resolveProviderDispatch(config.providerDispatch) }
   }
 
   /** Resolve optional runtime services, preserving a typed NOT_READY denial. */
@@ -429,11 +453,21 @@ export class DiorNodeRunnerService extends TypertRemoteService {
     let cleanupFailure: unknown
     try {
       this.assertNotAborted(run.controller.signal)
-      const leader = await dependencies.subagents.start(run.request.profile.provider, {
+      // The profile names a provider KIND; the deployment map names which
+      // registered provider serves that kind under this node's duty, so an
+      // audit and an implementation on the same kind can carry different
+      // permissions. The leader and every workflow child resolve the same one.
+      const provider = resolveDispatchProvider(
+        this.config.providerDispatch,
+        run.request.profile.provider,
+        NODE_CONTRACTS[run.request.kind].duty,
+      )
+      const leader = await dependencies.subagents.start(provider, {
         label: `dior-${run.request.kind}-leader`,
         prompt: [{ type: 'text', text: leaderPrompt(run.request) }],
         parent: run.agent,
         signal: run.controller.signal,
+        ...run.request.worktreePath === undefined ? {} : { cwd: run.request.worktreePath },
         agentOptions: {
           model: run.request.profile.model,
           reasoningEffort: ReasoningEffortId(run.request.profile.reasoningEffort),
@@ -455,9 +489,15 @@ export class DiorNodeRunnerService extends TypertRemoteService {
         meta: workflow.meta,
         script: workflow.script,
         args: workflow.args,
-        subagentProvider: run.request.profile.provider,
+        subagentProvider: provider,
         subagentModel: run.request.profile.model,
         subagentReasoningEffort: ReasoningEffortId(run.request.profile.reasoningEffort),
+        ...run.request.worktreePath === undefined ? {} : { subagentCwd: run.request.worktreePath },
+        // The node profile is the single route for this node and every child
+        // under it. The engine enforces that against each resolved `agent()`
+        // options object, which is the only place a computed or spread route
+        // key is visible.
+        childRouteLocked: true,
         maxTotalAgents: run.request.bounds.maxTotalAgents,
         parent: run.agent,
         signal: run.controller.signal,

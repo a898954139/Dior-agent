@@ -18,7 +18,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { GatewayFailure } from './errors.ts'
 import { parseStatusPaths, runGit, singleLine } from './git.ts'
-import { renderCommitMessage, renderPullRequestBody, runTrailer } from './commit-message.ts'
+import { renderCommitMessage, renderPullRequestBody, runTrailer, RUN_TRAILER_KEY } from './commit-message.ts'
 import { throwIfAborted } from './lifecycle.ts'
 import type { ResolvedConfig } from './validation.ts'
 import type {
@@ -86,8 +86,8 @@ export async function observeWorktree(
 /**
  * Create this run's auto-commit, or report the one a prior attempt already made.
  *
- * The probe searches the current branch for a commit carrying this run and
- * attempt's `Dior-Run` trailer. When one exists the operation is a no-op: a
+ * The probe searches the current branch for a commit whose `Dior-Run` trailer
+ * carries this run and attempt. When one exists the operation is a no-op: a
  * restart between the flushed intent and the act must not produce a second
  * commit of the same work.
  *
@@ -110,7 +110,7 @@ export async function performCommit(
   const trailer = runTrailer(request.runId, request.attemptId)
   const observation = await observeWorktree(ctx, request.worktreePath, request.expectedPaths, signal, config)
 
-  const existing = await findTrailerCommit(ctx, request.worktreePath, trailer, signal, config)
+  const existing = await findTrailerCommit(ctx, request.worktreePath, request.runId, request.attemptId, signal, config)
   if (existing !== null) {
     const message = await readCommitMessage(ctx, request.worktreePath, existing, signal, config)
     return { commit: existing, message, alreadyPresent: true, observation }
@@ -161,26 +161,48 @@ export async function performCommit(
   return { commit: created, message: written, alreadyPresent: false, observation }
 }
 
-/** Search the current branch for a commit carrying one exact run trailer. */
+/**
+ * Search the current branch for a commit whose `Dior-Run` TRAILER carries this
+ * run and attempt.
+ *
+ * The match is positional, not textual. `--grep` alone accepts the trailer text
+ * anywhere in a message, so a commit whose prose body spelled a later attempt's
+ * trailer would answer that attempt's probe and make it skip a commit it never
+ * made. `%(trailers:key=…)` reports only what git parses as a trailer in the
+ * message's trailing block, so a mid-body line yields nothing.
+ *
+ * `--grep` stays as the walk filter: candidates are few, and each is then
+ * confirmed by its parsed trailer value.
+ */
 async function findTrailerCommit(
   ctx: Context,
   worktreePath: string,
-  trailer: string,
+  runId: string,
+  attemptId: string,
   signal: AbortSignal,
   config: ResolvedConfig,
 ): Promise<string | null> {
-  // `--fixed-strings` keeps the trailer a literal, and `--max-count=1` bounds
-  // the walk. An unborn branch makes rev-list fail, which is "no such commit".
+  const trailer = runTrailer(runId, attemptId)
+  // `--fixed-strings` keeps the trailer a literal. An unborn branch makes log
+  // fail, which is "no such commit".
   const result = await runGit(ctx, worktreePath, [
-    'rev-list',
-    '--max-count=1',
+    'log',
     '--fixed-strings',
     `--grep=${trailer}`,
+    `--format=%H %(trailers:key=${RUN_TRAILER_KEY},valueonly,separator=%x2C)`,
     'HEAD',
   ], signal, config, true)
   if (result.outcome.exitCode !== 0 || result.outcome.signal !== null) return null
-  const value = result.stdout.trim()
-  return value.length === 0 ? null : singleLine(result, 'rev-list --grep', config)
+  const wanted = `${runId}/${attemptId}`
+  for (const line of result.stdout.split('\n')) {
+    const separator = line.indexOf(' ')
+    if (separator === -1) continue
+    const commit = line.slice(0, separator)
+    // A commit may carry several trailers under this key; only an exact value
+    // among them identifies this attempt.
+    if (line.slice(separator + 1).split(',').some(value => value.trim() === wanted)) return commit
+  }
+  return null
 }
 
 /** Read one commit's exact raw message body. */

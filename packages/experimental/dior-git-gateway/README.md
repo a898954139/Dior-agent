@@ -65,7 +65,7 @@ const verified = await ctx.diorGitGateway.verifyTests({
 
 `command` is an argv array, never a shell string. Element 0 is an exact absolute executable path, checked for the executable bit before the spawn and again immediately before it; nothing is resolved through `PATH` and no element is ever interpreted by a shell.
 
-The result carries `receipt`, the `observation` the gateway made, and bounded `failures`. A request that never produced an observation returns `receipt: null`, so a caller can never read "could not verify" as "verified as passing".
+The result carries `receipt`, the `observation` the gateway made, and bounded `failures`. `observation.stdout`/`stderr` are redacted the same way a failure diagnostic is, so a test command that prints a credential does not leak it. A request that never produced an observation returns `receipt: null`, so a caller can never read "could not verify" as "verified as passing".
 
 <a id="the-contradiction-rule"></a>
 ## The contradiction rule
@@ -120,11 +120,13 @@ Each mutation writes a `dior/git` intent, then asks whether the mutation already
 
 | Operation | Probe | Recovery when the probe finds it |
 |---|---|---|
-| `commit` | a commit on this branch carrying `Dior-Run: <runId>/<attemptId>` | reports it, creates nothing, `alreadyPresent: true` |
+| `commit` | a commit on this branch whose parsed **trailer** is `Dior-Run: <runId>/<attemptId>` | reports it, creates nothing, `alreadyPresent: true` |
 | `push` | the remote ref already standing at the local head | sends nothing, `alreadyPresent: true` |
 | `createPullRequest` | an open request from this branch, via the transport | returns its URL, opens nothing |
 
 The commit probe runs *before* the allowlist check on purpose. A crash after the commit can leave later, unrelated work in the tree, and a recovered commit must still be recognized rather than rejected for a dirty path it never staged.
+
+The commit probe matches the trailer positionally, never as message text. `--grep` narrows the walk, but a candidate counts only when git parses `Dior-Run: <runId>/<attemptId>` as a trailer of that commit — so prose that merely spells the line cannot make an attempt skip a commit it never made. Validation closes the same gap at the writing end: a body paragraph containing a `Dior-Run:` line is rejected.
 
 <a id="security-triggers"></a>
 ## Security triggers

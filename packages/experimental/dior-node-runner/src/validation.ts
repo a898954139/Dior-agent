@@ -1,12 +1,14 @@
 /** Validation and model-boundary helpers for one Dior node attempt. */
 
 import { randomUUID } from 'node:crypto'
+import { isAbsolute } from 'node:path'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { WorkflowMeta, WorkflowPhase } from '@deepseek-ai/dsh-workflow'
 import { DiorNodeId } from '@deepseek-ai/dsh-experimental-dior-contracts'
-import type { DiorNodeKind } from '@deepseek-ai/dsh-experimental-dior-contracts'
+import type { DiorContractProvider, DiorNodeKind } from '@deepseek-ai/dsh-experimental-dior-contracts'
 import { DiorNodeRunError } from './error.ts'
 import { nodeKinds } from './contracts.ts'
+import type { DiorNodeDuty } from './contracts.ts'
 import { boundedJsonSnapshot, digestJson, utf8Size } from './json.ts'
 import type {
   Config,
@@ -50,9 +52,116 @@ const HARD_LIMITS = {
   disposalTimeoutMs: 60_000,
 } as const
 
+/** Maximum characters accepted in one registered subagent provider name. */
+const MAX_PROVIDER_NAME_LENGTH = 256
+
 /** Config after direct-constructor validation. */
 export type ResolvedConfig = {
   -readonly [Key in keyof typeof DEFAULT_LIMITS]: number
+} & {
+  /** Validated dispatch map, or undefined when the deployment supplies none. */
+  readonly providerDispatch: ResolvedProviderDispatch | undefined
+}
+
+/**
+ * Registered subagent provider names for one provider kind, keyed by the duty
+ * the executing node's contract imposes.
+ */
+export type ResolvedProviderDispatchEntry = {
+  readonly [Duty in DiorNodeDuty]?: string
+}
+
+/** Validated provider dispatch map, keyed by profile provider kind. */
+export type ResolvedProviderDispatch = {
+  readonly [Kind in DiorContractProvider]?: ResolvedProviderDispatchEntry
+}
+
+/** The closed provider vocabulary a node profile may name. */
+const PROVIDER_KINDS: readonly DiorContractProvider[] = ['claude-code', 'codex', 'deepseek']
+
+/** The closed duty vocabulary a node contract may impose. */
+const DUTIES: readonly DiorNodeDuty[] = ['read-only', 'write']
+
+/**
+ * Validate the deployment's provider dispatch rules at load. Values are checked
+ * here; which (kind, duty) pairs a run actually needs is unknowable at load, so
+ * a missing pair fails at dispatch instead ({@link resolveDispatchProvider}).
+ * @param value - unknown `providerDispatch` config field.
+ * @returns the validated map, or undefined when no rule is supplied.
+ */
+export function resolveProviderDispatch(value: unknown): ResolvedProviderDispatch | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) throw new DiorNodeRunError('Dior providerDispatch must be an array of rules', 'DIOR_PHASE_INVALID_CONFIG')
+  // An empty list states no routing decision, so it means the same as an absent
+  // one: the identity default applies rather than every dispatch failing
+  // closed. schemastery defaults an omitted array field to `[]`, so this is
+  // also how an unconfigured deployment arrives here.
+  if (value.length === 0) return undefined
+  const result: { [Kind in DiorContractProvider]?: { [Duty in DiorNodeDuty]?: string } } = {}
+  for (const [index, rule] of value.entries()) {
+    if (!isRecord(rule)) throw new DiorNodeRunError(`Dior providerDispatch[${index}] must be a record`, 'DIOR_PHASE_INVALID_CONFIG')
+    if (Object.keys(rule).some(key => !['duty', 'kind', 'provider'].includes(key))) {
+      throw new DiorNodeRunError(`Dior providerDispatch[${index}] contains an unknown field`, 'DIOR_PHASE_INVALID_CONFIG')
+    }
+    const kind = rule['kind']
+    if (typeof kind !== 'string' || !PROVIDER_KINDS.includes(kind as DiorContractProvider)) {
+      throw new DiorNodeRunError(`Dior providerDispatch[${index}].kind is not a known provider kind`, 'DIOR_PHASE_INVALID_CONFIG')
+    }
+    const duty = rule['duty']
+    if (typeof duty !== 'string' || !DUTIES.includes(duty as DiorNodeDuty)) {
+      throw new DiorNodeRunError(`Dior providerDispatch[${index}].duty is not a known node duty`, 'DIOR_PHASE_INVALID_CONFIG')
+    }
+    const provider = rule['provider']
+    if (typeof provider !== 'string' || provider.trim().length === 0 || provider.trim() !== provider || provider.length > MAX_PROVIDER_NAME_LENGTH) {
+      throw new DiorNodeRunError(
+        `Dior providerDispatch[${index}].provider must be a non-empty normalized provider name`,
+        'DIOR_PHASE_INVALID_CONFIG',
+      )
+    }
+    const entry = result[kind as DiorContractProvider] ?? {}
+    if (entry[duty as DiorNodeDuty] !== undefined) {
+      throw new DiorNodeRunError(
+        `Dior providerDispatch names ${kind} ${duty} more than once`,
+        'DIOR_PHASE_INVALID_CONFIG',
+      )
+    }
+    entry[duty as DiorNodeDuty] = provider
+    result[kind as DiorContractProvider] = entry
+  }
+  return result
+}
+
+/**
+ * Resolve the registered subagent provider name one node attempt dispatches to.
+ *
+ * Configured rules are authoritative and fail closed: a needed (kind, duty)
+ * pair no rule names is an error, never a silent fall back to the kind name,
+ * because a deployment that routes `codex` write to a write-capable provider
+ * and lists no read-only rule must not run an audit under write permissions.
+ *
+ * With no rules configured — absent, or an empty list — the kind name IS the
+ * provider name. That identity default keeps a deployment that registers its
+ * providers under the kind vocabulary, and every direct-construction test,
+ * working without restating the mapping.
+ * @param dispatch - the validated deployment map, or undefined when unconfigured.
+ * @param provider - the node profile's provider kind.
+ * @param duty - the executing node kind's contract duty.
+ * @returns the registered subagent provider name to start.
+ */
+export function resolveDispatchProvider(
+  dispatch: ResolvedProviderDispatch | undefined,
+  provider: DiorContractProvider,
+  duty: DiorNodeDuty,
+): string {
+  if (dispatch === undefined) return provider
+  const name = dispatch[provider]?.[duty]
+  if (name === undefined) {
+    throw new DiorNodeRunError(
+      `Dior providerDispatch has no ${duty} provider for ${provider}`,
+      'DIOR_PHASE_PROVIDER_UNMAPPED',
+    )
+  }
+  return name
 }
 
 /** Validated detached request used by the asynchronous run owner. */
@@ -66,6 +175,8 @@ export interface ResolvedNodeRunRequest {
   readonly profile: DiorProviderProfileSnapshot
   readonly artifactRefs: readonly DiorInputArtifactRef[]
   readonly bounds: DiorResolvedNodeRunBounds
+  /** Absolute working directory every child of this attempt is confined to, when the caller isolates one. */
+  readonly worktreePath?: string
   readonly signal?: AbortSignal
 }
 
@@ -125,16 +236,16 @@ function strictKeys(value: Record<string, unknown>, allowed: readonly string[], 
 export function resolveConfig(config: Config = {}): ResolvedConfig {
   if (!isRecord(config)) throw new DiorNodeRunError('Dior node runner config must be a record', 'DIOR_PHASE_INVALID_CONFIG')
   const keys = Object.keys(config)
-  const allowed = Object.keys(DEFAULT_LIMITS)
+  const allowed = [...Object.keys(DEFAULT_LIMITS), 'providerDispatch']
   if (keys.some(key => !allowed.includes(key))) {
     throw new DiorNodeRunError('Dior node runner config contains an unknown field', 'DIOR_PHASE_INVALID_CONFIG')
   }
   const result = {} as Record<keyof typeof DEFAULT_LIMITS, number>
-  for (const key of allowed as (keyof typeof DEFAULT_LIMITS)[]) {
+  for (const key of Object.keys(DEFAULT_LIMITS) as (keyof typeof DEFAULT_LIMITS)[]) {
     const value = config[key] ?? DEFAULT_LIMITS[key]
     result[key] = positiveLimit(value, key, HARD_LIMITS[key])
   }
-  return result
+  return { ...result, providerDispatch: resolveProviderDispatch(config['providerDispatch']) }
 }
 
 /**
@@ -214,6 +325,27 @@ export function resolveArtifactRefs(value: unknown, config: ResolvedConfig): rea
 }
 
 /**
+ * Validate the optional attempt worktree the node's children are confined to.
+ * The path must be absolute because it becomes a child process working
+ * directory; a relative one would be re-anchored to the harness launch
+ * directory and silently escape the isolation the caller asked for. Existence
+ * is checked by the subagent provider at its own start, the earliest point that
+ * can distinguish a missing directory from a racing removal.
+ * @param value - unknown `worktreePath` input.
+ * @returns the absolute path when supplied, otherwise undefined.
+ */
+export function resolveWorktreePath(value: unknown): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string' || value.trim().length === 0 || value.trim() !== value) {
+    throw new DiorNodeRunError('Dior worktreePath must be a non-empty normalized string', 'DIOR_PHASE_INVALID_INPUT')
+  }
+  if (!isAbsolute(value)) {
+    throw new DiorNodeRunError('Dior worktreePath must be an absolute path', 'DIOR_PHASE_INVALID_INPUT')
+  }
+  return value
+}
+
+/**
  * Validate the optional AbortSignal shape at the operation boundary.
  * @param value - unknown signal input.
  * @returns AbortSignal when supplied, otherwise undefined.
@@ -236,7 +368,7 @@ export function resolveSignal(value: unknown): AbortSignal | undefined {
  */
 export function resolveRequest(request: DiorNodeRunRequest, config: ResolvedConfig): ResolvedNodeRunRequest {
   if (!isRecord(request)) throw new DiorNodeRunError('Dior node run request must be a record', 'DIOR_PHASE_INVALID_INPUT')
-  strictKeys(request, ['artifactRefs', 'attemptId', 'bounds', 'instructions', 'kind', 'nodeId', 'objective', 'profile', 'signal', 'taskId'], 'Dior node run request')
+  strictKeys(request, ['artifactRefs', 'attemptId', 'bounds', 'instructions', 'kind', 'nodeId', 'objective', 'profile', 'signal', 'taskId', 'worktreePath'], 'Dior node run request')
   const kind: unknown = request['kind']
   if (typeof kind !== 'string' || !nodeKinds().includes(kind as DiorNodeKind)) {
     throw new DiorNodeRunError('Dior node kind is invalid', 'DIOR_PHASE_INVALID_INPUT')
@@ -253,6 +385,7 @@ export function resolveRequest(request: DiorNodeRunRequest, config: ResolvedConf
   const profile = resolveProfile(request['profile'], config)
   const artifactRefs = resolveArtifactRefs(request['artifactRefs'], config)
   const bounds = resolveBounds(request['bounds'], config)
+  const worktreePath = resolveWorktreePath(request['worktreePath'])
   const signal = resolveSignal(request['signal'])
   return {
     nodeId,
@@ -264,6 +397,7 @@ export function resolveRequest(request: DiorNodeRunRequest, config: ResolvedConf
     profile: structuredClone(profile),
     artifactRefs: structuredClone(artifactRefs),
     bounds,
+    ...worktreePath === undefined ? {} : { worktreePath },
     ...signal === undefined ? {} : { signal },
   }
 }
@@ -297,19 +431,22 @@ export interface DshWorkflow {
 /**
  * Route options the generated script may never set. `agent()` accepts them
  * (`SUPPORTED_AGENT_OPTIONS` in dsh-workflow-worker-thread), so a script that
- * names one could give a child a different provider, model, or effort than the
+ * sets one could give a child a different provider, model, or effort than the
  * node's profile. Every child inherits the node's single route instead.
  */
 export const FORBIDDEN_AGENT_OPTIONS: readonly string[] = ['provider', 'model', 'reasoningEffort']
 
 /**
- * Reject a script that names a route option in `agent()` option position.
+ * Reject a script whose source text names a route option in `agent()` option
+ * position, so an obviously non-conforming leader output fails before a worker
+ * is spawned.
  *
- * The script is untrusted source text evaluated later inside the worker, so
- * this is a lexical check over the whole body: any occurrence of a forbidden
- * key used as an object key or assigned property rejects the run. That refuses
- * some scripts that would not in fact override a route — the node's route is
- * an invariant, and a leader has no reason to write these names at all.
+ * This is a fast-path courtesy, NOT the route guarantee. The script runs
+ * verbatim inside the worker's vm, where a key built at runtime — a computed
+ * `{[expr]: …}`, a unicode escape, a spread — carries no matching source text
+ * and passes this check. The guarantee is the `childRouteLocked` start request
+ * the run is published with: the worker rejects a route option in the RESOLVED
+ * `agent()` options object however its key was written.
  * @param script - generated workflow body.
  */
 function assertNoRouteOverride(script: string): void {

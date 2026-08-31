@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
 import { LocalGitGateway } from '../src/index.ts'
-import { parseStatusPaths, safeGitEnv, singleLine, transportEnv, validateConfiguredExecutable } from '../src/git.ts'
+import { parseStatusPaths, safeGitEnv, safeTestEnv, singleLine, transportEnv, validateConfiguredExecutable } from '../src/git.ts'
 import { GatewayFailure } from '../src/errors.ts'
 import { GitGatewayInputError, resolveConfig, validateCommitRequest, validatePushRequest } from '../src/validation.ts'
 import type { CommandResult } from '../src/git.ts'
@@ -221,5 +221,31 @@ describe('the Git child environment', () => {
 
   it('tombstones the redirection family even with an empty ambient environment', () => {
     expect(safeGitEnv('/usr/bin/git', {}).GIT_DIR).toBeUndefined()
+  })
+})
+
+describe('the declared test-command child environment', () => {
+  it('drops Git redirection, config injection, and DIOR_ credential-shaped names while keeping PATH', () => {
+    const env = safeTestEnv({
+      GIT_CONFIG_PARAMETERS: 'injected',
+      GIT_SSH_COMMAND: 'ssh -i /stolen/key',
+      DIOR_CODEX_HOME: '/secret/codex-home',
+      PATH: '/usr/bin:/bin',
+      UNRELATED: 'kept',
+    })
+
+    expect(env.GIT_CONFIG_PARAMETERS).toBeUndefined()
+    expect(env.GIT_SSH_COMMAND).toBeUndefined()
+    expect(env.DIOR_CODEX_HOME).toBeUndefined()
+    expect(env.PATH).toBe('/usr/bin:/bin')
+    expect(env.UNRELATED).toBe('kept')
+  })
+
+  it('drops credential-shaped names via the shared scrub pattern', () => {
+    const env = safeTestEnv({ AWS_ACCESS_KEY_ID: 'AKIA...', DSH_SESSION_ID: 'abc', PATH: '/usr/bin' })
+
+    expect(env.AWS_ACCESS_KEY_ID).toBeUndefined()
+    expect(env.DSH_SESSION_ID).toBeUndefined()
+    expect(env.PATH).toBe('/usr/bin')
   })
 })

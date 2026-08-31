@@ -22,6 +22,7 @@ import {
   type Mock,
   vi,
 } from 'vitest'
+import { tmpdir } from 'node:os'
 import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import type { InvariantInstaller } from '@deepseek-ai/dsh-invariants'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
@@ -876,6 +877,21 @@ describe('task admission and package contracts', () => {
     expect(errorCause(warn.mock.calls[0]?.[1] as unknown)?.message)
       .toContain('relative/SECRET_TOKEN')
 
+    // A per-request cwd replaces the parent workspace for this one child, and
+    // is validated on the same terms — a relative one is refused without the
+    // path reaching the caller.
+    expect(ctx.subagents.getProvider('claude-diagnostic')?.capabilities.cwd).toBe(true)
+    const invalidRequestCwd = ctx.subagents.start('claude-diagnostic', {
+      ...request(),
+      parent: invalidCwdParent,
+      cwd: 'relative/REQUEST_SECRET',
+    })
+    await expect(invalidRequestCwd)
+      .rejects.toThrow(expectedFailureDiagnostic('query-start', 'unknown'))
+    await expect(invalidRequestCwd).rejects.not.toThrow('REQUEST_SECRET')
+    expect(queryMock).not.toHaveBeenCalled()
+    warn.mockClear()
+
     const invalidCwdAbort = new AbortController()
     invalidCwdAbort.abort(new Error('cancel invalid cwd startup'))
     await expect(ctx.subagents.start('claude-diagnostic', {
@@ -958,6 +974,29 @@ describe('task admission and package contracts', () => {
     await install(new Context(), (message) => { throw new Error(message) })
     expect(invariant.name).toBe('subagent-claude-code-invariant')
     expect(invariant.inject).toEqual(['invariants'])
+  })
+})
+
+describe('per-request working directory', () => {
+  it('starts the child in the requested directory instead of the parent workspace', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SubagentRuntime)
+    await ctx.plugin(LocalSubprocessRuntime)
+    await ctx.plugin(claudeCode, {
+      providerName: 'claude-confined',
+      env: { ANTHROPIC_API_KEY: 'fake-key' },
+    })
+
+    // The spawn beyond this point needs a real CLI, which the unit suite has
+    // no business providing; the assertion is that the requested directory —
+    // not the parent's process.cwd() workspace — is what the SDK was given.
+    await ctx.subagents.start('claude-confined', {
+      ...request(),
+      cwd: tmpdir(),
+    }).catch(() => undefined)
+    expect(queryMock.mock.calls[0]?.[0].options.cwd).toBe(tmpdir())
+    expect(queryMock.mock.calls[0]?.[0].options.cwd).not.toBe(process.cwd())
+    await ctx.fiber.dispose()
   })
 })
 

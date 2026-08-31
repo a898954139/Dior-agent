@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-08-31-dior-node-kind-execution.md
-2026-08-31-dior-node-kind-execution.md: 67abf73bf8f8945c234a1bfd63731a41e13c1749
-2026-08-31-dior-node-kind-execution.zh.md: e7b6c670cc9cf5802447606d6427a4df4d7be581
+2026-08-31-dior-node-kind-execution.md: 349ae880f245c2359eb8d40ae55573f5bafb458a
+2026-08-31-dior-node-kind-execution.zh.md: b1de45326376d1ed8ba263f76922af034051ddbf

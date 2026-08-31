@@ -3,7 +3,8 @@
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TeamTaskId } from '@deepseek-ai/dsh-experimental-agent-team'
-import type { DiorNodeId, DiorNodeKind } from '@deepseek-ai/dsh-experimental-dior-contracts'
+import type { DiorContractProvider, DiorNodeId, DiorNodeKind } from '@deepseek-ai/dsh-experimental-dior-contracts'
+import type { DiorNodeDuty } from './contracts.ts'
 import type { DiorProviderProfileSnapshot as CoreDiorProviderProfileSnapshot } from '@deepseek-ai/dsh-experimental-dior-agent/types'
 
 /** One provider snapshot captured by the core coordinator for a node. */
@@ -57,6 +58,14 @@ export interface DiorNodeRunRequest {
   readonly profile: DiorProviderProfileSnapshot
   readonly artifactRefs?: readonly DiorInputArtifactRef[]
   readonly bounds?: DiorNodeRunBounds
+  /**
+   * Absolute working directory the leader and every workflow child of this
+   * attempt run in. A caller that isolates a mutating node passes the attempt's
+   * own worktree so the children edit only that checkout; omitting it leaves
+   * the children in the root session's ambient workspace, which is the
+   * read-only stance for a non-mutating node.
+   */
+  readonly worktreePath?: string
   readonly signal?: AbortSignal
 }
 
@@ -172,6 +181,26 @@ export interface Config {
   readonly maxTotalAgents?: number
   /** Maximum milliseconds allowed for service-owned disposal. */
   readonly disposalTimeoutMs?: number
+  /**
+   * Which registered subagent provider serves each (provider kind, node duty)
+   * pair. The profile's provider is a contract vocabulary (`claude-code`,
+   * `codex`, `deepseek`), not a registry name, and one kind needs two
+   * registrations when its read-only and write duties must run under different
+   * permissions — an audit under a read-only Codex, an implementation under a
+   * writing one. A non-empty list fails closed on a pair it omits; an empty or
+   * absent list makes the kind name the provider name.
+   */
+  readonly providerDispatch?: DiorProviderDispatchRule[]
+}
+
+/** One (provider kind, duty) pair and the registered provider serving it. */
+export interface DiorProviderDispatchRule {
+  /** Provider kind a node profile names. */
+  readonly kind: DiorContractProvider
+  /** Node-contract duty this rule serves. */
+  readonly duty: DiorNodeDuty
+  /** Registered subagent provider started for the pair. */
+  readonly provider: string
 }
 
 declare module '@deepseek-ai/dsh-session/types' {

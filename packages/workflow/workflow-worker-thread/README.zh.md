@@ -45,7 +45,7 @@ kind: "package-reference"
 | `syncTimeoutMs` | `5000` | 脚本最初同步片段的 VM 超时时间，单位为毫秒。 |
 | `disposeGraceMs` | `5000` | 强制结算与终止 worker 前的期限；同时约束 `dispose()`。 |
 
-负责该引擎的消费方可以为一次运行设置 `WorkflowStartRequest.subagentProvider`、`subagentModel`、`subagentReasoningEffort` 与 `maxTotalAgents`——这是引擎级策略，不是脚本钩子；普通 `workflow` 工具不会设置这些字段，单次运行的子 agent 总数上限可以降低、但绝不能提高已配置的上限。生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-workflow-worker-thread)是每个受支持字段的穷尽式真源。
+负责该引擎的消费方可以为一次运行设置 `WorkflowStartRequest.subagentProvider`、`subagentModel`、`subagentReasoningEffort`、`subagentCwd`、`childRouteLocked` 与 `maxTotalAgents`——这是引擎级策略，不是脚本钩子；普通 `workflow` 工具不会设置这些字段，单次运行的子 agent 总数上限可以降低、但绝不能提高已配置的上限。在 `childRouteLocked` 之下，worker 会以 fatal `UNSUPPORTED_OPTION` 拒绝已解析的 `agent()` options 中的 `provider`、`model` 或 `reasoningEffort`，因此该次 run 会失败，而不会启动一个偏离调用方 route 的子 agent；由于该检查读取的是已具体化的 options 对象，computed、escape 或 spread 写法的 key 都无法绕过。`subagentCwd` 必须是规范化的绝对路径，并让本次 run 的每个 child 都在该目录启动；worker 的 `agent()` 词汇中根本没有工作目录选项，因此脚本写出该选项只会让那次调用失败，而不会改变其 child 的位置。生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-workflow-worker-thread)是每个受支持字段的穷尽式真源。
 
 ### 运行会得到什么
 

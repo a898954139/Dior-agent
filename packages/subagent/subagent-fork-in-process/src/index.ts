@@ -66,6 +66,9 @@ class ForkInProcessProvider implements SubagentProvider {
     depthLimit: true,
     toolFilter: true,
     persona: true,
+    // An in-process child runs in the host process's own working directory,
+    // which this provider cannot vary per child.
+    cwd: false,
   }
   // Context contract: a forked child IS seeded with the parent's completed-turn prefix.
   readonly inheritsParentContext = true

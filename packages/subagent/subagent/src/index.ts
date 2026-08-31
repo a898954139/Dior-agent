@@ -558,6 +558,7 @@ export class SubagentRuntime extends TypertRemoteService {
       || request.maxDepth !== undefined
       || request.toolFilter !== undefined
       || request.persona !== undefined
+      || request.cwd !== undefined
     // Bare starts retain a product provider's canonical pre-abort message;
     // option-bearing starts must not let validation mask cancellation.
     if (request.signal.aborted && hasStartOptions) request.signal.throwIfAborted()
@@ -650,6 +651,7 @@ export class SubagentRuntime extends TypertRemoteService {
       { when: request.maxDepth !== undefined, cap: 'depthLimit' },
       { when: request.toolFilter !== undefined, cap: 'toolFilter' },
       { when: request.persona !== undefined, cap: 'persona' },
+      { when: request.cwd !== undefined, cap: 'cwd' },
     ]
     for (const { when, cap } of needs) {
       if (when && !provider.capabilities[cap]) {

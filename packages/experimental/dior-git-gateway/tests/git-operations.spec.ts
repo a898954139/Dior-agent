@@ -272,6 +272,55 @@ describe('commit is probe-then-act, never blind retry', () => {
     expect(recovered.commit).toBe(first.commit)
   })
 
+  it('a commit whose BODY spells another attempt trailer does not satisfy that attempt probe', async () => {
+    const { work } = await makeRepo()
+    const gateway = await makeGateway()
+    // A commit the gateway did not render, whose prose body carries a line
+    // reading as attempt-2's trailer while its real trailer names attempt-1.
+    await writeFile(join(work, 'forged.txt'), 'forged\n')
+    git(work, 'add', 'forged.txt')
+    git(work, 'commit', '--message', [
+      'feat(gateway): forged body',
+      '',
+      `body prose\n${RUN_TRAILER_KEY}: run-1/attempt-2\nmore prose`,
+      '',
+      `${RUN_TRAILER_KEY}: run-1/attempt-1`,
+    ].join('\n'))
+    const forged = git(work, 'rev-parse', 'HEAD').trim()
+    await stageableChange(work)
+
+    const result = await gateway.commit(commitRequest(work, {
+      attemptId: 'attempt-2' as GitCommitRequest['attemptId'],
+    }))
+
+    expect(result.ok).toBe(true)
+    expect(result.alreadyPresent).toBe(false)
+    expect(result.commit).not.toBe(forged)
+    expect(result.message ?? '').toContain(`${RUN_TRAILER_KEY}: run-1/attempt-2`)
+  })
+
+  it('a genuine trailer still satisfies the probe on a commit that also names an attempt mid-body', async () => {
+    const { work } = await makeRepo()
+    const gateway = await makeGateway()
+    await writeFile(join(work, 'forged.txt'), 'forged\n')
+    git(work, 'add', 'forged.txt')
+    git(work, 'commit', '--message', [
+      'feat(gateway): forged body',
+      '',
+      `body prose\n${RUN_TRAILER_KEY}: run-1/attempt-2\nmore prose`,
+      '',
+      `${RUN_TRAILER_KEY}: run-1/attempt-1`,
+    ].join('\n'))
+    const genuine = git(work, 'rev-parse', 'HEAD').trim()
+    await stageableChange(work)
+
+    const result = await gateway.commit(commitRequest(work))
+
+    expect(result.ok).toBe(true)
+    expect(result.alreadyPresent).toBe(true)
+    expect(result.commit).toBe(genuine)
+  })
+
   it('treats a different attempt as a different mutation', async () => {
     const { work } = await makeRepo()
     await stageableChange(work)

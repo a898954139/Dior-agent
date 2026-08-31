@@ -71,6 +71,8 @@ class Core extends Service {
       nodes: this.graph.nodes.map(item => ({ nodeId: item.id, ...this.omitNodeTask ? {} : { taskId: `task-${item.id}` } })),
       ...this.showGoalCurrent ? { goalCurrent: { id: 'goal-1', revision: 1, phase: 'active' } } : {},
       taskCurrent: [],
+      repository: '/workspace',
+      targetBranch: 'main',
     }
   }
 }
@@ -284,6 +286,40 @@ class Verifier extends Service {
   constructor(ctx: Context) { super(ctx, 'diorWorktreeVerifier') }
 }
 
+interface FakeCreateRequest {
+  readonly repo: { readonly repositoryPath: string; readonly repoIdentity: string }
+  readonly baseRef: string
+  readonly runId: string
+  readonly attemptOrdinal: number
+  readonly signal?: AbortSignal
+}
+
+interface FakeCreateResult {
+  readonly ok: boolean
+  readonly identity: { readonly worktreePath: string; readonly branch: string } | null
+  readonly failures: readonly { readonly code: string; readonly message: string }[]
+}
+
+class WorktreeManager extends Service {
+  readonly creates: FakeCreateRequest[] = []
+  /** Overrides the derived success result when set. */
+  next: FakeCreateResult | undefined
+  throwOnCreate = false
+  constructor(ctx: Context) { super(ctx, 'diorWorktreeManager') }
+  async create(request: FakeCreateRequest): Promise<FakeCreateResult> {
+    if (this.throwOnCreate) throw new Error('worktree manager exploded')
+    this.creates.push(request)
+    return this.next ?? {
+      ok: true,
+      identity: {
+        worktreePath: `/worktrees/${request.runId}-attempt-${request.attemptOrdinal}`,
+        branch: `dior/task/${request.runId}/attempt-${request.attemptOrdinal}`,
+      },
+      failures: [],
+    }
+  }
+}
+
 interface Harness {
   readonly ctx: Context
   readonly agent: Agent
@@ -294,6 +330,7 @@ interface Harness {
   readonly verifier: Verifier
   readonly core: Core
   readonly goals: Goals
+  readonly worktrees: WorktreeManager
 }
 
 function seedTasks(teams: Teams, graph: GraphSpec): void {
@@ -326,6 +363,7 @@ async function harness(config: ControllerConfig = {}, graph: GraphSpec = LINEAR)
   await ctx.plugin(NodeRunner)
   await ctx.plugin(Verifier)
   await ctx.plugin(GitGateway)
+  await ctx.plugin(WorktreeManager)
   await ctx.plugin(Controller, config)
   const session = ctx.sessions.create(SessionId('controller-root'))
   const agent = { id: session.id, session } as Agent
@@ -344,6 +382,7 @@ async function harness(config: ControllerConfig = {}, graph: GraphSpec = LINEAR)
     verifier: ctx.get('diorWorktreeVerifier') as unknown as Verifier,
     core,
     goals: ctx.get('goals') as unknown as Goals,
+    worktrees: ctx.get('diorWorktreeManager') as unknown as WorktreeManager,
   }
 }
 
@@ -355,6 +394,7 @@ interface BareOptions {
   readonly verifier: boolean
   readonly goals: boolean
   readonly gateway?: boolean
+  readonly worktrees?: boolean
 }
 
 async function bareHarness(options: BareOptions): Promise<{ ctx: Context; agent: Agent; session: Session }> {
@@ -370,6 +410,7 @@ async function bareHarness(options: BareOptions): Promise<{ ctx: Context; agent:
   if (options.memory) await ctx.plugin(Memory)
   if (options.runner) await ctx.plugin(NodeRunner)
   if (options.verifier) await ctx.plugin(Verifier)
+  if (options.worktrees !== false) await ctx.plugin(WorktreeManager)
   if (options.gateway !== false) await ctx.plugin(GitGateway)
   await ctx.plugin(Controller)
   const session = ctx.sessions.create(SessionId('bare-root'))
@@ -431,6 +472,23 @@ describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
     expect(test.runner.starts[0]?.['kind']).toBe('plan')
     expect(test.runner.starts[0]?.['instructions']).toBe('instructions for plan')
     expect(test.ctx.sessionProjections.snapshot(test.session).values.diorController).toMatchObject({ rootSessionId: test.agent.id })
+  })
+
+  it('confines a mutating node to its own attempt worktree and leaves read-only nodes ambient', async () => {
+    const test = await harness()
+    const revision = await runNodes(test, ['plan'])
+    const view = await test.ctx.diorController.startNode(test.agent, {
+      nodeId: 'execute' as never,
+      expectedRevision: revision,
+    })
+    const [planStart, executeStart] = test.runner.starts
+    // `plan` is read-only: it reads the ambient workspace and names no
+    // directory, while `execute` is confined to the worktree its attempt
+    // created, so its edits cannot reach the primary checkout.
+    expect(planStart).not.toHaveProperty('worktreePath')
+    const executeWorktree = view.nodes.find(item => item.id === 'execute')?.attempts.at(-1)?.worktree?.path
+    expect(typeof executeWorktree).toBe('string')
+    expect(executeStart?.['worktreePath']).toBe(executeWorktree)
   })
 
   it('appends one attempt per start and keeps the run running until the graph completes', async () => {
@@ -2285,6 +2343,28 @@ describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
     expect(after?.push).toEqual({ ref: 'refs/hea', remoteHead: 'z'.repeat(8) })
   })
 
+  it('accepts an https pull-request URL and rejects an unsafe scheme as null', async () => {
+    const test = await harness()
+    await test.ctx.diorController.startNode(test.agent, request)
+    test.session.append('dior/git', {
+      version: 1, phase: 'outcome', ok: true, url: 'https://example.invalid/pr/1',
+      intent: { kind: 'pr_create', idempotencyKey: 'k1', nodeId: 'execute', attemptId: 'attempt-1' },
+    } as never)
+    expect(test.ctx.diorController.view(test.agent)?.gitEvidence.pullRequest).toEqual({ url: 'https://example.invalid/pr/1' })
+
+    for (const unsafe of ['javascript:alert(1)', 'http://example.invalid/pr/2', 'data:text/html,<script>alert(1)</script>']) {
+      const other = await harness()
+      await other.ctx.diorController.startNode(other.agent, request)
+      other.session.append('dior/git', {
+        version: 1, phase: 'outcome', ok: true, url: unsafe,
+        intent: { kind: 'pr_create', idempotencyKey: 'k1', nodeId: 'execute', attemptId: 'attempt-1' },
+      } as never)
+      // A non-https URL contributes nothing rather than seating an unsafe href, matching the
+      // projection's existing malformed-record stance (fail closed, no throw).
+      expect(other.ctx.diorController.view(other.agent)?.gitEvidence.pullRequest).toBeNull()
+    }
+  })
+
   it('records a host_verify receipt on both a passing and a failing gate', async () => {
     const test = await harness()
     const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
@@ -2416,6 +2496,113 @@ describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
     expect(view.receipts?.find(item => item.kind === 'test')?.failureCodes).toContain('command-not-executable')
   })
 
+  it('creates exactly one fresh worktree for a mutating node and none for a read-only one', async () => {
+    const test = await harness()
+    await runNodes(test, ['plan', 'execute'])
+    // `plan` is read-only, so only `execute` asked for isolation.
+    expect(test.worktrees.creates).toHaveLength(1)
+    expect(test.worktrees.creates[0]).toMatchObject({
+      repo: { repositoryPath: '/workspace', repoIdentity: '/workspace/.git' },
+      baseRef: 'main',
+      runId: 'dior-run-1',
+      attemptOrdinal: 1,
+    })
+    // The attempt's own cancellation reaches the manager, so a stopped node
+    // does not leave a half-created worktree behind.
+    expect(test.worktrees.creates[0]?.signal).toBeInstanceOf(AbortSignal)
+    const view = test.ctx.diorController.view(test.agent)
+    expect(view?.nodes.find(item => item.id === 'plan')?.attempts.at(-1)?.worktree).toBeUndefined()
+    expect(view?.nodes.find(item => item.id === 'execute')?.attempts.at(-1)?.worktree).toEqual({
+      path: '/worktrees/dior-run-1-attempt-1',
+      branch: 'dior/task/dior-run-1/attempt-1',
+    })
+  })
+
+  it('gives a retried mutating attempt a new worktree at the next ordinal', async () => {
+    const test = await harness()
+    // The review rejects, which rewinds `execute` to pending for a second attempt.
+    test.runner.plans.set('review', { status: 'completed', value: { decision: 'changes_requested', summary: 'redo the work' } })
+    const revision = await runNodes(test, ['plan', 'execute', 'review'])
+    await test.ctx.diorController.startNode(test.agent, { nodeId: 'execute' as never, expectedRevision: revision })
+    expect(test.worktrees.creates.map(request => request.attemptOrdinal)).toEqual([1, 2])
+    const attempts = test.ctx.diorController.view(test.agent)?.nodes.find(item => item.id === 'execute')?.attempts ?? []
+    expect(attempts).toHaveLength(2)
+    // The rejected attempt keeps its own worktree; the retry never reuses it.
+    expect(attempts[0]?.worktree?.path).toBe('/worktrees/dior-run-1-attempt-1')
+    expect(attempts[1]?.worktree?.path).toBe('/worktrees/dior-run-1-attempt-2')
+  })
+
+  it('blocks the run when a mutating attempt cannot be isolated', async () => {
+    const test = await harness()
+    test.worktrees.next = { ok: false, identity: null, failures: [{ code: 'branch-already-exists', message: 'branch exists' }] }
+    const revision = await runNodes(test, ['plan'])
+    const error = await test.ctx.diorController.startNode(test.agent, { nodeId: 'execute' as never, expectedRevision: revision })
+      .catch((caught: unknown) => caught) as { code?: string; message?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_WORKTREE_FAILED')
+    expect(error.message).toContain('branch-already-exists')
+    // Nothing was dispatched against the primary checkout, and the run is blocked.
+    expect(test.runner.starts.filter(start => start['nodeId'] === 'execute')).toHaveLength(0)
+    const view = test.ctx.diorController.view(test.agent)
+    expect(view?.runState).toBe('blocked')
+    expect(view?.blockedReason).toBe('verification-failure')
+    expect(view?.nodes.find(item => item.id === 'execute')?.status).toBe('failed')
+  })
+
+  it('blocks the run when the worktree manager throws or reports no reason', async () => {
+    const thrown = await harness()
+    thrown.worktrees.throwOnCreate = true
+    const thrownRevision = await runNodes(thrown, ['plan'])
+    const thrownError = await thrown.ctx.diorController.startNode(thrown.agent, { nodeId: 'execute' as never, expectedRevision: thrownRevision })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(thrownError.code).toBe('DIOR_CONTROLLER_WORKTREE_FAILED')
+    expect(thrown.ctx.diorController.view(thrown.agent)?.runState).toBe('blocked')
+
+    // A refusal carrying no failure code still blocks rather than proceeding.
+    const silent = await harness()
+    silent.worktrees.next = { ok: false, identity: null, failures: [] }
+    const silentRevision = await runNodes(silent, ['plan'])
+    const silentError = await silent.ctx.diorController.startNode(silent.agent, { nodeId: 'execute' as never, expectedRevision: silentRevision })
+      .catch((caught: unknown) => caught) as { code?: string; message?: string }
+    expect(silentError.code).toBe('DIOR_CONTROLLER_WORKTREE_FAILED')
+    expect(silentError.message).toContain('no worktree was created')
+  })
+
+  it('fails declared test re-derivation closed when the producer recorded no worktree', async () => {
+    const test = await harness()
+    const gateway = test.ctx.get('diorGitGateway') as unknown as GitGateway
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification: withTests })
+    const revision = await runNodes(test, ['plan', 'execute', 'review'], configured.revision)
+    // Replay a durable state whose producing attempt predates isolation, which
+    // is what a log written before AC-011 looks like.
+    const durable = foldDiorController(test.agent.id, test.session.events)!
+    test.session.append('dior/control', {
+      version: 1,
+      run: {
+        ...durable,
+        revision: durable.revision + 1,
+        nodes: durable.nodes.map(item => item.id !== 'execute'
+          ? item
+          : { ...item, attempts: item.attempts.map(({ worktree: _worktree, ...rest }) => rest) }),
+      },
+    } as never)
+    const view = await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision + 1 })
+    // No command was sent, and the missing tree is the recorded reason.
+    expect(gateway.requests).toHaveLength(0)
+    expect(view.receipts?.find(item => item.kind === 'test')?.failureCodes).toEqual(['producer-worktree-missing'])
+    expect(view.runState).toBe('blocked')
+    expect(view.blockedReason).toBe('verification-failure')
+  })
+
+  it('fails a mutating start closed when the worktree manager is unavailable', async () => {
+    const bare = await bareHarness({ core: true, teams: true, memory: true, runner: true, verifier: true, goals: true, worktrees: false })
+    const controller = bare.ctx.diorController
+    const revision = (await controller.startNode(bare.agent, { nodeId: 'plan' as never, expectedRevision: 0 })).revision
+    const error = await controller.startNode(bare.agent, { nodeId: 'execute' as never, expectedRevision: revision })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_NOT_READY')
+    expect((bare.ctx.get('diorNodeRunner') as unknown as NodeRunner).starts.filter(start => start['nodeId'] === 'execute')).toHaveLength(0)
+  })
+
   it('carries the producer claim verbatim from its durable decision', async () => {
     // The claim is read from the producer's own recorded decision, never asserted
     // separately, so it always describes the work the receipt judges.
@@ -2428,8 +2615,14 @@ describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
     await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
     const sent = gateway.requests.at(-1)
     expect(sent?.claim).toEqual({ passed: true })
+    // The tests are re-derived in the worktree the producing attempt actually
+    // wrote in, not the configured path, so the receipt judges that attempt's
+    // own tree (AC-011).
+    expect(sent?.worktreePath).toBe(
+      test.ctx.diorController.view(test.agent)?.nodes.find(item => item.id === 'execute')?.attempts.at(-1)?.worktree?.path,
+    )
+    expect(sent?.worktreePath).not.toBe(withTests.worktreePath)
     // The rest of the request is taken verbatim from the declared spec.
-    expect(sent?.worktreePath).toBe(withTests.worktreePath)
     expect(sent?.repoIdentity).toBe(withTests.expected.repoIdentity)
     expect(sent?.branch).toBe(withTests.expected.branch)
     expect(sent?.head).toBe(withTests.expected.head)

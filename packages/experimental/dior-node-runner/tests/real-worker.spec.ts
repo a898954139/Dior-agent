@@ -15,6 +15,9 @@ import * as PhaseRunnerInvariant from '../src/invariant.ts'
 import PhaseRunner from '../src/index.ts'
 import type { DiorNodeRunRequest } from '../src/types.ts'
 
+/** The leader body the default provider hands back for a run. */
+const FAN_OUT_SCRIPT = "const values = await parallel([() => agent('first'), () => agent('second')]); return { values }"
+
 class ScriptedProvider implements SubagentProvider {
   readonly name = 'claude-code'
   readonly capabilities: SubagentCapabilities = {
@@ -22,17 +25,19 @@ class ScriptedProvider implements SubagentProvider {
     outputSchema: false,
     depthLimit: false,
     toolFilter: false,
-    persona: false,
+    persona: false, cwd: false,
   }
   readonly inheritsParentContext = false
   starts = 0
+
+  constructor(private readonly script: string = FAN_OUT_SCRIPT) {}
 
   async start(_request: ResolvedSubagentStartRequest): Promise<SubagentRun> {
     this.starts += 1
     const output = this.starts === 1
       ? JSON.stringify({
         meta: { name: 'dynamic-phase', description: 'fan out phase work' },
-        script: "const values = await parallel([() => agent('first'), () => agent('second')]); return { values }",
+        script: this.script,
         args: { marker: 'real-worker' },
       })
       : `child-${this.starts - 1}`
@@ -45,7 +50,7 @@ class ScriptedProvider implements SubagentProvider {
   }
 }
 
-async function mount(): Promise<{ readonly ctx: Context; readonly parent: ReturnType<AgentLoop['create']>; readonly provider: ScriptedProvider }> {
+async function mount(script?: string): Promise<{ readonly ctx: Context; readonly parent: ReturnType<AgentLoop['create']>; readonly provider: ScriptedProvider }> {
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx)
   await ctx.plugin(InvariantRegistry)
@@ -55,7 +60,7 @@ async function mount(): Promise<{ readonly ctx: Context; readonly parent: Return
   await ctx.plugin(PhaseRunnerInvariant)
   await ctx.plugin(AgentLoop, { agents: [] })
   await ctx.plugin(SubagentRuntime)
-  const provider = new ScriptedProvider()
+  const provider = script === undefined ? new ScriptedProvider() : new ScriptedProvider(script)
   ctx.subagents.registerProvider(provider)
   await ctx.plugin(WorkerThreadWorkflowEngine, { provider: 'claude-code' })
   await ctx.plugin(PhaseRunner, { maxLeaderOutputBytes: 65_536 })
@@ -83,6 +88,36 @@ describe('Dior node runner with a real worker-thread WorkflowEngine', () => {
     expect(result.value).toEqual({ values: ['child-1', 'child-2'] })
     expect(provider.starts).toBe(3)
     expect(ctx.diorNodeRunner.view(parent)[0]?.workflowRunId).toBe(String(result.run.workflowRunId))
+    await handle.dispose()
+    await ctx.fiber.dispose()
+  })
+
+  it.each([
+    ['a computed key', "return await agent('first', { ['mod' + 'el']: 'other-model' })"],
+    ['a spread bag built with a computed key', "const o = { ['prov' + 'ider']: 'codex' }; return await agent('first', { ...o })"],
+  ])('starts no child when the leader script reroutes one through %s', async (_label, script) => {
+    // The script's source text names no route option, so the node runner's
+    // lexical check passes it through; only the locked run stops it.
+    const { ctx, parent, provider } = await mount(script)
+    const handle = await ctx.diorNodeRunner.start(parent, request)
+    const result = await handle.result
+
+    expect(result.run.status).toBe('failed')
+    expect(result.run.failure?.code).toBe('workflow-failed')
+    // One start: the leader itself. The rerouted child never reached a provider.
+    expect(provider.starts).toBe(1)
+    await handle.dispose()
+    await ctx.fiber.dispose()
+  })
+
+  it('rejects a literally-named route option at the lexical fast path, before any workflow runs', async () => {
+    const { ctx, parent, provider } = await mount("return await agent('first', { model: 'other-model' })")
+    const handle = await ctx.diorNodeRunner.start(parent, request)
+    const result = await handle.result
+
+    expect(result.run.status).toBe('failed')
+    expect(result.run.failure?.code).toBe('route-override')
+    expect(provider.starts).toBe(1)
     await handle.dispose()
     await ctx.fiber.dispose()
   })

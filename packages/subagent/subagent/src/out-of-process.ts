@@ -51,7 +51,7 @@ function normalizeSubagentDiagnostic(result: SubagentResult): SubagentResult {
 /**
  * The default capability advertisement for an out-of-process backend: NONE.
  * Use this frozen baseline when a child process cannot honor parent-enforced
- * start features (`agentOptions`/`outputSchema`/`maxDepth`/`toolFilter`/`persona`).
+ * start features (`agentOptions`/`outputSchema`/`maxDepth`/`toolFilter`/`persona`/`cwd`).
  * A concrete backend may spread this baseline and enable individual
  * capabilities when its wire adapter can truthfully enforce them; the service
  * rejects every request needing a capability that remains false before
@@ -63,6 +63,7 @@ export const NO_START_CAPABILITIES: SubagentCapabilities = Object.freeze({
   depthLimit: false,
   toolFilter: false,
   persona: false,
+  cwd: false,
 })
 
 /**
@@ -135,19 +136,29 @@ export function validateConfiguredCwd(prefix: string, cwd: string | undefined): 
 }
 
 /**
- * Resolve the child's working directory at start: the deployment override
- * when configured (already validated at load), else the parent session's
- * workspace cwd (validated here, its earliest resolvable point). Fails loud
- * when neither exists — falling back to the harness process cwd would
- * silently bind the child to the server's launch directory instead of the
+ * Resolve the child's working directory at start, most specific first: the
+ * per-request `cwd` when the caller confines this one child, else the
+ * deployment override when configured (already validated at load), else the
+ * parent session's workspace cwd (validated here, its earliest resolvable
+ * point). Fails loud when none exists — falling back to the harness process cwd
+ * would silently bind the child to the server's launch directory instead of the
  * delegating session's workspace (one server process serves many sessions,
  * each with its own cwd).
  * @param prefix - the consuming plugin's diagnostic prefix.
  * @param configured - the load-validated override, or `undefined`.
  * @param parentCwd - the delegating parent session's workspace cwd, if any.
+ * @param requested - the per-request working directory, if the caller supplied one.
  * @returns the absolute child working directory.
  */
-export function resolveChildCwd(prefix: string, configured: string | undefined, parentCwd: string | undefined): string {
+export function resolveChildCwd(
+  prefix: string,
+  configured: string | undefined,
+  parentCwd: string | undefined,
+  requested?: string | undefined,
+): string {
+  // A request cwd arrives per start and so was never load-validated; check it
+  // here, before the process boundary turns a bad path into a spawn ENOENT.
+  if (requested !== undefined) return assertUsableCwd(prefix, 'request cwd', requested)
   if (configured !== undefined) return configured
   if (parentCwd === undefined) {
     throw new Error(`${prefix}: no working directory for the child — configure \`cwd\` or delegate from a parent session that has one`)

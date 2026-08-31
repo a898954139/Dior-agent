@@ -8,7 +8,7 @@ import type { DiorProviderProfileSnapshot } from '@deepseek-ai/dsh-experimental-
 import WorkflowEngine from '@deepseek-ai/dsh-workflow'
 import type { WorkflowRun, WorkflowStartRequest } from '@deepseek-ai/dsh-workflow'
 import PhaseRunner, { DiorNodeRunnerService } from '../src/index.ts'
-import type { DiorNodeRunRequest } from '../src/types.ts'
+import type { Config, DiorNodeRunRequest } from '../src/types.ts'
 
 class Agents extends Service {
   readonly values = new Map<string, Agent>()
@@ -114,7 +114,7 @@ interface Harness {
   readonly phaseFiber: Awaited<ReturnType<Context['plugin']>>
 }
 
-async function harness(withProjection = false): Promise<Harness> {
+async function harness(withProjection = false, config: Config = {}): Promise<Harness> {
   const ctx = new Context()
   await ctx.plugin(SessionStore)
   ctx.on('session/flush', () => undefined)
@@ -122,7 +122,7 @@ async function harness(withProjection = false): Promise<Harness> {
   await ctx.plugin(Subagents)
   await ctx.plugin(Workflows)
   if (withProjection) await ctx.plugin(SessionProjectionRegistry)
-  const phaseFiber = await ctx.plugin(PhaseRunner)
+  const phaseFiber = await ctx.plugin(PhaseRunner, config)
   const session = ctx.sessions.create(SessionId(`phase-runner-${Math.random()}`))
   const agent = { id: session.id, session } as Agent
   ;(ctx.get('agents') as unknown as Agents).values.set(agent.id, agent)
@@ -169,7 +169,8 @@ describe('@deepseek-ai/dsh-experimental-dior-node-runner', () => {
     expect(leaderPrompt.text).toContain('const child = await agent(')
     expect(leaderPrompt.text).toContain("return { decision: 'pass', summary:")
     expect(leaderPrompt.text).toContain('retain at most 512 characters of actionable child feedback')
-    expect(leaderPrompt.text).toContain('Never write provider, model, or reasoningEffort anywhere in the script')
+    expect(leaderPrompt.text).toContain('Never set provider, model, or reasoningEffort on agent()')
+    expect(leaderPrompt.text).toContain('however the option is written')
     expect(leaderPrompt.text).toContain('may start several children and synthesize their outputs')
     expect(test.workflows.starts[0]).toMatchObject({
       subagentProvider: 'claude-code',
@@ -177,6 +178,7 @@ describe('@deepseek-ai/dsh-experimental-dior-node-runner', () => {
       subagentReasoningEffort: 'high',
       parent: test.agent,
       maxTotalAgents: request.bounds?.maxTotalAgents ?? 64,
+      childRouteLocked: true,
     })
     expect(test.session.events.filter(event => event.type === 'dior/node-run')).toHaveLength(2)
     const end = test.session.events.at(-1)
@@ -189,6 +191,60 @@ describe('@deepseek-ai/dsh-experimental-dior-node-runner', () => {
     await handle.dispose()
     expect(test.subagents.disposals[0]).toHaveBeenCalledOnce()
     expect(test.workflows.disposals[0]).toHaveBeenCalledOnce()
+  })
+
+  it('dispatches a kind to the duty-specific registered provider for both the leader and the workflow', async () => {
+    const providerDispatch: Config['providerDispatch'] = [
+      { kind: 'codex', duty: 'read-only', provider: 'dior-codex-audit' },
+      { kind: 'codex', duty: 'write', provider: 'dior-codex' },
+    ]
+    const audit = await harness(false, { providerDispatch })
+    contexts.push(audit.ctx)
+    const codexProfile = { ...profile, provider: 'codex' as const }
+    await (await audit.ctx.diorNodeRunner.start(audit.agent, {
+      ...request, kind: 'audit', profile: codexProfile,
+    })).result
+    expect(audit.subagents.starts[0]?.name).toBe('dior-codex-audit')
+    expect(audit.workflows.starts[0]?.subagentProvider).toBe('dior-codex-audit')
+
+    const execute = await harness(false, { providerDispatch })
+    contexts.push(execute.ctx)
+    await (await execute.ctx.diorNodeRunner.start(execute.agent, {
+      ...request, kind: 'execute', profile: codexProfile,
+    })).result
+    expect(execute.subagents.starts[0]?.name).toBe('dior-codex')
+    expect(execute.workflows.starts[0]?.subagentProvider).toBe('dior-codex')
+  })
+
+  it('fails a node whose (kind, duty) pair the configured map does not name, before any provider start', async () => {
+    const test = await harness(false, {
+      providerDispatch: [{ kind: 'codex', duty: 'read-only', provider: 'dior-codex-audit' }],
+    })
+    contexts.push(test.ctx)
+    const result = await (await test.ctx.diorNodeRunner.start(test.agent, {
+      ...request, kind: 'execute', profile: { ...profile, provider: 'codex' },
+    })).result
+    expect(result.run.status).toBe('failed')
+    expect(test.subagents.starts).toHaveLength(0)
+    expect(test.workflows.starts).toHaveLength(0)
+  })
+
+  it('confines the leader and the workflow children to the attempt worktree when one is supplied', async () => {
+    const test = await harness()
+    contexts.push(test.ctx)
+    await (await test.ctx.diorNodeRunner.start(test.agent, {
+      ...request, kind: 'execute', worktreePath: '/tmp/dior-attempt-worktree',
+    })).result
+    expect(test.subagents.starts[0]?.request.cwd).toBe('/tmp/dior-attempt-worktree')
+    expect(test.workflows.starts[0]?.subagentCwd).toBe('/tmp/dior-attempt-worktree')
+  })
+
+  it('leaves a node with no worktree in the ambient workspace', async () => {
+    const test = await harness()
+    contexts.push(test.ctx)
+    await (await test.ctx.diorNodeRunner.start(test.agent, request)).result
+    expect(test.subagents.starts[0]?.request).not.toHaveProperty('cwd')
+    expect(test.workflows.starts[0]).not.toHaveProperty('subagentCwd')
   })
 
   it('rejects a script naming provider, model, or reasoningEffort and starts no workflow', async () => {

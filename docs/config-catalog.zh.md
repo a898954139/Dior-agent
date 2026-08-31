@@ -821,10 +821,35 @@ export interface Config {
   readonly maxTotalAgents?: number
   /** Maximum milliseconds allowed for service-owned disposal. */
   readonly disposalTimeoutMs?: number
+  /**
+   * Which registered subagent provider serves each (provider kind, node duty)
+   * pair. The profile's provider is a contract vocabulary (`claude-code`,
+   * `codex`, `deepseek`), not a registry name, and one kind needs two
+   * registrations when its read-only and write duties must run under different
+   * permissions — an audit under a read-only Codex, an implementation under a
+   * writing one. A non-empty list fails closed on a pair it omits; an empty or
+   * absent list makes the kind name the provider name.
+   */
+  readonly providerDispatch?: DiorProviderDispatchRule[]
 }
+
+/** One (provider kind, duty) pair and the registered provider serving it. */
+export interface DiorProviderDispatchRule {
+  /** Provider kind a node profile names. */
+  readonly kind: DiorContractProvider
+  /** Node-contract duty this rule serves. */
+  readonly duty: DiorNodeDuty
+  /** Registered subagent provider started for the pair. */
+  readonly provider: string
+}
+
+/** Whether a node kind may modify the worktree it runs against. */
+export type DiorNodeDuty = 'read-only' | 'write'
 ```
 
-来源：[`packages/experimental/dior-node-runner/src/types.ts:148`](../packages/experimental/dior-node-runner/src/types.ts)
+依赖：[`DiorContractProvider`](../packages/experimental/dior-contracts/src/index.ts)
+
+来源：[`packages/experimental/dior-node-runner/src/types.ts:157`](../packages/experimental/dior-node-runner/src/types.ts)
 
 <a id="deepseek-aidsh-experimental-dior-worktree-manager"></a>
 

@@ -118,8 +118,24 @@
     - id: dior-agent
       name: '@deepseek-ai/dsh-experimental-dior-agent'
 
+    # Hand-copied from dior-agent-profile/cordis.patch.yml: a node profile names
+    # a provider KIND, and this map names which registered provider serves it
+    # under the executing node's duty. Codex splits read-only (audit/review) from
+    # write (`execute`); dior-claude forbids the edit tools, so it serves
+    # read-only duties only and a write node routed to claude-code fails closed.
     - id: dior-node-runner
       name: '@deepseek-ai/dsh-experimental-dior-node-runner'
+      config:
+        providerDispatch:
+          - kind: claude-code
+            duty: read-only
+            provider: dior-claude
+          - kind: codex
+            duty: read-only
+            provider: dior-codex-audit
+          - kind: codex
+            duty: write
+            provider: dior-codex
 
     - id: dior-controller
       name: '@deepseek-ai/dsh-experimental-dior-controller'

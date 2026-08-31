@@ -71,8 +71,28 @@
     - id: dior-agent
       name: '@deepseek-ai/dsh-experimental-dior-agent'
 
+    # A node profile names a provider KIND; this map names which registered
+    # provider above serves that kind under the executing node's duty. Codex
+    # splits: an audit or review runs on the permissionMode `never` provider,
+    # while `execute` — the only writing kind — runs on the approving one. The
+    # Claude provider forbids Edit/Write/NotebookEdit, so it serves read-only
+    # duties only; a graph that routes `execute` to claude-code fails closed at
+    # dispatch rather than silently running a write node that cannot write.
+    # deepseek is unmapped for the same reason: no deepseek subagent provider is
+    # registered here.
     - id: dior-node-runner
       name: '@deepseek-ai/dsh-experimental-dior-node-runner'
+      config:
+        providerDispatch:
+          - kind: claude-code
+            duty: read-only
+            provider: dior-claude
+          - kind: codex
+            duty: read-only
+            provider: dior-codex-audit
+          - kind: codex
+            duty: write
+            provider: dior-codex
 
     - id: dior-controller
       name: '@deepseek-ai/dsh-experimental-dior-controller'

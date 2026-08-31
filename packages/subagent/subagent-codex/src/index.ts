@@ -73,6 +73,9 @@ const CODEX_START_CAPABILITIES: SubagentCapabilities = Object.freeze({
   ...NO_START_CAPABILITIES,
   agentOptions: true,
   supportedAgentOptions: CODEX_SUPPORTED_AGENT_OPTIONS,
+  // The app-server takes the thread's working directory per start, so a
+  // per-request cwd is honoured exactly, not approximated.
+  cwd: true,
 })
 
 /** Resolve request route overrides without silently dropping unsupported fields. */
@@ -130,7 +133,7 @@ class CodexProvider implements SubagentProvider {
     }
     const options = resolveAgentOptions(request.agentOptions, this.config)
     const parentCwd = request.parent.session.header.cwd
-    if (parentCwd === undefined) {
+    if (request.cwd === undefined && parentCwd === undefined) {
       throw new Error(
         'subagent-codex: no working directory for the child — delegate from a parent session that has one',
       )
@@ -141,6 +144,7 @@ class CodexProvider implements SubagentProvider {
         'subagent-codex',
         undefined,
         parentCwd,
+        request.cwd,
       )
     } catch (error: unknown) {
       throw codexStartupFailure(error)

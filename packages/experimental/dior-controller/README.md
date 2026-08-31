@@ -1,5 +1,5 @@
 ---
-description: "Private Dior-agent control plane coordinating the core run, Goal, Agent Teams task DAG, node runner, bounded memory recall, and worktree verifier."
+description: "Private Dior-agent control plane coordinating the core run, Goal, Agent Teams task DAG, node runner, bounded memory recall, per-attempt worktree isolation, and worktree verifier."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@deepseek-ai/dsh-experimental-dior-controller` is the private experimental control plane for Dior-agent. It is the sole consumer that coordinates the already-owned Dior core run, Goal, Agent Teams task DAG, node runner, bounded memory recall, and read-only worktree verifier. It drives the immutable GraphSpec the core run materialized: every node kind, dependency edge, and rejection route comes from that graph, never from a fixed phase sequence.
+`@deepseek-ai/dsh-experimental-dior-controller` is the private experimental control plane for Dior-agent. It is the sole consumer that coordinates the already-owned Dior core run, Goal, Agent Teams task DAG, node runner, bounded memory recall, per-attempt worktree isolation, and read-only worktree verifier. It drives the immutable GraphSpec the core run materialized: every node kind, dependency edge, and rejection route comes from that graph, never from a fixed phase sequence.
 
 ## Table of Contents
 
@@ -23,7 +23,11 @@ English | [中文](README.zh.md)
 <a id="use-this-package"></a>
 ## Use this package
 
-The service is mounted at `ctx.diorController`. Every mutation uses the exact live Agent and a durable root-Session compare-and-set revision. The controller does not create worktrees, merge changes, mutate the core task graph, or retry implicitly.
+The service is mounted at `ctx.diorController`. Every mutation uses the exact live Agent and a durable root-Session compare-and-set revision. The controller merges no changes, mutates no core task graph, and retries nothing implicitly.
+
+Before dispatching a **mutating** node's attempt, the controller calls `ctx.diorWorktreeManager.create` with the run's repository, its target branch as the base ref, and the new attempt's ordinal, then records the resulting `{ path, branch }` on that attempt. Every attempt therefore works in its own isolated worktree on its own task branch, and a retry gets a fresh one at the next ordinal rather than inheriting its predecessor's possibly-dirty tree (AC-011, tech-spec §2f). Non-mutating nodes are read-only and get none. A creation that fails or is refused blocks the run with `verification-failure` and dispatches nothing, so a run never edits the primary checkout when isolation is unavailable. That worktree path is also passed to the node runner as `worktreePath`, so the attempt's leader and every child it starts run inside the isolated tree rather than the ambient workspace.
+
+A rejected attempt's worktree is deliberately **not** deleted: the attempt chain is append-only, and the tree is the durable evidence of what that attempt did. Removing one is an operator action through the manager's own `cleanup`, which this package never calls.
 
 The control surface is `view`, `updateNodeProfile`, `configureVerification`, `startNode`, `retryNode`, `approveNode`, `requestChanges`, `blockNode`, `cancelNode`, and CAS-based `reconcile`. A node can start only when the core run is ready and its exact Team task is current, pending, and ready. Readiness has one authority: the Team board's `ready` flag, which is exactly "every blocker completed"; `startNode` additionally proves the board still agrees with the GraphSpec edges before it trusts that flag. Starting claims the task, obtains the bounded source-attributed memory recall, composes that untrusted text into the node objective, and delegates one bounded attempt to `ctx.diorNodeRunner`.
 
@@ -78,9 +82,11 @@ A durable owner-mutation intent is written before each Team or Goal mutation; `r
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- The package assumes Dior core, Team, node runner, memory, worktree verifier, Goal, and Session services are composed by the deployment. Missing services return a bounded business error and do not claim success.
+- The package assumes Dior core, Team, node runner, memory, worktree manager, worktree verifier, Goal, and Session services are composed by the deployment. Missing services return a bounded business error and do not claim success.
 - Controller state is durable, but live Team/Goal facts are always re-read and CAS-checked at mutation time; a stale external update must be retried with a newly read view.
-- Automatic worktree creation, merge, repair, and automatic node retries are intentionally deferred to explicit future capabilities.
+- Merge, repair, and automatic node retries are intentionally deferred to explicit future capabilities.
+- A created worktree is never removed by this package, so a long run accumulates one directory per mutating attempt. Reclaiming them is an operator action through `ctx.diorWorktreeManager.cleanup`.
+- Worktree isolation now reaches execution: the controller passes a mutating attempt's worktree as the node run's `worktreePath`, and the node runner starts both the leader and every workflow child in that directory. The confinement is the child process working directory, not a kernel-enforced boundary, so a tool given an absolute path outside the worktree can still reach it; the deployment's own provider permissions remain the limit on that.
 - Budget accounting is per live service instance: `maxWallClockMs` and `maxTotalTokens` restart when the plugin reloads, so they bound one process's view of a run rather than its entire durable history.
 - The browser Remote surface is generated at `./remote`; it omits Host-only `AbortSignal` values and returns sanitized business-error envelopes.
 
