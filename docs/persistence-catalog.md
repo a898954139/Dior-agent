@@ -393,7 +393,7 @@ Source: [`packages/compaction/compaction/src/types.ts:33`](../packages/compactio
 'dior/control': DiorControllerChange
 ```
 
-Source: [`packages/experimental/dior-controller/src/types.ts:378`](../packages/experimental/dior-controller/src/types.ts)
+Source: [`packages/experimental/dior-controller/src/types.ts:385`](../packages/experimental/dior-controller/src/types.ts)
 
 <a id="diorgit--log-only"></a>
 

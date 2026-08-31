@@ -178,6 +178,7 @@ interface FakeNodePlan {
   readonly leaderRunId?: string
   readonly workflowRunId?: string
   readonly usage?: { readonly totalTokens?: number }
+  readonly failure?: { readonly code: string; readonly message: string }
 }
 
 interface FakeNodeResult {
@@ -191,6 +192,7 @@ interface FakeNodeResult {
     readonly leaderRunId?: string
     readonly workflowRunId?: string
     readonly usage?: { readonly totalTokens?: number }
+    readonly failure?: { readonly code: string; readonly message: string }
   }
   readonly value?: unknown
 }
@@ -230,6 +232,7 @@ class NodeRunner extends Service {
       ...plan.leaderRunId === undefined ? {} : { leaderRunId: plan.leaderRunId },
       ...plan.workflowRunId === undefined ? {} : { workflowRunId: plan.workflowRunId },
       ...plan.usage === undefined ? {} : { usage: plan.usage },
+      ...plan.failure === undefined ? {} : { failure: plan.failure },
     }
     if (this.hold) this.release = () => { settle({ run, value: plan.value }) }
     else settle({ run, value: plan.value })
@@ -282,7 +285,13 @@ class GitGateway extends Service {
 
 class Verifier extends Service {
   next: FakeVerificationResult = { ok: true, worktree: { passed: true }, artifact: { passed: true }, host: { passed: true } }
-  readonly verify = vi.fn(async () => this.next)
+  // The real verifier's strict request validation rejects unrecognized fields,
+  // so the fake enforces the same key set: the declared test command is the
+  // gateway's field and must never reach the worktree verifier.
+  readonly verify = vi.fn(async (request: Record<string, unknown>) => {
+    if ('tests' in request) throw new Error('request.tests is not a recognized field')
+    return this.next
+  })
   constructor(ctx: Context) { super(ctx, 'diorWorktreeVerifier') }
 }
 
@@ -489,6 +498,16 @@ describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
     const executeWorktree = view.nodes.find(item => item.id === 'execute')?.attempts.at(-1)?.worktree?.path
     expect(typeof executeWorktree).toBe('string')
     expect(executeStart?.['worktreePath']).toBe(executeWorktree)
+    // The review that gates the mutation inspects the producing attempt's
+    // worktree — in the ambient workspace the mutation would look absent and
+    // an honest reviewer would reject it (AC-013).
+    await test.ctx.diorController.startNode(test.agent, {
+      nodeId: 'review' as never,
+      expectedRevision: view.revision,
+    })
+    const reviewStart = test.runner.starts.at(-1)
+    expect(reviewStart?.['kind']).toBe('review')
+    expect(reviewStart?.['worktreePath']).toBe(executeWorktree)
   })
 
   it('appends one attempt per start and keeps the run running until the graph completes', async () => {
@@ -733,9 +752,13 @@ describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
 
   it('blocks the run as budget-exhausted when a node exceeds its attempt budget', async () => {
     const test = await harness({ maxAttemptsPerNode: 1 })
-    test.runner.next = { status: 'failed', value: { decision: 'pass', summary: 'ignored' } }
-    const failure = await test.ctx.diorController.startNode(test.agent, request).catch((error: unknown) => error) as { code?: string }
+    test.runner.next = { status: 'failed', value: { decision: 'pass', summary: 'ignored' }, failure: { code: 'workflow-failed', message: 'leader emitted no workflow' } }
+    const failure = await test.ctx.diorController.startNode(test.agent, request)
+      .catch((error: unknown) => error) as { code?: string; message?: string }
     expect(failure.code).toBe('DIOR_CONTROLLER_EXECUTION_FAILED')
+    // The runner's failure detail travels into the thrown diagnostic so a live
+    // operator sees why the node failed, not only that it failed.
+    expect(failure.message).toContain('workflow-failed: leader emitted no workflow')
     const failed = test.ctx.diorController.view(test.agent)
     if (failed === undefined) throw new Error('controller view missing')
     expect(failed.nodes[0]?.attempts).toHaveLength(1)
@@ -836,6 +859,27 @@ describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
     expect(final.goalCompleted).toBe(true)
     expect(final.runState).toBe('complete')
     expect(test.goals.current.phase).toBe('complete')
+  })
+
+  it('completes the Goal past a conditional node whose trigger never fired', async () => {
+    // The conditional security review runs only when a trigger hits; a run
+    // whose triggers never fired must still reach `complete` (AC-014).
+    const graph = spec([
+      node('plan', 'plan', []),
+      node('execute', 'execute', ['plan'], true),
+      node('review', 'review', ['execute']),
+      node('optional-security', 'security_review', ['execute'], false, true),
+      node('host_verify', 'host_verify', ['review']),
+    ])
+    const test = await harness({}, graph)
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
+    const revision = await runNodes(test, ['plan', 'execute', 'review'], configured.revision)
+    const final = await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
+    expect(final.goalCompleted).toBe(true)
+    expect(final.runState).toBe('complete')
+    const untouched = final.nodes.find(item => item.id === 'optional-security')
+    expect(untouched?.status).toBe('pending')
+    expect(untouched?.attempts).toHaveLength(0)
   })
 
   it('requires an explicit verification specification before a HostVerify node starts', async () => {
@@ -1618,16 +1662,48 @@ describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
     expect(retryStart?.['objective']).toContain('tighten the validation')
   })
 
-  it('rejects a changes request when the graph has no upstream mutating producer', async () => {
-    // A review node whose ancestry contains no mutating node has nothing to reopen.
+  it('falls back to the nearest non-conditional ancestor when nothing upstream mutates', async () => {
+    // No mutating ancestor exists, so the rejection reopens the nearest unconditional
+    // node rather than halting the run.
     const graph = spec([
       node('research', 'research', []),
       node('review', 'review', ['research']),
     ])
     const test = await harness({}, graph)
     const revision = await runNodes(test, ['research'])
-    test.runner.plans.set('review', { status: 'completed', value: { decision: 'changes_requested', summary: 'nothing to reopen' } })
-    const error = await test.ctx.diorController.startNode(test.agent, { nodeId: 'review' as never, expectedRevision: revision })
+    test.runner.plans.set('review', { status: 'completed', value: { decision: 'changes_requested', summary: 'redo the research' } })
+    const rewound = await test.ctx.diorController.startNode(test.agent, { nodeId: 'review' as never, expectedRevision: revision })
+    expect(rewound.nodes.find(item => item.id === 'research')?.status).toBe('pending')
+    expect(rewound.runState).toBe('running')
+  })
+
+  it('skips a conditional ancestor in favour of the mutating one', async () => {
+    // A conditional node may never run, so it is never the producer a rejection reopens.
+    const graph = spec([
+      node('execute', 'execute', [], true),
+      node('optional', 'security_review', ['execute'], false, true),
+      node('review', 'review', ['optional']),
+    ])
+    const test = await harness({}, graph)
+    const revision = await runNodes(test, ['execute', 'optional'])
+    test.runner.plans.set('review', { status: 'completed', value: { decision: 'changes_requested', summary: 'redo' } })
+    const rewound = await test.ctx.diorController.startNode(test.agent, { nodeId: 'review' as never, expectedRevision: revision })
+    expect(rewound.nodes.find(item => item.id === 'execute')?.status).toBe('pending')
+  })
+
+  it('rejects a changes request when the only ancestor is conditional', async () => {
+    // Nothing upstream mutates and the sole ancestor may never run, so there is
+    // genuinely nothing a rejection could reopen.
+    const graph = spec([
+      node('research', 'research', [], false, true),
+      node('audit', 'audit', ['research']),
+      node('execute', 'execute', ['audit'], true),
+      node('review', 'review', ['execute']),
+    ])
+    const test = await harness({}, graph)
+    const revision = await runNodes(test, ['research'])
+    test.runner.plans.set('audit', { status: 'completed', value: { decision: 'changes_requested', summary: 'nothing to reopen' } })
+    const error = await test.ctx.diorController.startNode(test.agent, { nodeId: 'audit' as never, expectedRevision: revision })
       .catch((caught: unknown) => caught) as { code?: string }
     expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
   })
@@ -2655,6 +2731,188 @@ describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
     expect(gateway.requests).toHaveLength(0)
     expect(view.receipts?.find(item => item.kind === 'test')).toBeUndefined()
     expect(view.nodes.find(item => item.id === 'host_verify')?.status).toBe('completed')
+  })
+
+  it('rewinds the plan when an audit organically rejects it', async () => {
+    // The live defect: an audit rejecting the plan must reopen the plan and let the run
+    // continue, not halt it. No mutating node exists upstream of the audit at all.
+    const graph = spec([
+      node('plan', 'plan', []),
+      node('plan_audit', 'audit', ['plan']),
+      node('execute', 'execute', ['plan_audit'], true),
+      node('review', 'review', ['execute']),
+    ])
+    const test = await harness({}, graph)
+    const revision = await runNodes(test, ['plan'])
+    const priorAttempt = test.ctx.diorController.view(test.agent)?.nodes.find(item => item.id === 'plan')?.attempts.at(-1)
+
+    test.runner.plans.set('plan_audit', { status: 'completed', value: { decision: 'changes_requested', summary: 'the plan misses the migration step' } })
+    const rewound = await test.ctx.diorController.startNode(test.agent, { nodeId: 'plan_audit' as never, expectedRevision: revision })
+
+    // The run keeps going; it is not blocked.
+    expect(rewound.runState).toBe('running')
+    expect(rewound.blockedReason).toBeUndefined()
+    const plan = rewound.nodes.find(item => item.id === 'plan')
+    expect(plan?.status).toBe('pending')
+    expect(plan?.decision).toBe('changes_requested')
+    expect(plan?.summary).toBe('the plan misses the migration step')
+
+    // The feedback is durable on the attempt that produced it — the audit's own.
+    expect(rewound.nodes.find(item => item.id === 'plan_audit')?.attempts.at(-1)).toMatchObject({
+      status: 'rejected',
+      rejectionFeedback: 'the plan misses the migration step',
+    })
+    // The producer's next start appends a fresh attempt superseding its prior one.
+    const retried = await test.ctx.diorController.startNode(test.agent, { nodeId: 'plan' as never, expectedRevision: rewound.revision })
+    const attempts = retried.nodes.find(item => item.id === 'plan')?.attempts
+    expect(attempts).toHaveLength(2)
+    expect(attempts?.[1]).toMatchObject({ ordinal: 2, supersedes: priorAttempt?.id })
+  })
+
+  it('routes an audit rejection to a mutating ancestor when one exists', async () => {
+    // The mutating rule stays the first preference: an audit placed after a mutation
+    // reopens that mutation, not the nearer non-mutating node.
+    const graph = spec([
+      node('plan', 'plan', []),
+      node('execute', 'execute', ['plan'], true),
+      node('summarize', 'synthesis', ['execute']),
+      node('audit', 'audit', ['summarize']),
+      node('review', 'review', ['execute']),
+    ])
+    const test = await harness({}, graph)
+    const revision = await runNodes(test, ['plan', 'execute', 'summarize'])
+    test.runner.plans.set('audit', { status: 'completed', value: { decision: 'changes_requested', summary: 'redo the change' } })
+    const rewound = await test.ctx.diorController.startNode(test.agent, { nodeId: 'audit' as never, expectedRevision: revision })
+    const byId = new Map(rewound.nodes.map(item => [item.id, item] as const))
+    expect(byId.get('execute' as never)?.status).toBe('pending')
+    // The nearer non-mutating ancestor is downstream of the producer, so it resets too.
+    expect(byId.get('summarize' as never)?.status).toBe('pending')
+    expect(byId.get('plan' as never)?.status).toBe('completed')
+  })
+
+  it('fails closed when two producers sit at equal distance', async () => {
+    // Two mutating ancestors one edge away leave no basis for choosing between them.
+    // parseGraphSpec enforces this only for review kinds, so an audit is what can
+    // actually reach the controller's own ambiguity check: each mutating node keeps
+    // its own unambiguous review, while the audit sees both at equal distance.
+    const graph = spec([
+      node('left', 'execute', [], true),
+      node('right', 'execute', [], true),
+      node('review_left', 'review', ['left']),
+      node('review_right', 'review', ['right']),
+      node('audit', 'audit', ['left', 'right']),
+    ])
+    const test = await harness({}, graph)
+    const revision = await runNodes(test, ['left', 'right'])
+    test.runner.plans.set('audit', { status: 'completed', value: { decision: 'changes_requested', summary: 'ambiguous' } })
+    const error = await test.ctx.diorController.startNode(test.agent, { nodeId: 'audit' as never, expectedRevision: revision })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
+  })
+
+  it('accepts an explicit requestChanges on an audit node', async () => {
+    // The UI's Request-Changes control must work on audit nodes too.
+    const graph = spec([
+      node('plan', 'plan', []),
+      node('plan_audit', 'audit', ['plan']),
+      node('execute', 'execute', ['plan_audit'], true),
+      node('review', 'review', ['execute']),
+    ])
+    const test = await harness({}, graph)
+    const revision = await runNodes(test, ['plan', 'plan_audit'])
+    const rewound = await test.ctx.diorController.requestChanges(test.agent, { nodeId: 'plan_audit' as never, expectedRevision: revision })
+    expect(rewound.nodes.find(item => item.id === 'plan')?.status).toBe('pending')
+    expect(rewound.nodes.find(item => item.id === 'plan_audit')?.status).toBe('pending')
+    expect(rewound.runState).toBe('running')
+  })
+
+  it('still refuses requestChanges on a node that neither audits nor reviews', async () => {
+    const test = await harness()
+    const revision = await runNodes(test, ['plan'])
+    const error = await test.ctx.diorController.requestChanges(test.agent, { nodeId: 'plan' as never, expectedRevision: revision })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
+  })
+
+  it('rewinds a non-mutating producer without assuming it has a worktree', async () => {
+    // The plan producer never mutated, so it has no worktree; its next attempt must
+    // start normally rather than expecting one to exist.
+    const graph = spec([
+      node('plan', 'plan', []),
+      node('plan_audit', 'audit', ['plan']),
+      node('execute', 'execute', ['plan_audit'], true),
+      node('review', 'review', ['execute']),
+    ])
+    const test = await harness({}, graph)
+    const revision = await runNodes(test, ['plan'])
+    test.runner.plans.set('plan_audit', { status: 'completed', value: { decision: 'changes_requested', summary: 'revise' } })
+    const rewound = await test.ctx.diorController.startNode(test.agent, { nodeId: 'plan_audit' as never, expectedRevision: revision })
+    const replanned = await test.ctx.diorController.startNode(test.agent, { nodeId: 'plan' as never, expectedRevision: rewound.revision })
+    expect(replanned.nodes.find(item => item.id === 'plan')?.status).toBe('completed')
+    // The rerun audit then passes and the graph proceeds.
+    const audited = await test.ctx.diorController.startNode(test.agent, { nodeId: 'plan_audit' as never, expectedRevision: replanned.revision })
+    expect(audited.nodes.find(item => item.id === 'plan_audit')?.status).toBe('completed')
+    expect(audited.runState).toBe('running')
+  })
+
+  it('threads an organic audit rejection into the replanning objective', async () => {
+    // The live defect: after an organic rewind the producer restarted feedback-blind,
+    // so the replan repeated the same mistake. The reopened producer must carry the
+    // rejecting node's feedback into its next objective.
+    const graph = spec([
+      node('plan', 'plan', []),
+      node('plan_audit', 'audit', ['plan']),
+      node('execute', 'execute', ['plan_audit'], true),
+      node('review', 'review', ['execute']),
+    ])
+    const test = await harness({}, graph)
+    const revision = await runNodes(test, ['plan'])
+    test.runner.plans.set('plan_audit', { status: 'completed', value: { decision: 'changes_requested', summary: 'the plan misses the migration step' } })
+    const rewound = await test.ctx.diorController.startNode(test.agent, { nodeId: 'plan_audit' as never, expectedRevision: revision })
+
+    // The reopened producer is pending and carries the rejection as durable state.
+    const producer = rewound.nodes.find(item => item.id === 'plan')
+    expect(producer?.status).toBe('pending')
+    expect(producer?.decision).toBe('changes_requested')
+    expect(producer?.summary).toBe('the plan misses the migration step')
+
+    await test.ctx.diorController.startNode(test.agent, { nodeId: 'plan' as never, expectedRevision: rewound.revision })
+    const replan = test.runner.starts.filter(start => start['nodeId'] === 'plan').at(-1)
+    expect(replan?.['objective']).toContain('Dior requested changes for plan:')
+    expect(replan?.['objective']).toContain('the plan misses the migration step')
+  })
+
+  it('threads an explicit requestChanges into the producer objective identically', async () => {
+    // The organic and explicit paths must leave the producer in the same shape.
+    const test = await harness()
+    const revision = await runNodes(test, ['plan', 'execute', 'review'])
+    const rewound = await test.ctx.diorController.requestChanges(test.agent, { nodeId: 'review' as never, expectedRevision: revision })
+    const producer = rewound.nodes.find(item => item.id === 'execute')
+    expect(producer?.status).toBe('pending')
+    expect(producer?.decision).toBe('changes_requested')
+    await test.ctx.diorController.startNode(test.agent, { nodeId: 'execute' as never, expectedRevision: rewound.revision })
+    const objective = test.runner.starts.filter(start => start['nodeId'] === 'execute').at(-1)?.['objective']
+    expect(objective).toContain('Dior requested changes for execute:')
+  })
+
+  it('leaves downstream resets clean-pending without a decision', async () => {
+    // Only the producer carries the rejection; nodes merely downstream of it are reset
+    // to a clean pending so they re-execute without inheriting someone else's feedback.
+    const graph = spec([
+      node('execute', 'execute', [], true),
+      node('docs', 'synthesis', ['execute']),
+      node('review', 'review', ['execute']),
+    ])
+    const test = await harness({}, graph)
+    const revision = await runNodes(test, ['execute', 'docs'])
+    test.runner.plans.set('review', { status: 'completed', value: { decision: 'changes_requested', summary: 'redo the change' } })
+    const rewound = await test.ctx.diorController.startNode(test.agent, { nodeId: 'review' as never, expectedRevision: revision })
+    const docs = rewound.nodes.find(item => item.id === 'docs')
+    expect(docs?.status).toBe('pending')
+    expect(docs?.decision).toBeUndefined()
+    expect(docs?.summary).toBeUndefined()
+    // The producer, by contrast, does carry it.
+    expect(rewound.nodes.find(item => item.id === 'execute')?.decision).toBe('changes_requested')
   })
 
   it('passes the predecessor handoff into the next node objective', async () => {

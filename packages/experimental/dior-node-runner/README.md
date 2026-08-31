@@ -58,7 +58,7 @@ No runner-managed KV-cache behavior; provider and Session authorities own reques
 
 #### What the model sees
 
-Provider-owned child agents started by `ctx.workflowEngine.start` use the workflow engine's normal `agent()` semantics, the node-selected provider/model/reasoning defaults, and the requested `maxTotalAgents` cap. The prompt confines them to the node's kind contract and requires a concise outcome summary with at most 512 characters of actionable child feedback.
+Provider-owned child agents started by `ctx.workflowEngine.start` use the workflow engine's normal `agent()` semantics, the node-selected provider/model/reasoning defaults, and the requested `maxTotalAgents` cap. The prompt confines them to the node's kind contract and requires a self-contained summary of at most 1800 characters as the node's entire downstream deliverable, kept well under the controller's 4096-character summary retention default so compliant deliverables are never truncated.
 
 #### Token effect
 

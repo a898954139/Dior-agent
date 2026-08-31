@@ -175,7 +175,10 @@ function leaderPrompt(request: ResolvedNodeRunRequest): string {
     'The script may start several children and synthesize their outputs; every child inherits this node\'s provider, model, and reasoning effort.',
     'Never set provider, model, or reasoningEffort on agent(); the run rejects any child that is given one, however the option is written, and the workflow then fails.',
     'agent() resolves to child text or null on child failure. The workflow must return exactly { decision, summary }, where decision is pass, changes_requested, or blocked.',
-    'Never copy unbounded child output into summary; retain at most 512 characters of actionable child feedback.',
+    // 1800 keeps compliant summaries under the controller's 4096-character retention default so the deliverable is never cut mid-sentence.
+    'The summary is this node\'s entire deliverable to downstream nodes: make it self-contained within 1800 characters, synthesizing child output rather than pasting it raw; anything longer is cut off mid-sentence before downstream nodes read it.',
+    'The summary text is composed at run time, so place the budget where the text is written: instruct the child that drafts the deliverable to stay within 1800 characters.',
+    'Enforce the budget in the script: when the drafted text exceeds 1800 characters, start one more child to condense it below the budget and return the condensed deliverable; never return longer text.',
     'A minimal valid script is:',
     `const child = await agent('Perform this ${request.kind} node for the supplied objective.', { label: '${request.kind}' })`,
     `if (child === null) return { decision: 'blocked', summary: '${request.kind} child failed' }`,

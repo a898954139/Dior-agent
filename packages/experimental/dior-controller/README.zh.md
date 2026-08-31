@@ -35,7 +35,9 @@ kind: "package-reference"
 
 `attempts` 是 append-only。Rejection 會就地 settle 當前 attempt，之後不再改寫它；retry 追加新的 attempt，並以 `supersedes` 指向其前驅。任何既有 attempt 的 run ids 與 artifacts 都不會被丟棄，因此完整的 attempt 歷史始終可讀（AC-010）。
 
-Rejection routing 由 graph 計算而非硬編碼：review node 的 changes request 會沿 `dependsOn` edges reopen 最近的 upstream `mutating` node，並將該 producer 下游的每個 node 重置為 `pending`，讓受影響的 subgraph 重新執行。GraphSpec validator 已先行拒絕 ambiguous ancestry，因此該 producer 是唯一的。
+Rejection routing 由 graph 計算而非硬編碼。來自 `audit`、`review`、`security_review` 或 `host_verify` node 的 rejection 會 reopen 一個 producer 並讓 run 繼續；該 producer 下游的每個 node 都重置為 `pending`，讓受影響的 subgraph 重新執行。Producer 以 BFS 沿反向 `dependsOn` edges 依兩個優先序解析：最近的 upstream `mutating` node；以及——僅當沒有任何 ancestor 會 mutate 時，例如 audit 位於 plan 之上——最近的 upstream non-conditional node。Conditional node 可能永不執行，因此永遠不會成為 producer。同距離出現兩個候選時以 conflict fail closed，而非以任意 tie-break 解決；GraphSpec validator 已為 review kinds 排除此情況，因此實務上只有 `audit` 會觸及該檢查。
+
+此 rewinding 集合刻意比 contracts 的 `REVIEW_NODE_KINDS` 更寬。後者同時承擔「每個 mutating node 之後必須有獨立 review」的義務，而 `audit` 不得滿足該義務——plan audit 並非 code review。「是否 rewind」與「是否履行該義務」是兩個不同的問題，因此較寬的集合僅存在於本 package 內。
 
 Dispatch 由 node kind 決定。`host_verify` 透過 `ctx.diorWorktreeVerifier` 檢查明確設定的 workspace、worktree、repository identity、head/branch 與 artifact manifest，並保留 worktree/artifact/host 三組獨立 evidence。Graph 可以把 `host_verify` 放在任何位置，也可以放置多個。只有所有 Team task 全部完成且 HostVerify passed 才會 complete Goal。
 

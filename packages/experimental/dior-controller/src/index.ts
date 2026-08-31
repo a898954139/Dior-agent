@@ -10,7 +10,7 @@ import type { SessionEvent, SessionStore } from '@deepseek-ai/dsh-session'
 import type { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import type { TeamTaskId, TeamTaskView, UpdateTeamTaskRequest } from '@deepseek-ai/dsh-experimental-agent-team'
 import { DiorAttemptId, DiorNodeId, REVIEW_NODE_KINDS } from '@deepseek-ai/dsh-experimental-dior-contracts'
-import type { GraphSpec, GraphSpecNode } from '@deepseek-ai/dsh-experimental-dior-contracts'
+import type { DiorNodeKind, GraphSpec, GraphSpecNode } from '@deepseek-ai/dsh-experimental-dior-contracts'
 import type {
   MemoryCandidateControlRequest,
   MemoryCandidateInput,
@@ -105,6 +105,7 @@ interface NodeRunResultRun {
   readonly workflowRunId?: string
   readonly result?: { readonly digest: string; readonly size: number }
   readonly usage?: { readonly totalTokens?: number }
+  readonly failure?: { readonly code: string; readonly message: string }
 }
 
 interface NodeRunResult {
@@ -123,7 +124,7 @@ interface NodeRunnerService {
   start(agent: Agent, request: Record<string, unknown>): Promise<NodeRunHandle>
 }
 interface WorktreeService {
-  verify(request: DiorVerificationSpec & { readonly signal?: AbortSignal }): Promise<{
+  verify(request: Omit<DiorVerificationSpec, 'tests'> & { readonly signal?: AbortSignal }): Promise<{
     readonly ok: boolean
     readonly worktree: { readonly passed: boolean }
     readonly artifact: { readonly passed: boolean }
@@ -194,6 +195,21 @@ interface AttemptReservation {
   stopPromise?: Promise<void>
   stopResolve?: () => void
 }
+
+/**
+ * Node kinds whose `changes_requested` rewinds the graph to a producer instead
+ * of halting the run.
+ *
+ * This is deliberately wider than the contracts' {@link REVIEW_NODE_KINDS}: that
+ * set also discharges AC-013's obligation that every mutating node be followed
+ * by an independent review, and an `audit` must not satisfy that obligation. But
+ * an audit rejecting the plan is still a rejection, and the auto-execution
+ * boundary says a rejection appends a new producer attempt and continues rather
+ * than stopping the run (AC-010). Adding `audit` to the contracts set would
+ * quietly let a plan audit stand in for a code review; keeping the wider set
+ * local to the controller keeps the two questions separate.
+ */
+const REWINDING_KINDS: readonly DiorNodeKind[] = ['audit', ...REVIEW_NODE_KINDS]
 
 function isRecordValue(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -928,9 +944,9 @@ export class DiorControllerService extends TypertRemoteService {
   }
 
   /**
-   * Route a review node's changes request to the producer the graph names.
+   * Route a rewinding node's changes request to the producer the graph names.
    * @param agent - exact live Agent used for root authorization.
-   * @param request - review node and expected revision.
+   * @param request - rewinding node (audit or review kind) and expected revision.
    * @returns the rewound live controller view.
    */
   async requestChanges(agent: Agent, request: DiorNodeControlRequest): Promise<DiorControllerView> {
@@ -941,8 +957,8 @@ export class DiorControllerService extends TypertRemoteService {
   private async requestChangesInternal(agent: Agent, input: DiorNodeControlRequest): Promise<DiorControllerView> {
     const current = this.requireExpectedState(agent, input.expectedRevision)
     const target = nodeOf(current, input.nodeId)
-    if (!REVIEW_NODE_KINDS.includes(target.kind)) {
-      throw new DiorControllerError('requestChanges is only valid for a review-kind node', 'DIOR_CONTROLLER_CONFLICT')
+    if (!REWINDING_KINDS.includes(target.kind)) {
+      throw new DiorControllerError('requestChanges is only valid for a rewinding-kind node', 'DIOR_CONTROLLER_CONFLICT')
     }
     const allowedTarget = target.status === 'failed' || target.status === 'completed' || target.status === 'awaiting_approval'
     if (!allowedTarget) throw new DiorControllerError('node is not in a changes-requestable state', 'DIOR_CONTROLLER_CONFLICT')
@@ -1110,13 +1126,18 @@ export class DiorControllerService extends TypertRemoteService {
       // A mutating node's work happens in its own worktree on its own task
       // branch, created before the attempt is dispatched so a failure to
       // isolate blocks the run instead of editing the primary checkout
-      // (AC-011). Non-mutating nodes are read-only and get none.
+      // (AC-011). A read-only node inspects the nearest upstream mutating
+      // attempt's worktree — a review that cannot see the mutation it gates
+      // would reject honest work as absent (AC-013) — and reads the ambient
+      // workspace only when no upstream mutation recorded one.
       let worktreePath: string | undefined
       if (spec.mutating) {
         const worktree = await this.createAttemptWorktree(core, current, input.nodeId, reservation.controller.signal)
         worktreePath = worktree.path
         current = this.updateLatestAttempt(current, input.nodeId, { worktree }, {})
         await this.append(agent, current, reservation.controller.signal)
+      } else {
+        worktreePath = this.inspectionWorktreePath(current, input.nodeId)
       }
       const nodeRequest: Record<string, unknown> = {
         nodeId: input.nodeId,
@@ -1162,7 +1183,12 @@ export class DiorControllerService extends TypertRemoteService {
       assertNotAborted(reservation.controller.signal)
       validateLineage(result.run, agent, input.nodeId, node.taskId, attemptId)
       this.recordTokens(agent, result.run.usage?.totalTokens)
-      if (result.run.status !== 'completed') throw new DiorControllerError('Dior node execution did not complete', 'DIOR_CONTROLLER_EXECUTION_FAILED')
+      if (result.run.status !== 'completed') {
+        throw new DiorControllerError(
+          `Dior node execution did not complete: ${result.run.status}${result.run.failure === undefined ? '' : ` (${result.run.failure.code}: ${result.run.failure.message})`}`,
+          'DIOR_CONTROLLER_EXECUTION_FAILED',
+        )
+      }
       const decision = resolveDecision(result.value, this.config.maxSummaryLength)
       const outputArtifacts = nodeArtifacts(result.run, input.nodeId, this.config.maxArtifactManifest)
       current = this.updateLatestAttempt(current, input.nodeId, {
@@ -1340,7 +1366,7 @@ export class DiorControllerService extends TypertRemoteService {
       /* v8 ignore next -- same reasoning: releaseAfterFailure() never returns run: undefined for a defined input. */
       current = release.run ?? current
       assertNotAborted(signal)
-      if (decision.decision === 'changes_requested' && REVIEW_NODE_KINDS.includes(nodeOf(current, nodeId).kind)) {
+      if (decision.decision === 'changes_requested' && REWINDING_KINDS.includes(nodeOf(current, nodeId).kind)) {
         return this.rewindForChanges(agent, current, nodeId, this.rejectionProducer(current, nodeId), decision.summary, signal)
       }
       const reason: DiorBlockedReason = decision.decision === 'blocked' ? 'blocker' : 'verification-failure'
@@ -1374,20 +1400,69 @@ export class DiorControllerService extends TypertRemoteService {
    * `mutating` node over `dependsOn` edges. The GraphSpec validator has already
    * rejected an ambiguous ancestry, so this resolution is unique (§2f).
    */
+  /**
+   * The worktree a read-only node inspects: the nearest upstream mutating
+   * node's newest attempt worktree. Undefined when no upstream mutation has a
+   * recorded worktree, in which case the node reads the ambient workspace.
+   * @param run - current run snapshot.
+   * @param id - the read-only node being dispatched.
+   * @returns the producing attempt's worktree path, or undefined.
+   */
+  private inspectionWorktreePath(run: DiorControllerSnapshot, id: DiorNodeId): string | undefined {
+    const producer = this.nearestAncestor(run, id, candidate => specNodeOf(run, candidate).mutating)
+    if (producer === undefined) return undefined
+    const attempt = nodeOf(run, producer).attempts.at(-1)
+    /* v8 ignore next 3 -- Teams gating dispatches a dependent only after its mutating
+     * ancestor completed, and a mutating attempt records its worktree at dispatch, so no
+     * observable ancestor here lacks an attempt or a worktree; the guard keeps the read total. */
+    if (attempt?.worktree === undefined) return undefined
+    return attempt.worktree.path
+  }
+
   private rejectionProducer(run: DiorControllerSnapshot, reviewNodeId: DiorNodeId): DiorNodeId {
-    const spec = specNodeOf(run, reviewNodeId)
-    const visited = new Set<DiorNodeId>([reviewNodeId])
+    // First preference: the nearest upstream mutating node. A rejection normally
+    // reopens the work that changed something.
+    const mutating = this.nearestAncestor(run, reviewNodeId, id => specNodeOf(run, id).mutating)
+    if (mutating !== undefined) return mutating
+    // Second preference: the nearest upstream non-conditional node. A plan audit has
+    // no mutating ancestor at all, and rejecting it must still reopen the plan rather
+    // than halt the run. A conditional node may never run, so it can never be the
+    // producer a rejection reopens.
+    const unconditional = this.nearestAncestor(run, reviewNodeId, id => !specNodeOf(run, id).conditional)
+    if (unconditional !== undefined) return unconditional
+    throw new DiorControllerError('rejecting node has no upstream producer to reopen', 'DIOR_CONTROLLER_CONFLICT')
+  }
+
+  /**
+   * Breadth-first search over reverse `dependsOn` edges for the nearest ancestor
+   * satisfying `match`.
+   *
+   * Two matches at the same distance leave no basis for choosing between them, so
+   * the ambiguity fails closed exactly as the GraphSpec validator does for review
+   * ancestry rather than being resolved by an arbitrary tie-break.
+   *
+   * @returns the unique nearest match, or undefined when no ancestor matches.
+   */
+  private nearestAncestor(
+    run: DiorControllerSnapshot,
+    fromNodeId: DiorNodeId,
+    match: (id: DiorNodeId) => boolean,
+  ): DiorNodeId | undefined {
+    const visited = new Set<DiorNodeId>([fromNodeId])
     let frontier: DiorNodeId[] = []
-    for (const dep of spec.dependsOn) {
-      /* v8 ignore next -- `visited` holds only the review's own id at this point, and an
-       * acyclic graph never lists a node among its own dependencies. */
+    for (const dep of specNodeOf(run, fromNodeId).dependsOn) {
+      /* v8 ignore next -- `visited` holds only the rejecting node's own id at this point,
+       * and an acyclic graph never lists a node among its own dependencies. */
       if (visited.has(dep)) continue
       visited.add(dep)
       frontier.push(dep)
     }
     while (frontier.length > 0) {
-      const mutating = frontier.filter(id => specNodeOf(run, id).mutating)
-      const producer = mutating[0]
+      const matches = frontier.filter(id => match(id))
+      if (matches.length > 1) {
+        throw new DiorControllerError('rejecting node has two equally near producers, so a rejection has no single producer', 'DIOR_CONTROLLER_CONFLICT')
+      }
+      const producer = matches[0]
       if (producer !== undefined) return producer
       const next: DiorNodeId[] = []
       for (const id of frontier) {
@@ -1399,7 +1474,7 @@ export class DiorControllerService extends TypertRemoteService {
       }
       frontier = next
     }
-    throw new DiorControllerError('review node has no upstream mutating producer to reopen', 'DIOR_CONTROLLER_CONFLICT')
+    return undefined
   }
 
   /** Every node reachable forward from `id` over `dependsOn` edges. */
@@ -1495,9 +1570,9 @@ export class DiorControllerService extends TypertRemoteService {
 
     const producer = nodeOf(next, producerId)
     const producerTask = teams.getTask(agent, producer.taskId)
-    /* v8 ignore next 2 -- the producer is an ancestor of the rejecting review node, and a
-     * review only reaches a rejection after validateDag confirmed every ancestor task is
-     * 'completed'; a pending or in_progress producer task is therefore unreachable here. */
+    /* v8 ignore next 2 -- the producer is an ancestor of the rejecting node, and a
+     * rejection is only reachable after validateDag confirmed every ancestor task is
+     * 'completed'; a pending or in_progress producer task is therefore unreachable. */
     if (producerTask.status === 'completed' || producerTask.status === 'in_progress') {
       const action = producerTask.status === 'in_progress' ? 'release' : 'reopen'
       next = await this.recordIntent(agent, next, {
@@ -1507,13 +1582,14 @@ export class DiorControllerService extends TypertRemoteService {
       const settled = await teams.updateTask(agent, { taskId: producer.taskId, expectedRevision: producerTask.revision, action })
       taskStatus(settled, producer.taskId)
       assertNotAborted(signal)
-      next = nextNode(this.withoutIntent(next), producerId, {
-        status: 'pending',
-        decision: 'changes_requested',
-        summary,
-      })
-      await this.append(agent, next, signal)
+      next = this.withoutIntent(next)
     }
+    // Reopen the producer with the rejection on it, whatever its Team task looked like.
+    // The feedback is what the next attempt reads back as `requestedChanges`, so
+    // stamping it only in the task-reconciling branch above would leave a producer whose
+    // task was already pending to replan blind.
+    next = nextNode(next, producerId, { status: 'pending', decision: 'changes_requested', summary })
+    await this.append(agent, next, signal)
     return this.requireView(agent)
   }
 
@@ -1628,8 +1704,12 @@ export class DiorControllerService extends TypertRemoteService {
     /* v8 ignore next -- startNodeInternal() rejects a missing verifier before the attempt begins. */
     if (verifier === undefined) throw new DiorControllerError('Dior worktree verifier is unavailable', 'DIOR_CONTROLLER_NOT_READY')
     const currentTask = this.requireTeams().getTask(agent, claimed.id)
+    // The declared test command belongs to the gateway's own re-derivation
+    // below; the worktree verifier's strict request validation rejects it as an
+    // unrecognized field, so the verifier receives only its own fields.
+    const { tests: _tests, ...worktreeSpec } = verification
     /* v8 ignore next -- executeHostVerify()'s only caller always passes a real reservation.controller.signal. */
-    const result = await verifier.verify({ ...verification, ...signal === undefined ? {} : { signal } })
+    const result = await verifier.verify({ ...worktreeSpec, ...signal === undefined ? {} : { signal } })
     assertNotAborted(signal)
     const evidence = verificationEvidence(nodeId, result)
     // HostVerify is itself a `host_verify` verification, so it records its own receipt
@@ -1829,7 +1909,11 @@ export class DiorControllerService extends TypertRemoteService {
      * reopen a complete run, so no settlement path calls this twice for one run. */
     if (run.goalCompleted) return run
     const teams = this.requireTeams()
-    const allTasks = run.nodes.every(node => teams.getTask(agent, node.taskId).status === 'completed')
+    // A conditional node that never started is not required work: its trigger
+    // never fired, so its untouched task must not hold the goal open (AC-014
+    // inserts the review only when a trigger hits).
+    const allTasks = run.nodes.every(node => (specNodeOf(run, node.id).conditional && node.attempts.length === 0)
+      || teams.getTask(agent, node.taskId).status === 'completed')
     if (!allTasks || !run.hostEvidence?.worktreePassed || !run.hostEvidence.artifactPassed || !run.hostEvidence.hostPassed) return run
     const goals = service<GoalsService>(this.ctx, 'goals')
     if (goals === undefined) throw new DiorControllerError('Goal service is unavailable', 'DIOR_CONTROLLER_NOT_READY')

@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/experimental/dior-node-runner/README.md
-README.md: 49b16f5cfc8b09d1a9f6758d7844609f1c6fe2c4
-README.zh.md: ab41b13c4e95cf51daaba352e513053e111dfee4
+README.md: 824775dda502fbd4d0e6045e626947c69d5d4a80
+README.zh.md: be91c3fd0808737e4d862b0aa8e6a02508a1df5b

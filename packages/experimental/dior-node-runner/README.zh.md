@@ -58,7 +58,7 @@ runner 不管理 KV-cache 行為；leader turn 的 request-prefix 重用由 prov
 
 #### What the model sees
 
-由 `ctx.workflowEngine.start` 啟動的 provider-owned child agents 使用 workflow engine 的標準 `agent()` 語意、node-selected provider/model/reasoning defaults，並受 requested `maxTotalAgents` cap 限制。Prompt 會把它們限制在該 node 的 kind contract，並要求 concise outcome summary；可保留的 actionable child feedback 最多 512 characters。
+由 `ctx.workflowEngine.start` 啟動的 provider-owned child agents 使用 workflow engine 的標準 `agent()` 語意、node-selected provider/model/reasoning defaults，並受 requested `maxTotalAgents` cap 限制。Prompt 會把它們限制在該 node 的 kind contract，並要求最多 1800 characters 的自足 summary 作為該 node 對下游的完整 deliverable；此上限遠低於 controller 的 4096-character summary retention default，確保合規 deliverable 不會被截斷。
 
 #### Token effect
 

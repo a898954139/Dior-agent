@@ -110,7 +110,7 @@ function attempt(value: unknown, index: number): DiorControllerAttempt {
   const nodeRunId = optionalText('nodeRunId')
   const leaderRunId = optionalText('leaderRunId')
   const workflowRunId = optionalText('workflowRunId')
-  const summary = optionalText('summary', 2_048)
+  const summary = optionalText('summary', 4_096)
   const outputArtifacts = artifactRefs(item['outputArtifacts'], `attempt[${index}].outputArtifacts`)
   const worktree = attemptWorktree(item['worktree'], index)
   return {
@@ -148,7 +148,7 @@ function node(value: unknown, spec: GraphSpecNode): DiorControllerNodeSnapshot {
   if (!Array.isArray(rawAttempts) || rawAttempts.length > 128) throw new Error('node.attempts is invalid')
   const attempts = rawAttempts.map((raw, index) => attempt(raw, index))
   assertAttemptChain(attempts, DiorNodeId(id))
-  const summary = item['summary'] === undefined ? undefined : text(item['summary'], 'node.summary', 2_048)
+  const summary = item['summary'] === undefined ? undefined : text(item['summary'], 'node.summary', 4_096)
   const outputArtifacts = artifactRefs(item['outputArtifacts'], 'node.outputArtifacts')
   const handoff = item['handoff'] === undefined ? undefined : parseHandoff(item['handoff'])
   return {
@@ -204,7 +204,7 @@ function parseHandoff(value: unknown): DiorControllerHandoff {
   const workflowRunId = item['workflowRunId'] === undefined ? undefined : text(item['workflowRunId'], 'node.handoff.workflowRunId')
   return {
     sourceNodeId: DiorNodeId(text(item['sourceNodeId'], 'node.handoff.sourceNodeId', 128)),
-    summary: text(item['summary'], 'node.handoff.summary', 2_048),
+    summary: text(item['summary'], 'node.handoff.summary', 4_096),
     /* v8 ignore next -- the array check above guarantees artifactRefs never returns undefined here. */
     artifacts: artifactRefs(item['artifacts'], 'node.handoff.artifacts') ?? [],
     ...nodeRunId === undefined ? {} : { nodeRunId },

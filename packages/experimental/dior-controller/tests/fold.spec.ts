@@ -409,6 +409,15 @@ describe('Dior controller fold', () => {
     }
   })
 
+  it('accepts a pending node carrying changes_requested feedback', () => {
+    // The reopened-with-feedback state a rejection leaves its producer in: pending, but
+    // still carrying the verdict and summary its next attempt reads back.
+    const run = base()
+    const reopened = next(run, { status: 'pending', decision: 'changes_requested', summary: 'redo the plan' })
+    const decoded = decodeDiorControllerChange({ version: 1, run: reopened }).run.nodes[0]
+    expect(decoded).toMatchObject({ status: 'pending', decision: 'changes_requested', summary: 'redo the plan' })
+  })
+
   it('validates pending intent field combinations', () => {
     const run = base()
     const withIntent = (intent: unknown): unknown => ({ version: 1, run: { ...run, pendingIntent: intent } })

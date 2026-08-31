@@ -26,6 +26,8 @@ Dior-agent MVP 只运行一种工作流：五个有序阶段以线性 Agent Team
 
 仓库级 `typecheck` 与 `lint` 退出 0；experimental 树聚焦 vitest 通过 2322 个测试，每个新建与泛化包的 src 保持逐文件 100% 覆盖。四窗口崩溃/重放 E2E 在 `git_commit`、`git_push`、`pr_create` 意图落盘后及持久运行节点周围对真实 `dsh` 子进程 SIGKILL，以仓库与裸远端状态而非进程声称断言单一效果恢复、新的 superseding 尝试与拒绝不复用的工作树。工作流矩阵 E2E 无密钥驱动全部六个定义加一个自定义组合，断言选择原因、精确 `blockedBy` 集合、终态、变更路径 git 证据与 AC-015 矛盾（声称通过、推导失败、记录 `test-claim-contradiction`、HostVerify 不通过）。`verify-persistence-catalog`、`verify-cordis-catalog`、`verify-cordis-api`、`verify-cordis-config`、`verify-package-invariants`、`verify-export-jsdoc`、`verify-client-ui-i18n`、`verify-client-packages`、`verify-dior-no-merge`、翻译配对（1092 对）与 `test:docs` 在第 6 波检查点全部退出 0。
 
+跨模型 live E2E（`DSH_DIOR_LIVE_DISPATCH=1`）在真实 provider 上驱动 shipped `new-feature` 图 — plan 在 Claude（`claude-code`/sonnet），audit、build、review 在 Codex — 走完拒绝循环（模型自发拒绝为 organic，未拒绝时经 `requestChanges` 注入）、带声明测试命令的 HostVerify、以及对 bare remote 与 transport double 的完整 commit/push/PR 交付，最终 `runState: complete`。收敛过程暴露并修复了六个确定性 fake 从未捕获的产品缺陷，均带回归钉死：controller 曾把只读节点的 summary 交付物在句中静默截断（保留默认与 fold 读取上界现为 4096，leader prompt 声明 1800 字符预算并由生成脚本中的压缩 child 强制执行）；audit 合约曾把提案中的未来工作当作无证据主张并发明 objective 之外的要求（现在对已完成工作核证据、对提案核当前仓库状态，且 objective 自身验收标准全部满足时必须 pass）；review 合约获得同样的 pass 判据并只审当前状态而非要求不可验证的历史；只读节点曾在主 checkout 运行、看不到它们所把关的变更（controller 现在把最近上游 mutating attempt 的 worktree 作为其 cwd 传入 — 缺了它 AC-013 的评审毫无意义）；controller 曾把声明的 `tests` 字段散布进严格校验的 worktree verifier，导致整个 HostVerify 以 `invalid-input` 被拒（调用点剥离该字段，fake verifier 现在强制执行真实键集）；未触发的 conditional 节点曾让 `runState` 永远停在 `running`（从未启动的 conditional 不再阻塞 goal 完成）。
+
 ## Alternatives considered
 
 **在五阶段服务旁建平行的图原生服务。** 拒绝：CAS/恢复/Team 认领机制本就与阶段无关，固定形状只是少数声明位点，而五阶段孪生将是与替代品并行维护的死控制平面 —— 违背预发布的基础优先立场。

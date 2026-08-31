@@ -208,7 +208,14 @@ export interface DiorControllerNodeSnapshot {
   readonly attempts: readonly DiorControllerAttempt[]
   readonly currentAttemptId?: DiorControllerAttemptId
   readonly memoryEventSeq?: number
+  /**
+   * The node's last recorded verdict. A `pending` node carrying
+   * `changes_requested` is not a contradiction: it is the reopened-with-feedback
+   * state a rejection leaves its producer in, and the node's next attempt reads
+   * {@link summary} back as the requested changes to fold into its objective.
+   */
   readonly decision?: DiorNodeDecision
+  /** Bounded feedback for the reopened-with-feedback state described on {@link decision}. */
   readonly summary?: string
   readonly outputArtifacts?: readonly DiorControllerArtifactRef[]
   readonly handoff?: DiorControllerHandoff

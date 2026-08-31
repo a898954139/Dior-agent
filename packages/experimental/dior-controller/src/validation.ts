@@ -20,7 +20,7 @@ import type {
 
 /** Default controller retention, budget, artifact, and disposal limits. */
 export const DEFAULTS = {
-  maxSummaryLength: 2_048,
+  maxSummaryLength: 4_096,
   maxReasonMessageLength: 512,
   maxAttemptsPerNode: 3,
   maxWallClockMs: 3_600_000,

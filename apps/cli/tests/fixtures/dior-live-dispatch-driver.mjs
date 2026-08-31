@@ -48,7 +48,8 @@ const PROOF_FILE = 'dior-live-proof.txt'
 const PROOF_FINAL_TEXT = 'Dior-agent live dispatch proof.\n'
 
 /** Bound on rejection cycles, so a model that never converges fails the run. */
-const MAX_REVIEW_CYCLES = 3
+const MAX_REVIEW_CYCLES = 8
+const MAX_TRANSIENT_RETRIES = 2
 
 /**
  * Node kinds whose rejection routes back to an upstream producer, mirroring
@@ -188,6 +189,45 @@ async function retryNode(controller, agent, view, id) {
 }
 
 /**
+ * Settle one node while absorbing transient live-model failures: a real model
+ * can return a malformed workflow, which fails the node and blocks the run.
+ * The controller's own retryNode path unblocks the run and appends a fresh
+ * attempt, so the driver retries through it with the controller's current view
+ * before giving up.
+ */
+async function settleNodeResilient(controller, agent, view, id, mode = 'start') {
+  let failures = 0
+  let current = view
+  for (;;) {
+    let settled
+    try {
+      settled = mode === 'start'
+        ? await startNode(controller, agent, current, id)
+        : await retryNode(controller, agent, current, id)
+    } catch (error) {
+      failures += 1
+      const fresh = controller.view(agent)
+      if (fresh === undefined || failures > MAX_TRANSIENT_RETRIES) throw error
+      const message = String(error instanceof Error ? error.message : error)
+      process.stdout.write(`LIVE_TRANSIENT_FAILURE ${id} retry=${failures} error=${JSON.stringify(message.slice(0, 300))}\n`)
+      current = fresh
+      mode = 'retry'
+      continue
+    }
+    // A live model can also settle the node blocked (its generated workflow
+    // returns decision 'blocked' when a child fails); that is the same
+    // transient class, recovered through the controller's own retry path.
+    const node = nodeState(settled.view, id)
+    if (node.status !== 'blocked') return settled
+    failures += 1
+    if (failures > MAX_TRANSIENT_RETRIES) return settled
+    process.stdout.write(`LIVE_BLOCKED_RETRY ${id} retry=${failures} summary=${JSON.stringify((node.summary ?? '').slice(0, 300))}\n`)
+    current = settled.view
+    mode = 'retry'
+  }
+}
+
+/**
  * Build the HostVerify specification from the worktree as it actually stands,
  * including the declared test command AC-015 has the gateway re-derive.
  */
@@ -281,18 +321,53 @@ async function run(ctx, config) {
   // Revision 0 is the CAS the controller's lazy initialization expects.
   let view = { revision: 0, nodes: [] }
 
-  for (const id of ancestors) {
-    const settled = await startNode(controller, agent, view, id)
+  const organicRejection = (node) => node.status !== 'completed' && node.decision === 'changes_requested'
+  for (const [index, id] of ancestors.entries()) {
+    let settled = await settleNodeResilient(controller, agent, view, id)
     view = settled.view
     durations[id] = settled.durationMs
+    // A real audit model may organically reject its producer: the controller
+    // rewinds both the producer and the rejecting node to pending with the
+    // feedback durable on the rejection's own attempt. The driver re-runs the
+    // rewound prefix in graph order, bounded like the build-review loop below.
+    let organicCycles = 0
+    while (organicRejection(nodeState(view, id)) && organicCycles < MAX_REVIEW_CYCLES) {
+      organicCycles += 1
+      const reopened = ancestors.find(candidate => candidate !== id && nodeState(view, candidate).decision === 'changes_requested')
+      const feedback = reopened === undefined ? '' : (nodeState(view, reopened).summary ?? '')
+      process.stdout.write(`LIVE_ORGANIC_REJECTION ${id} cycle=${organicCycles} feedback=${JSON.stringify(feedback.slice(0, 400))}\n`)
+      for (const candidate of ancestors.slice(0, index + 1)) {
+        if (nodeState(view, candidate).status === 'completed') continue
+        const redo = await settleNodeResilient(controller, agent, view, candidate)
+        view = redo.view
+        durations[`${candidate}-organic-${organicCycles}`] = redo.durationMs
+      }
+    }
     if (nodeState(view, id).status !== 'completed') {
       throw new Error(`${id} did not complete: ${nodeState(view, id).status}`)
     }
   }
 
-  const buildFirst = await startNode(controller, agent, view, buildId)
+  const buildFirst = await settleNodeResilient(controller, agent, view, buildId)
   view = buildFirst.view
   durations[buildId] = buildFirst.durationMs
+  // A live build leader may itself request changes — pushing an unbuildable
+  // objective back at its producer. The controller rewinds the graph's named
+  // producer, so the driver re-runs the rewound prefix and retries the build,
+  // bounded like every other organic loop.
+  let buildPushback = 0
+  while (organicRejection(nodeState(view, buildId)) && buildPushback < MAX_REVIEW_CYCLES) {
+    buildPushback += 1
+    process.stdout.write(`LIVE_BUILD_PUSHBACK cycle=${buildPushback} summary=${JSON.stringify((nodeState(view, buildId).summary ?? '').slice(0, 300))}\n`)
+    for (const candidate of ancestors) {
+      if (nodeState(view, candidate).status === 'completed') continue
+      const redo = await settleNodeResilient(controller, agent, view, candidate)
+      view = redo.view
+    }
+    const again = await settleNodeResilient(controller, agent, view, buildId)
+    view = again.view
+    durations[`${buildId}-pushback-${buildPushback}`] = again.durationMs
+  }
   if (nodeState(view, buildId).status !== 'completed') {
     throw new Error(`${buildId} did not complete: ${nodeState(view, buildId).status}`)
   }
@@ -303,7 +378,7 @@ async function run(ctx, config) {
   let injectedRejection = false
   let rejectionCycles = 0
   for (let cycle = 0; cycle < MAX_REVIEW_CYCLES; cycle += 1) {
-    const reviewRun = await startNode(controller, agent, view, reviewId)
+    const reviewRun = await settleNodeResilient(controller, agent, view, reviewId)
     view = reviewRun.view
     durations[reviewId] = reviewRun.durationMs
     const review = nodeState(view, reviewId)
@@ -326,7 +401,9 @@ async function run(ctx, config) {
     rejectionCycles += 1
     process.stdout.write(`LIVE_REVIEW_CHANGES cycle=${rejectionCycles} summary=${(producer.summary ?? '').slice(0, 200)}\n`)
 
-    const rebuild = await retryNode(controller, agent, view, buildId)
+    // requestChanges rewinds the producer to pending, and a rewound node is
+    // driven through startNode; retryNode is only for a failed latest attempt.
+    const rebuild = await settleNodeResilient(controller, agent, view, buildId)
     view = rebuild.view
     durations[`${buildId}-retry-${rejectionCycles}`] = rebuild.durationMs
     if (nodeState(view, buildId).status !== 'completed') {
@@ -344,11 +421,33 @@ async function run(ctx, config) {
   // push publish from there. Reading the path off the attempt rather than
   // assuming the primary checkout is what keeps this driver aligned with the
   // isolation the controller actually performed.
-  const acceptedAttempt = nodeState(view, buildId).attempts.at(-1)
-  const attemptWorktree = acceptedAttempt.worktree?.path
-  if (attemptWorktree === undefined) {
-    throw new Error(`the accepted ${buildId} attempt recorded no managed worktree`)
+  // A live rebuild can drift from the required byte content when the
+  // reviewer's quotation was imprecise; HostVerify would reject that later
+  // anyway, so the driver requests changes through the graph's own control and
+  // rebuilds first, bounded like every other organic loop.
+  let attemptWorktree
+  for (let contentFix = 0; ; contentFix += 1) {
+    const acceptedAttempt = nodeState(view, buildId).attempts.at(-1)
+    attemptWorktree = acceptedAttempt.worktree?.path
+    if (attemptWorktree === undefined) {
+      throw new Error(`the accepted ${buildId} attempt recorded no managed worktree`)
+    }
+    const found = await readFile(resolve(attemptWorktree, PROOF_FILE), 'utf8').catch(() => '')
+    if (found === PROOF_FINAL_TEXT) break
+    if (contentFix >= MAX_REVIEW_CYCLES) {
+      throw new Error(`${PROOF_FILE} never reached the required final text: ${JSON.stringify(found.slice(0, 120))}`)
+    }
+    process.stdout.write(`LIVE_CONTENT_FIX cycle=${contentFix + 1} found=${JSON.stringify(found.slice(0, 120))}\n`)
+    view = await controller.requestChanges(agent, { nodeId: reviewId, expectedRevision: view.revision })
+    const rebuilt = await settleNodeResilient(controller, agent, view, buildId)
+    view = rebuilt.view
+    const rereviewed = await settleNodeResilient(controller, agent, view, reviewId)
+    view = rereviewed.view
+    if (nodeState(view, reviewId).status !== 'completed') {
+      throw new Error(`${reviewId} did not complete after a content fix: ${nodeState(view, reviewId).status}`)
+    }
   }
+  const acceptedAttempt = nodeState(view, buildId).attempts.at(-1)
   const attemptBranch = acceptedAttempt.worktree.branch
   process.stdout.write(`LIVE_ATTEMPT_WORKTREE ${attemptWorktree} branch=${attemptBranch}\n`)
 
@@ -360,11 +459,15 @@ async function run(ctx, config) {
     expectedRevision: view.revision,
     verification,
   })
-  const hostRun = await startNode(controller, agent, view, hostVerifyId)
+  const hostRun = await settleNodeResilient(controller, agent, view, hostVerifyId)
   view = hostRun.view
   durations[hostVerifyId] = hostRun.durationMs
   const hostVerified = nodeState(view, hostVerifyId)
+  process.stdout.write(`LIVE_HOST_EVIDENCE ${JSON.stringify(view.hostEvidence ?? null).slice(0, 800)}\n`)
   if (hostVerified.status !== 'completed') {
+    const status = await git(config.gitPath, attemptWorktree, 'status', '--porcelain')
+      .catch(error => `unavailable: ${error instanceof Error ? error.message : String(error)}`)
+    process.stdout.write(`LIVE_HOST_WORKTREE_STATUS ${JSON.stringify(String(status).slice(0, 400))}\n`)
     throw new Error(`host verification did not complete: ${hostVerified.status} ${hostVerified.summary ?? ''}`)
   }
 

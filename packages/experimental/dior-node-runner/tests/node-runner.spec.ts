@@ -168,7 +168,7 @@ describe('@deepseek-ai/dsh-experimental-dior-node-runner', () => {
     expect(leaderPrompt.text).toContain('Do not use tools or inspect the filesystem')
     expect(leaderPrompt.text).toContain('const child = await agent(')
     expect(leaderPrompt.text).toContain("return { decision: 'pass', summary:")
-    expect(leaderPrompt.text).toContain('retain at most 512 characters of actionable child feedback')
+    expect(leaderPrompt.text).toContain('make it self-contained within 1800 characters')
     expect(leaderPrompt.text).toContain('Never set provider, model, or reasoningEffort on agent()')
     expect(leaderPrompt.text).toContain('however the option is written')
     expect(leaderPrompt.text).toContain('may start several children and synthesize their outputs')

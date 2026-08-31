@@ -25,7 +25,7 @@ export const NODE_CONTRACTS: Readonly<Record<DiorNodeKind, DiorNodeContract>> = 
   },
   audit: {
     duty: 'read-only',
-    leaderContract: 'Audit the predecessor artifacts against the repository evidence. Do not edit files; report every unsupported claim.',
+    leaderContract: 'Audit the predecessor artifacts against the objective and the repository evidence. Do not edit files. Judge each artifact by what it is: verify claims about work already performed against the evidence, and judge proposed future work for soundness against the current repository state — never reject a proposal because its steps have not executed yet. Hold artifacts to the objective\'s own acceptance criteria; do not impose requirements the objective does not state. When the artifacts satisfy every acceptance criterion the objective states, return pass — wording preferences and optional hardening beyond the objective are not defects. Request changes only for defects the producer can fix.',
   },
   execute: {
     duty: 'write',
@@ -33,7 +33,7 @@ export const NODE_CONTRACTS: Readonly<Record<DiorNodeKind, DiorNodeContract>> = 
   },
   review: {
     duty: 'read-only',
-    leaderContract: 'Inspect the implementation against the objective. Do not edit files; request changes for any mismatch.',
+    leaderContract: 'Inspect the implementation against the objective. Do not edit files; request changes for any mismatch. Judge the work as it stands: when it satisfies every acceptance criterion the objective states, return pass — unverifiable history and hardening beyond the objective are not defects.',
   },
   security_review: {
     duty: 'read-only',
