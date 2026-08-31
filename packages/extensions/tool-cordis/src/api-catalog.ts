@@ -4322,6 +4322,26 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type DiorControllerAttemptId = Branded<\'DiorControllerAttemptId\'>;',
   },
   {
+    name: 'DiorControllerGitCommit',
+    declaration: 'export interface DiorControllerGitCommit {\n    readonly sha: string;\n    readonly alreadyPresent: boolean;\n}',
+  },
+  {
+    name: 'DiorControllerGitEvidence',
+    declaration: 'export interface DiorControllerGitEvidence {\n    readonly worktree: DiorControllerGitWorktree | null;\n    readonly commit: DiorControllerGitCommit | null;\n    readonly push: DiorControllerGitPush | null;\n    readonly pullRequest: DiorControllerGitPullRequest | null;\n}',
+  },
+  {
+    name: 'DiorControllerGitPullRequest',
+    declaration: 'export interface DiorControllerGitPullRequest {\n    readonly url: string;\n}',
+  },
+  {
+    name: 'DiorControllerGitPush',
+    declaration: 'export interface DiorControllerGitPush {\n    readonly ref: string;\n    readonly remoteHead: string | null;\n}',
+  },
+  {
+    name: 'DiorControllerGitWorktree',
+    declaration: 'export interface DiorControllerGitWorktree {\n    readonly path: string;\n    readonly branch: string | null;\n}',
+  },
+  {
     name: 'DiorControllerHandoff',
     declaration: 'export interface DiorControllerHandoff {\n    readonly sourceNodeId: DiorNodeId;\n    readonly summary: string;\n    readonly artifacts: readonly DiorControllerArtifactRef[];\n    readonly nodeRunId?: string;\n    readonly leaderRunId?: string;\n    readonly workflowRunId?: string;\n}',
   },
@@ -4331,7 +4351,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'DiorControllerMemoryCandidate',
-    declaration: 'export type DiorControllerMemoryCandidate = Pick<MemoryCandidateSnapshot, \'id\' | \'revision\' | \'file\' | \'content\' | \'contentSha256\' | \'origin\' | \'status\'>;',
+    declaration: 'export type DiorControllerMemoryCandidate = Pick<MemoryCandidateSnapshot, \'id\' | \'revision\' | \'file\' | \'content\' | \'contentSha256\' | \'origin\' | \'category\' | \'status\'>;',
   },
   {
     name: 'DiorControllerMemoryCandidateControl',
@@ -4350,6 +4370,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type DiorControllerNodeStatus = \'pending\' | \'running\' | \'awaiting_approval\' | \'completed\' | \'changes_requested\' | \'blocked\' | \'failed\' | \'cancelled\';',
   },
   {
+    name: 'DiorControllerReceipt',
+    declaration: 'export interface DiorControllerReceipt {\n    readonly kind: VerificationKind;\n    readonly passed: boolean;\n    readonly producingAttemptId: DiorAttemptId;\n    readonly failureCodes: readonly string[];\n}',
+  },
+  {
     name: 'DiorControllerRef',
     declaration: 'export interface DiorControllerRef {\n    readonly expectedRevision: number;\n}',
   },
@@ -4359,7 +4383,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'DiorControllerSnapshot',
-    declaration: 'export interface DiorControllerSnapshot {\n    readonly id: string;\n    readonly revision: number;\n    readonly rootSessionId: SessionId;\n    readonly goalRef: {\n        readonly id: GoalId;\n        readonly initialRevision: number;\n    };\n    readonly graphSpec: GraphSpec;\n    readonly nodes: readonly DiorControllerNodeSnapshot[];\n    readonly runState: DiorRunState;\n    readonly blockedReason?: DiorBlockedReason;\n    readonly verification?: DiorVerificationSpec;\n    readonly hostEvidence?: DiorHostEvidence;\n    readonly pendingIntent?: DiorControllerIntent;\n    readonly goalCompleted: boolean;\n}',
+    declaration: 'export interface DiorControllerSnapshot {\n    readonly id: string;\n    readonly revision: number;\n    readonly rootSessionId: SessionId;\n    readonly goalRef: {\n        readonly id: GoalId;\n        readonly initialRevision: number;\n    };\n    readonly graphSpec: GraphSpec;\n    readonly nodes: readonly DiorControllerNodeSnapshot[];\n    readonly runState: DiorRunState;\n    readonly blockedReason?: DiorBlockedReason;\n    readonly verification?: DiorVerificationSpec;\n    readonly hostEvidence?: DiorHostEvidence;\n    readonly receipts?: readonly DiorControllerReceipt[];\n    readonly pendingIntent?: DiorControllerIntent;\n    readonly goalCompleted: boolean;\n}',
   },
   {
     name: 'DiorControllerTaskCurrent',
@@ -4367,7 +4391,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'DiorControllerView',
-    declaration: 'export interface DiorControllerView extends DiorControllerSnapshot {\n    readonly coreStatus: \'provisioning\' | \'ready\' | \'failed\' | \'interrupted\';\n    readonly objective: string;\n    readonly goalCurrent?: {\n        readonly id: GoalId;\n        readonly revision: number;\n        readonly phase: string;\n    };\n    readonly taskCurrent: readonly DiorControllerTaskCurrent[];\n}',
+    declaration: 'export interface DiorControllerView extends DiorControllerSnapshot {\n    readonly coreStatus: \'provisioning\' | \'ready\' | \'failed\' | \'interrupted\';\n    readonly objective: string;\n    readonly goalCurrent?: {\n        readonly id: GoalId;\n        readonly revision: number;\n        readonly phase: string;\n    };\n    readonly taskCurrent: readonly DiorControllerTaskCurrent[];\n    readonly gitEvidence: DiorControllerGitEvidence;\n}',
   },
   {
     name: 'DiorFailure',
@@ -4515,7 +4539,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'DiorVerificationSpec',
-    declaration: 'export interface DiorVerificationSpec {\n    readonly workspacePath: string;\n    readonly worktreePath: string;\n    readonly expected: {\n        readonly repoIdentity: string;\n        readonly head: string;\n        readonly branch: string | null;\n    };\n    readonly artifacts: readonly {\n        readonly relativePath: string;\n        readonly size: number;\n        readonly sha256: string;\n    }[];\n}',
+    declaration: 'export interface DiorVerificationSpec {\n    readonly workspacePath: string;\n    readonly worktreePath: string;\n    readonly expected: {\n        readonly repoIdentity: string;\n        readonly head: string;\n        readonly branch: string | null;\n    };\n    readonly artifacts: readonly {\n        readonly relativePath: string;\n        readonly size: number;\n        readonly sha256: string;\n    }[];\n    readonly tests?: DiorVerificationTestCommand;\n}',
+  },
+  {
+    name: 'DiorVerificationTestCommand',
+    declaration: 'export interface DiorVerificationTestCommand {\n    readonly command: readonly string[];\n    readonly timeoutMs?: number;\n}',
   },
   {
     name: 'DiorWorkflowDefinition',

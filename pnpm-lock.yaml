@@ -5142,15 +5142,12 @@ importers:
       '@deepseek-ai/dsh-experimental-agent-team':
         specifier: workspace:^
         version: link:../agent-team
-      '@deepseek-ai/dsh-experimental-dior-agent':
+      '@deepseek-ai/dsh-experimental-dior-contracts':
         specifier: workspace:^
-        version: link:../dior-agent
+        version: link:../dior-contracts
       '@deepseek-ai/dsh-experimental-dior-memory':
         specifier: workspace:^
         version: link:../dior-memory
-      '@deepseek-ai/dsh-experimental-dior-node-runner':
-        specifier: workspace:^
-        version: link:../dior-node-runner
       '@deepseek-ai/dsh-goal':
         specifier: workspace:^
         version: link:../../goal/goal

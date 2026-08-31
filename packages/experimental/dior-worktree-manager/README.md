@@ -32,7 +32,14 @@ This private experimental package gives every Dior-agent run attempt its own Git
 Mount the local provider alongside a subprocess provider and call the service:
 
 ```ts
-const result = await ctx.diorWorktreeManager.create({
+import type { Context } from '@deepseek-ai/cordis'
+import type { DiorWorktreeRunId } from '@deepseek-ai/dsh-experimental-dior-worktree-manager'
+
+declare const ctx: Context
+declare const repositoryPath: string
+declare const repoIdentity: string
+declare const runId: DiorWorktreeRunId
+const created = await ctx.diorWorktreeManager.create({
   repo: { repositoryPath, repoIdentity },
   baseRef: 'main',
   runId,

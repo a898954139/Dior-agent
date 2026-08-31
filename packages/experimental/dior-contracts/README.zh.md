@@ -32,6 +32,7 @@ kind: "package-reference"
 ```ts
 import { parseGraphSpec } from '@deepseek-ai/dsh-experimental-dior-contracts'
 
+declare const untrustedInput: unknown
 const spec = parseGraphSpec(untrustedInput)
 ```
 

@@ -30,6 +30,13 @@ kind: "package-reference"
 本包 mount `ctx.diorWorkflowCatalog`，这是一个抽象 seam，其 local provider 从本包自己的 definition 作答。每个方法都是同步且无副作用的，因为一次 catalog 应答不接触任何 repository、session 或 model。
 
 ```ts
+import type { Context } from '@deepseek-ai/cordis'
+import type { PhaseProfile } from '@deepseek-ai/dsh-experimental-dior-contracts'
+import type {} from '@deepseek-ai/dsh-experimental-dior-workflow-catalog'
+
+declare const ctx: Context
+declare const objective: string
+declare const profiles: Readonly<Record<string, PhaseProfile>> | undefined
 const selection = ctx.diorWorkflowCatalog.select(objective)
 const spec = ctx.diorWorkflowCatalog.materialize(selection.id, selection.reason, profiles)
 ```

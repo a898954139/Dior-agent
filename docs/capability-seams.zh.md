@@ -190,6 +190,12 @@ flowchart LR
   svc_diorMemory["ctx.diorMemory<br/>Dior-agent bounded memory recall"]
   pkg_experimental_dior_node_runner["experimental-dior-node-runner"]
   svc_diorNodeRunner["ctx.diorNodeRunner<br/>Dior-agent phase attempt runner"]
+  pkg_experimental_dior_workflow_catalog["experimental-dior-workflow-catalog"]
+  svc_diorWorkflowCatalog["ctx.diorWorkflowCatalog<br/>Dior-agent workflow catalog"]
+  pkg_experimental_dior_worktree_manager["experimental-dior-worktree-manager"]
+  svc_diorWorktreeManager["ctx.diorWorktreeManager<br/>Dior-agent worktree lifecycle"]
+  pkg_experimental_dior_git_gateway["experimental-dior-git-gateway"]
+  svc_diorGitGateway["ctx.diorGitGateway<br/>Dior-agent Git delivery gateway"]
   pkg_experimental_dior_worktree_verifier["experimental-dior-worktree-verifier"]
   svc_diorWorktreeVerifier["ctx.diorWorktreeVerifier<br/>Dior-agent read-only HostVerify"]
   pkg_inspector["inspector"]
@@ -264,8 +270,11 @@ flowchart LR
   pkg_experimental_agent_team --> svc_agentTeams
   pkg_experimental_dior_agent --> svc_diorOrchestration
   pkg_experimental_dior_controller --> svc_diorController
+  pkg_experimental_dior_git_gateway --> svc_diorGitGateway
   pkg_experimental_dior_memory --> svc_diorMemory
   pkg_experimental_dior_node_runner --> svc_diorNodeRunner
+  pkg_experimental_dior_workflow_catalog --> svc_diorWorkflowCatalog
+  pkg_experimental_dior_worktree_manager --> svc_diorWorktreeManager
   pkg_experimental_dior_worktree_verifier --> svc_diorWorktreeVerifier
   pkg_file_reference --> svc_fileReferences
   pkg_file_reference_local --> svc_fileReferences
@@ -379,10 +388,13 @@ flowchart LR
   svc_credentials --> pkg_llm_pi_ai
   svc_deepseekLlmApiExtensions --> pkg_llm_deepseek
   svc_diorController --> pkg_experimental_client_ui_dior_agent
+  svc_diorGitGateway --> pkg_experimental_dior_controller
   svc_diorMemory --> pkg_experimental_dior_controller
+  svc_diorNodeRunner --> pkg_experimental_dior_controller
   svc_diorOrchestration --> pkg_experimental_command_dior_agent
   svc_diorOrchestration --> pkg_experimental_dior_controller
-  svc_diorNodeRunner --> pkg_experimental_dior_controller
+  svc_diorWorkflowCatalog --> pkg_experimental_command_dior_agent
+  svc_diorWorktreeManager --> pkg_experimental_dior_controller
   svc_diorWorktreeVerifier --> pkg_experimental_dior_controller
   svc_directoryPicker --> pkg_api_workspace_controller
   svc_dynamicCordisRunner --> pkg_tool_cordis
@@ -547,10 +559,13 @@ flowchart LR
 | `ctx.compaction` | `seam` | [`compaction`](../packages/compaction/compaction) | [`compaction-basic`](../packages/compaction/compaction-basic) | [`compaction-basic`](../packages/compaction/compaction-basic) | - | 基础后端消费步骤后的压力事件和请求错误恢复事件；不存在面向模型的压缩工具。 |
 | `ctx.subagents` | `seam` | [`subagent`](../packages/subagent/subagent) | [`subagent-spawn-in-process`](../packages/subagent/subagent-spawn-in-process), [`subagent-fork-in-process`](../packages/subagent/subagent-fork-in-process), [`subagent-acp`](../packages/subagent/subagent-acp), [`subagent-codex`](../packages/subagent/subagent-codex), [`subagent-claude-code`](../packages/subagent/subagent-claude-code), [`subagent-dsh-sdk`](../packages/subagent/subagent-dsh-sdk) | [`tool-subagent`](../packages/subagent/tool-subagent), [`tool-subagent-control`](../packages/subagent/tool-subagent-control), [`tool-ralph`](../packages/workflow/tool-ralph) | - | 提供方实现传输；该服务还负责可选的、基于 Activation 的延续编排，tool-subagent 选择一次性或可延续委派，tool-subagent-control 传递后续消息，而 tool-ralph 要求一条全新的结构化输出路由。 |
 | `ctx.agentTeams` | `core` | [`experimental-agent-team`](../packages/experimental/agent-team) | - | [`experimental-tool-agent-team`](../packages/experimental/tool-agent-team), [`experimental-client-ui-agent-team`](../packages/experimental/client-ui-agent-team), [`experimental-dior-agent`](../packages/experimental/dior-agent), [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | 负责隐式 Root roster、持久 peer mailbox、共享任务 DAG、continuable child 生命周期与生成式 Team Remote method；tool-agent-team 提供模型控制工具，client-ui-agent-team 挂载浏览器 contribution。 |
-| `ctx.diorOrchestration` | `core` | [`experimental-dior-agent`](../packages/experimental/dior-agent) | - | [`experimental-command-dior-agent`](../packages/experimental/command-dior-agent), [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | 通过提交 Goal 与线性 Team 任务引用创建一个 root 作用域的五阶段 run；后续可变事实留在 Goal、Team 与 controller 中。 |
+| `ctx.diorOrchestration` | `core` | [`experimental-dior-agent`](../packages/experimental/dior-agent) | - | [`experimental-command-dior-agent`](../packages/experimental/command-dior-agent), [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | 通过提交 Goal 与按依赖派生阻塞的逐节点 Team 任务引用物化一个 root 作用域的 GraphSpec run；后续可变事实留在 Goal、Team 与 controller 中。 |
 | `ctx.diorController` | `core` | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | [`experimental-client-ui-dior-agent`](../packages/experimental/client-ui-dior-agent) | - | 在核心 run、Team 任务、bounded memory recall、phase attempt、Host verification 与 Goal 完成之间协调精确版本的 phase control，不拥有模型执行或 worktree mutation。 |
 | `ctx.diorMemory` | `core` | [`experimental-dior-memory`](../packages/experimental/dior-memory) | - | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | 把固定的可信 memory 文件读入明确标示为不可信的模型 context，并记录可评审的 learning candidate；其文件写入需要独立的 CAS acceptance。 |
 | `ctx.diorNodeRunner` | `core` | [`experimental-dior-node-runner`](../packages/experimental/dior-node-runner) | - | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | 运行一个已获授权的 phase：通过 subagent 委派一个 bounded leader，并通过 workflow engine 运行一段 bounded workflow script，返回一个由 holder 拥有的 result handle。 |
+| `ctx.diorWorkflowCatalog` | `core` | [`experimental-dior-workflow-catalog`](../packages/experimental/dior-workflow-catalog) | - | [`experimental-command-dior-agent`](../packages/experimental/command-dior-agent) | - | 拥有六个纯数据工作流定义、记录选择原因的确定性目标选择器，以及不可能剥除 review、HostVerify 或安全节点的受限组合器。 |
+| `ctx.diorWorktreeManager` | `core` | [`experimental-dior-worktree-manager`](../packages/experimental/dior-worktree-manager) | - | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | 创建、检视并窄范围移除一个带唯一任务分支的按尝试隔离 Git 工作树；重试绝不复用脏的前驱，主检出绝不被触碰。 |
+| `ctx.diorGitGateway` | `core` | [`experimental-dior-git-gateway`](../packages/experimental/dior-git-gateway) | - | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | 以回执背书的 Checks-run 行提交、推送任务分支、经抽象传输开启目标分支 pull request、重推导声明的测试结果，并在补做前探测持久意图；merge 与 deploy 在结构上不存在。 |
 | `ctx.diorWorktreeVerifier` | `core` | [`experimental-dior-worktree-verifier`](../packages/experimental/dior-worktree-verifier) | - | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | 通过本地 subprocess Git 调用校验明确提供的 Git worktree、allow-listed artifact bytes 与 Host path stability，不负责创建、切换、合并、修复或删除某个 checkout。 |
 | `ctx.inspector` | `core` | `inspector` | - | - | - | 负责 Worker 托管的 CDP target，以及独立于传输的 Host 和 Client observation 与 Cordis tree query API。 |
 | `ctx.jobs` | `seam` | [`jobs`](../packages/jobs/jobs) | [`jobs-local`](../packages/jobs/jobs-local) | [`tool-bash`](../packages/shell/tool-bash), [`tool-terminal`](../packages/terminal/tool-terminal), [`tool-subagent`](../packages/subagent/tool-subagent), [`tool-jobs`](../packages/jobs/tool-jobs) | - | 生产方（后台 bash、PTY 发送和 subagent 委派）登记正在运行的工作；tool-jobs 是面向模型的控制器，用于读取、列出和终止这些工作；jobs-local 是进程本地注册表。 |

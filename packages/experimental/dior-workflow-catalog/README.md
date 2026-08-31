@@ -30,6 +30,13 @@ This private experimental package owns the shapes a Dior-agent run can take. It 
 The package mounts `ctx.diorWorkflowCatalog`, an abstract seam whose local provider answers from this package's own definitions. Every method is synchronous and free of side effects, because a catalog answer touches no repository, session, or model.
 
 ```ts
+import type { Context } from '@deepseek-ai/cordis'
+import type { PhaseProfile } from '@deepseek-ai/dsh-experimental-dior-contracts'
+import type {} from '@deepseek-ai/dsh-experimental-dior-workflow-catalog'
+
+declare const ctx: Context
+declare const objective: string
+declare const profiles: Readonly<Record<string, PhaseProfile>> | undefined
 const selection = ctx.diorWorkflowCatalog.select(objective)
 const spec = ctx.diorWorkflowCatalog.materialize(selection.id, selection.reason, profiles)
 ```

@@ -32,7 +32,14 @@ kind: "package-reference"
 将本地 Provider 与一个 subprocess Provider 一同挂载，然后调用该服务：
 
 ```ts
-const result = await ctx.diorWorktreeManager.create({
+import type { Context } from '@deepseek-ai/cordis'
+import type { DiorWorktreeRunId } from '@deepseek-ai/dsh-experimental-dior-worktree-manager'
+
+declare const ctx: Context
+declare const repositoryPath: string
+declare const repoIdentity: string
+declare const runId: DiorWorktreeRunId
+const created = await ctx.diorWorktreeManager.create({
   repo: { repositoryPath, repoIdentity },
   baseRef: 'main',
   runId,

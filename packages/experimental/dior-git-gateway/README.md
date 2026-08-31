@@ -44,7 +44,14 @@ The separation matters for what the receipt means. A node that reports "my tests
 Mount the local provider alongside a subprocess provider and call the service:
 
 ```ts
-const result = await ctx.diorGitGateway.verifyTests({
+import type { Context } from '@deepseek-ai/cordis'
+import type { DiorAttemptId } from '@deepseek-ai/dsh-experimental-dior-contracts'
+import type {} from '@deepseek-ai/dsh-experimental-dior-git-gateway'
+
+declare const ctx: Context
+declare const head: string
+declare const attemptId: DiorAttemptId
+const verified = await ctx.diorGitGateway.verifyTests({
   worktreePath: '/managed/worktrees/run-1-attempt-1',
   repoIdentity: '/repo/.git',
   branch: 'dior/task/run-1/attempt-1',

@@ -32,6 +32,7 @@ The package registers no Cordis service. Import the validator you need and call 
 ```ts
 import { parseGraphSpec } from '@deepseek-ai/dsh-experimental-dior-contracts'
 
+declare const untrustedInput: unknown
 const spec = parseGraphSpec(untrustedInput)
 ```
 

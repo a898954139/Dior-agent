@@ -634,19 +634,19 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-experimental-command-dior-agent`
 
-需要：`commands` · `diorOrchestration`
+需要：`commands` · `diorOrchestration` · `diorWorkflowCatalog`
 
 ```ts config-catalog
-/** Explicit provider profiles required by the fixed five-phase Dior run. */
+/** Optional deployment-bound profile catalog, keyed by catalog profile id. */
 export interface Config {
-  /** One provider profile for each fixed Dior phase. */
-  readonly profiles: DiorProviderProfileMap
+  /** Profile catalog overriding the selected workflow definition's own defaults. */
+  readonly profiles?: { readonly [profileId: string]: PhaseProfile }
 }
 ```
 
-依赖：[`DiorProviderProfileMap`](subsystems/dior.zh.md)
+依赖：[`PhaseProfile`](subsystems/dior.zh.md)
 
-来源：[`packages/experimental/command-dior-agent/src/index.ts:90`](../packages/experimental/command-dior-agent/src/index.ts)
+来源：[`packages/experimental/command-dior-agent/src/index.ts:61`](../packages/experimental/command-dior-agent/src/index.ts)
 
 <a id="deepseek-aidsh-experimental-dior-agent"></a>
 
@@ -679,14 +679,18 @@ export interface Config {
 需要：`agents`
 
 ```ts config-catalog
-/** Controller deployment bounds. */
+/** Controller deployment bounds and run budgets. */
 export interface Config {
-  /** Maximum characters retained in phase summaries and candidate text. */
+  /** Maximum characters retained in node summaries and candidate text. */
   readonly maxSummaryLength?: number
   /** Maximum characters retained in user-provided stop reason messages. */
   readonly maxReasonMessageLength?: number
-  /** Maximum attempts allowed for one fixed phase before explicit recovery. */
-  readonly maxAttemptsPerPhase?: number
+  /** Maximum attempts allowed on one node before the run blocks as budget-exhausted. */
+  readonly maxAttemptsPerNode?: number
+  /** Maximum wall-clock milliseconds one run may consume before blocking. */
+  readonly maxWallClockMs?: number
+  /** Maximum total model tokens one run may consume before blocking. */
+  readonly maxTotalTokens?: number
   /** Maximum characters of recalled untrusted memory copied into an objective. */
   readonly maxMemoryContextLength?: number
   /** Maximum output artifact references retained per completed attempt. */
@@ -717,6 +721,42 @@ export interface Config {
   readonly maxCommandArgs?: number
   /** Maximum accepted total argv byte length for a declared command. */
   readonly maxCommandBytes?: number
+  /** Exact absolute Git executable path; PATH lookup is never used. */
+  readonly gitPath?: string
+  /** Exact absolute pull-request client path used by the default transport. */
+  readonly pullRequestClientPath?: string
+  /** Column the commit body prose is wrapped to. */
+  readonly commitBodyColumns?: number
+  /** Maximum repository-relative paths one commit may stage. */
+  readonly maxStagedPaths?: number
+  /** Deployment-tunable security-trigger pattern sets, keyed by trigger class. */
+  securityTriggers?: { [K in SecurityTriggerClass]?: SecurityTriggerPatterns }
+  /** Maximum bytes of diff text scanned for security-trigger content matches. */
+  readonly maxDiffScanBytes?: number
+}
+
+/** One security-trigger class evaluated against changed paths and diff content. */
+export type SecurityTriggerClass =
+  | 'auth'
+  | 'credentials'
+  | 'filesystem-boundary'
+  | 'external-api'
+  | 'database'
+  | 'user-input'
+  | 'cryptography'
+
+/**
+ * Deployment-tunable pattern set for one trigger class.
+ *
+ * The arrays are mutable because this type is parsed from `cordis.yml`
+ * configuration; `resolveSecurityTriggers` compiles and detaches them before
+ * anything else reads them.
+ */
+export interface SecurityTriggerPatterns {
+  /** Regular-expression sources matched against each changed repository-relative path. */
+  paths?: string[]
+  /** Regular-expression sources matched against added diff content lines. */
+  content?: string[]
 }
 ```
 

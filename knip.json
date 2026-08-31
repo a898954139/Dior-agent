@@ -719,16 +719,6 @@
         "tests/**/*.ts"
       ]
     },
-    "packages/test-support/loader-smoke": {
-      "entry": [
-        "tests/**/*.spec.ts",
-        "tests/fixtures/*.ts"
-      ],
-      "project": [
-        "src/**/*.ts",
-        "tests/**/*.ts"
-      ]
-    },
     "packages/experimental/agent-team-profile": {
       "ignoreDependencies": [
         "@deepseek-ai/dsh-experimental-agent-team",
@@ -777,11 +767,11 @@
         "@deepseek-ai/dsh-subagent-claude-code",
         "@deepseek-ai/dsh-experimental-dior-memory",
         "@deepseek-ai/dsh-experimental-dior-worktree-verifier",
-        "@deepseek-ai/dsh-experimental-dior-agent",
         "@deepseek-ai/dsh-experimental-dior-agent-presets",
         "@deepseek-ai/dsh-experimental-dior-node-runner",
         "@deepseek-ai/dsh-experimental-dior-controller",
-        "@deepseek-ai/dsh-experimental-command-dior-agent"
+        "@deepseek-ai/dsh-experimental-dior-worktree-manager",
+        "@deepseek-ai/dsh-experimental-dior-git-gateway"
       ]
     },
     "packages/experimental/dior-agent-presets": {

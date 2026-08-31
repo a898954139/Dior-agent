@@ -44,7 +44,14 @@ HostVerify 独立重推导五项内容。`dior-worktree-verifier` 覆盖其中�
 在挂载 subprocess provider 的同时挂载本地 provider，然后调用该服务：
 
 ```ts
-const result = await ctx.diorGitGateway.verifyTests({
+import type { Context } from '@deepseek-ai/cordis'
+import type { DiorAttemptId } from '@deepseek-ai/dsh-experimental-dior-contracts'
+import type {} from '@deepseek-ai/dsh-experimental-dior-git-gateway'
+
+declare const ctx: Context
+declare const head: string
+declare const attemptId: DiorAttemptId
+const verified = await ctx.diorGitGateway.verifyTests({
   worktreePath: '/managed/worktrees/run-1-attempt-1',
   repoIdentity: '/repo/.git',
   branch: 'dior/task/run-1/attempt-1',

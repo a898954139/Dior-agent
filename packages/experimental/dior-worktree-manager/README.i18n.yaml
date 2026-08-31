@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/experimental/dior-worktree-manager/README.md
-README.md: cad9acb00087938c1db3f942d6bacfe14743fb3a
-README.zh.md: 53ff32ca0f6462f72dda66d15ffaf60c22e960aa
+README.md: 8bbcf9cc89f385257b4405eb873e8452ba038ec3
+README.zh.md: 2068ad902ca9f79916c9f530047caefbca462bf5
