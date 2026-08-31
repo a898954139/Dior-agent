@@ -200,9 +200,9 @@ async retryNode(agent: Agent, request: DiorNodeControlRequest): Promise<DiorCont
 async approveNode(agent: Agent, request: DiorNodeControlRequest): Promise<DiorControllerView>
 
 /**
- * Route a review node's changes request to the producer the graph names.
+ * Route a rewinding node's changes request to the producer the graph names.
  * @param agent - exact live Agent used for root authorization.
- * @param request - review node and expected revision.
+ * @param request - rewinding node (audit or review kind) and expected revision.
  * @returns the rewound live controller view.
  */
 async requestChanges(agent: Agent, request: DiorNodeControlRequest): Promise<DiorControllerView>

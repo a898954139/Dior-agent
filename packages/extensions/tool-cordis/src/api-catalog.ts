@@ -878,8 +878,8 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: 'async requestChanges(agent: Agent, request: DiorNodeControlRequest): Promise<DiorControllerView>',
-        description: 'Route a review node\'s changes request to the producer the graph names.',
-        parameters: [{ name: 'agent', description: 'exact live Agent used for root authorization.' }, { name: 'request', description: 'review node and expected revision.' }],
+        description: 'Route a rewinding node\'s changes request to the producer the graph names.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for root authorization.' }, { name: 'request', description: 'rewinding node (audit or review kind) and expected revision.' }],
         returns: 'the rewound live controller view.',
       },
       {
