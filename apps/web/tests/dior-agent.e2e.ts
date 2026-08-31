@@ -196,6 +196,7 @@ function snapshotOf(view: DiorControllerView): DiorControllerSnapshot {
     coreStatus: _coreStatus,
     goalCurrent: _goalCurrent,
     taskCurrent: _taskCurrent,
+    gitEvidence: _gitEvidence,
     ...snapshot
   } = view
   return snapshot
@@ -353,8 +354,10 @@ async function expectGraphShape(page: Page): Promise<void> {
     ['build-review', 'security-review'],
     ['build-review', 'host-verify'],
   ]) {
+    // Playwright's getByTitle matches title attributes, not SVG <title>
+    // children, so the edge set is read through each line's data-testid.
     await expect.poll(
-      () => graph.getByTitle(`${from} leads to ${to}`).count(),
+      () => graph.getByTestId(`dior-edge-${from}-${to}`).count(),
       { timeout: 10_000 },
     ).toBeGreaterThan(0)
   }
@@ -463,7 +466,7 @@ describe.skipIf(MODE === 'record')('web e2e: Dior-agent HostVerify', () => {
       return view?.nodes.find(node => node.id === 'host-verify')?.status
     }, { timeout: 30_000 }).toBe('completed')
 
-    await page.getByText('Host verification passed').waitFor({ timeout: 15_000 })
+    await page.getByText('Host verification passed').first().waitFor({ timeout: 15_000 })
     const evidence = page.getByRole('region', { name: 'Host evidence' })
     await evidence.getByText('Worktree').waitFor()
     await evidence.getByText('Artifact').waitFor()

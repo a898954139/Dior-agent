@@ -28,7 +28,7 @@ describe.skipIf(!requiredArtifacts)('Dior controller built LIB', () => {
     const output = JSON.parse(result.stdout.trim().split('\n').at(-1) ?? '{}') as { className: string; methods: string[] }
     expect(output.className).toBe('DiorControllerService')
     expect(output.methods).toContain('@deepseek-ai/dsh-experimental-dior-controller#diorController/view')
-    expect(output.methods).toContain('@deepseek-ai/dsh-experimental-dior-controller#diorController/startPhase')
+    expect(output.methods).toContain('@deepseek-ai/dsh-experimental-dior-controller#diorController/startNode')
   })
 })
 
