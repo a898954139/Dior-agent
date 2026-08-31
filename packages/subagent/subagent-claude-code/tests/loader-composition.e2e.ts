@@ -46,6 +46,7 @@ describe('product-provider public Loader composition', () => {
           name: 'codex',
           capabilities: {
             agentOptions: true,
+            cwd: true,
             supportedAgentOptions: ['model', 'reasoningEffort'],
             outputSchema: false,
             depthLimit: false,
@@ -58,6 +59,7 @@ describe('product-provider public Loader composition', () => {
           name: 'claude-code',
           capabilities: {
             agentOptions: true,
+            cwd: true,
             supportedAgentOptions: ['model', 'reasoningEffort'],
             outputSchema: false,
             depthLimit: false,
@@ -70,6 +72,7 @@ describe('product-provider public Loader composition', () => {
           name: 'claude-primary',
           capabilities: {
             agentOptions: true,
+            cwd: true,
             supportedAgentOptions: ['model', 'reasoningEffort'],
             outputSchema: false,
             depthLimit: false,
@@ -82,6 +85,7 @@ describe('product-provider public Loader composition', () => {
           name: 'claude-secondary',
           capabilities: {
             agentOptions: true,
+            cwd: true,
             supportedAgentOptions: ['model', 'reasoningEffort'],
             outputSchema: false,
             depthLimit: false,

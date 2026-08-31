@@ -154,7 +154,7 @@ export function resolveChildCwd(
   prefix: string,
   configured: string | undefined,
   parentCwd: string | undefined,
-  requested?: string | undefined,
+  requested?: string,
 ): string {
   // A request cwd arrives per start and so was never load-validated; check it
   // here, before the process boundary turns a bad path into a spawn ENOENT.

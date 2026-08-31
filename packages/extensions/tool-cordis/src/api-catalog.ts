@@ -4463,7 +4463,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'DiorNodeRunRequest',
-    declaration: 'export interface DiorNodeRunRequest {\n    readonly nodeId: DiorNodeId;\n    readonly kind: DiorNodeKind;\n    readonly taskId: TeamTaskId;\n    readonly attemptId?: string;\n    readonly objective: string;\n    readonly instructions?: string;\n    readonly profile: DiorProviderProfileSnapshot;\n    readonly artifactRefs?: readonly DiorInputArtifactRef[];\n    readonly bounds?: DiorNodeRunBounds;\n    readonly signal?: AbortSignal;\n}',
+    declaration: 'export interface DiorNodeRunRequest {\n    readonly nodeId: DiorNodeId;\n    readonly kind: DiorNodeKind;\n    readonly taskId: TeamTaskId;\n    readonly attemptId?: string;\n    readonly objective: string;\n    readonly instructions?: string;\n    readonly profile: DiorProviderProfileSnapshot;\n    readonly artifactRefs?: readonly DiorInputArtifactRef[];\n    readonly bounds?: DiorNodeRunBounds;\n    readonly worktreePath?: string;\n    readonly signal?: AbortSignal;\n}',
   },
   {
     name: 'DiorNodeRunResult',
@@ -6183,7 +6183,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubagentCapabilities',
-    declaration: 'export interface SubagentCapabilities {\n    readonly agentOptions: boolean;\n    readonly supportedAgentOptions?: readonly SubagentAgentOptionKey[];\n    readonly outputSchema: boolean;\n    readonly depthLimit: boolean;\n    readonly toolFilter: boolean;\n    readonly persona: boolean;\n}',
+    declaration: 'export interface SubagentCapabilities {\n    readonly agentOptions: boolean;\n    readonly supportedAgentOptions?: readonly SubagentAgentOptionKey[];\n    readonly outputSchema: boolean;\n    readonly depthLimit: boolean;\n    readonly toolFilter: boolean;\n    readonly persona: boolean;\n    readonly cwd: boolean;\n}',
   },
   {
     name: 'SubagentCatalog',
@@ -6263,7 +6263,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubagentStartRequest',
-    declaration: 'export interface SubagentStartRequest {\n    readonly label?: string;\n    readonly prompt: ContentBlock[];\n    readonly parent: Agent;\n    readonly signal: AbortSignal;\n    readonly agentOptions?: AgentOptions;\n    readonly outputSchema?: ObjectJsonSchema;\n    readonly maxDepth?: number;\n    readonly toolFilter?: ToolRestriction;\n    readonly persona?: string;\n}',
+    declaration: 'export interface SubagentStartRequest {\n    readonly label?: string;\n    readonly prompt: ContentBlock[];\n    readonly parent: Agent;\n    readonly signal: AbortSignal;\n    readonly agentOptions?: AgentOptions;\n    readonly outputSchema?: ObjectJsonSchema;\n    readonly maxDepth?: number;\n    readonly toolFilter?: ToolRestriction;\n    readonly cwd?: string;\n    readonly persona?: string;\n}',
   },
   {
     name: 'SubagentStopReason',
@@ -6907,7 +6907,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'WorkflowStartRequest',
-    declaration: 'export interface WorkflowStartRequest {\n    script: string;\n    meta: WorkflowMeta;\n    args?: unknown;\n    subagentProvider?: string;\n    subagentModel?: string;\n    subagentReasoningEffort?: ReasoningEffortId;\n    childRouteLocked?: boolean;\n    maxTotalAgents?: number;\n    parent: Agent;\n    signal?: AbortSignal;\n}',
+    declaration: 'export interface WorkflowStartRequest {\n    script: string;\n    meta: WorkflowMeta;\n    args?: unknown;\n    subagentProvider?: string;\n    subagentModel?: string;\n    subagentReasoningEffort?: ReasoningEffortId;\n    subagentCwd?: string;\n    childRouteLocked?: boolean;\n    maxTotalAgents?: number;\n    parent: Agent;\n    signal?: AbortSignal;\n}',
   },
   {
     name: 'WorkflowStopReason',

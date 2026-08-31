@@ -99,7 +99,7 @@ describe('Dior attempt worktree confinement', () => {
     const config = resolveConfig({})
     expect(resolveRequest({ ...request, worktreePath: '/tmp/dior-attempt' }, config).worktreePath).toBe('/tmp/dior-attempt')
     expect(resolveRequest(request, config).worktreePath).toBeUndefined()
-    expect(() => resolveRequest({ ...request, worktreePath: 'relative' } as never, config)).toThrow()
+    expect(() => resolveRequest({ ...request, worktreePath: 'relative' }, config)).toThrow()
   })
 })
 

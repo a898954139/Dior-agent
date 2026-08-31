@@ -32,6 +32,13 @@ interface WorkflowStartRequest {
   /** Optional reasoning effort inherited by child calls that do not select one explicitly. */
   subagentReasoningEffort?: ReasoningEffortId
   /**
+   * Optional absolute working directory every child of this run is started in,
+   * overriding the parent session's workspace cwd. A caller whose run is
+   * confined to a directory it owns sets it; the chosen subagent provider must
+   * advertise the `cwd` capability, or the first child start fails.
+   */
+  subagentCwd?: string
+  /**
    * When true, the engine REJECTS any `provider`, `model`, or `reasoningEffort`
    * the script passes to `agent()`, failing that call and the run. A caller
    * whose route is an invariant of the run — every child on the one route the

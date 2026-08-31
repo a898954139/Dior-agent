@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write docs/subsystems/subagent.md
-subagent.md: aa426a38f2c55178babee58ab7f216cc097efd49
-subagent.zh.md: cecb73a30f77e82aa26cd3b7ebf8cdc07493948b
+subagent.md: 699eb36db68191fc730cf9c0b8a6410f04754d5a
+subagent.zh.md: 4fcde7ff943cf9f85b6b4f274b621a3f03c36cf0
