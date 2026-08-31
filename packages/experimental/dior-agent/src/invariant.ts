@@ -1,4 +1,4 @@
-/** Runtime invariant companion for the Dior-agent durable run stream. */
+/** Runtime invariant companion for the Dior-agent durable graph run stream. */
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { InvariantFailure, InvariantInstaller } from '@deepseek-ai/dsh-invariants'

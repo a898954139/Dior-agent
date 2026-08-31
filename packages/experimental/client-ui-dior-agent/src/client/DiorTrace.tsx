@@ -2,12 +2,11 @@
 
 import type { ReactNode } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { DiorNodeId } from '@deepseek-ai/dsh-experimental-dior-contracts'
 import type {
-  DiorControllerPhaseSnapshot,
-  DiorPhaseRunSnapshot,
-  DiorPhaseId,
+  DiorControllerNodeSnapshot,
+  DiorNodeRunSnapshot,
 } from './controller-contract.ts'
-import type { DiorAgentKey } from './locales.ts'
 import css from './DiorTrace.module.css'
 
 /** Session navigation and translated copy supplied by the board owner. */
@@ -18,9 +17,11 @@ export interface DiorTraceInjected {
 
 /** Props for the trace component. */
 export interface DiorTraceProps extends PropsLocale<'dior-agent'>, DiorTraceInjected {
-  readonly phases: readonly DiorControllerPhaseSnapshot[]
-  /** All attempts from the root `diorPhaseRuns` projection, when available. */
-  readonly phaseRuns?: readonly DiorPhaseRunSnapshot[]
+  readonly nodes: readonly DiorControllerNodeSnapshot[]
+  /** Node title per node id, taken from the GraphSpec; titles are data, not copy. */
+  readonly titles: ReadonlyMap<DiorNodeId, string>
+  /** All attempts from the root `diorNodeRuns` projection, when available. */
+  readonly nodeRuns?: readonly DiorNodeRunSnapshot[]
 }
 
 function valueOrFallback(value: string | undefined, t: DiorTraceProps['t']): string {
@@ -46,50 +47,48 @@ function leaderValue(value: string | undefined, props: Pick<DiorTraceProps, 't' 
 }
 
 interface TraceRecord {
-  readonly phase: DiorPhaseId
+  readonly nodeId: DiorNodeId
+  readonly title: string
   readonly attemptId?: string
   readonly taskId: string
-  readonly phaseRunId?: string
+  readonly nodeRunId?: string
   readonly leaderRunId?: string
   readonly workflowRunId?: string
 }
 
-const PHASE_LABELS: Record<DiorPhaseId, DiorAgentKey> = {
-  plan: 'phase.plan',
-  plan_audit: 'phase.plan_audit',
-  execute: 'phase.execute',
-  review: 'phase.review',
-  host_verify: 'phase.host_verify',
-}
-
 function traceRecords(
-  phases: readonly DiorControllerPhaseSnapshot[],
-  phaseRuns: readonly DiorPhaseRunSnapshot[] | undefined,
+  nodes: readonly DiorControllerNodeSnapshot[],
+  titles: ReadonlyMap<DiorNodeId, string>,
+  nodeRuns: readonly DiorNodeRunSnapshot[] | undefined,
 ): readonly TraceRecord[] {
-  return phases.flatMap((phase) => {
-    const runs = phaseRuns?.filter(run => run.phase === phase.id && run.taskId === phase.taskId) ?? []
+  return nodes.flatMap((node) => {
+    const title = titles.get(node.id) ?? node.id
+    const runs = nodeRuns?.filter(run => run.nodeId === node.id && run.taskId === node.taskId) ?? []
     if (runs.length > 0) return runs.map(run => ({
-      phase: phase.id,
+      nodeId: node.id,
+      title,
       attemptId: run.attemptId,
       taskId: String(run.taskId),
-      phaseRunId: String(run.id),
+      nodeRunId: String(run.id),
       ...run.leaderRunId === undefined ? {} : { leaderRunId: String(run.leaderRunId) },
       ...run.workflowRunId === undefined ? {} : { workflowRunId: run.workflowRunId },
     }))
+    const attempt = node.attempts.at(-1)
     return [{
-      phase: phase.id,
-      taskId: String(phase.taskId),
-      ...phase.currentAttemptId === undefined ? {} : { attemptId: String(phase.currentAttemptId) },
-      ...phase.phaseRunId === undefined ? {} : { phaseRunId: phase.phaseRunId },
-      ...phase.leaderRunId === undefined ? {} : { leaderRunId: phase.leaderRunId },
-      ...phase.workflowRunId === undefined ? {} : { workflowRunId: phase.workflowRunId },
+      nodeId: node.id,
+      title,
+      taskId: String(node.taskId),
+      ...node.currentAttemptId === undefined ? {} : { attemptId: String(node.currentAttemptId) },
+      ...attempt?.nodeRunId === undefined ? {} : { nodeRunId: attempt.nodeRunId },
+      ...attempt?.leaderRunId === undefined ? {} : { leaderRunId: attempt.leaderRunId },
+      ...attempt?.workflowRunId === undefined ? {} : { workflowRunId: attempt.workflowRunId },
     }]
   })
 }
 
-/** Render one phase's Task → phaseRun → leader → workflow relationship. */
-export function DiorTrace({ phases, phaseRuns, ...props }: DiorTraceProps): ReactNode {
-  const records = traceRecords(phases, phaseRuns)
+/** Render each node's Task → nodeRun → leader → workflow relationship. */
+export function DiorTrace({ nodes, titles, nodeRuns, ...props }: DiorTraceProps): ReactNode {
+  const records = traceRecords(nodes, titles, nodeRuns)
   return (
     <section className={css.root} aria-label={props.t('trace.aria')}>
       <h2 className={css.title}>{props.t('trace.title')}</h2>
@@ -98,13 +97,10 @@ export function DiorTrace({ phases, phaseRuns, ...props }: DiorTraceProps): Reac
         : (
           <ol className={css.list}>
             {records.map((record, index) => (
-              <li key={`${record.phase}-${record.attemptId ?? String(index)}`} className={css.row}>
+              <li key={`${record.nodeId}-${record.attemptId ?? String(index)}`} className={css.row}>
                 <span className={css.phase}>{record.attemptId === undefined
-                  ? props.t(PHASE_LABELS[record.phase])
-                  : props.t('trace.phaseAttempt', {
-                    phase: props.t(PHASE_LABELS[record.phase]),
-                    attempt: record.attemptId,
-                  })}</span>
+                  ? record.title
+                  : props.t('trace.nodeAttempt', { node: record.title, attempt: record.attemptId })}</span>
                 <div className={css.chain}>
                   <span className={css.segment}>
                     <span className={css.label}>{props.t('trace.task')}</span>
@@ -112,8 +108,8 @@ export function DiorTrace({ phases, phaseRuns, ...props }: DiorTraceProps): Reac
                   </span>
                   <span className={css.separator} aria-hidden="true">{props.t('trace.chainSeparator')}</span>
                   <span className={css.segment}>
-                    <span className={css.label}>{props.t('trace.phaseRun')}</span>
-                    <span className={css.value}>{valueOrFallback(record.phaseRunId, props.t)}</span>
+                    <span className={css.label}>{props.t('trace.nodeRun')}</span>
+                    <span className={css.value}>{valueOrFallback(record.nodeRunId, props.t)}</span>
                   </span>
                   <span className={css.separator} aria-hidden="true">{props.t('trace.chainSeparator')}</span>
                   <span className={css.segment}>
@@ -125,6 +121,10 @@ export function DiorTrace({ phases, phaseRuns, ...props }: DiorTraceProps): Reac
                     <span className={css.label}>{props.t('trace.workflow')}</span>
                     <span className={css.value}>{valueOrFallback(record.workflowRunId, props.t)}</span>
                   </span>
+                </div>
+                <div className={css.metrics}>
+                  <span className={css.metric}>{props.t('metric.tokens', { value: props.t('metric.unavailable') })}</span>
+                  <span className={css.metric}>{props.t('metric.tools', { value: props.t('metric.unavailable') })}</span>
                 </div>
               </li>
             ))}

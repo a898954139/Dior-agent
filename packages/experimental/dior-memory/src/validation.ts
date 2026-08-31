@@ -5,6 +5,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { DiorMemoryError } from './error.ts'
 import { MEMORY_FILE_NAMES } from './config.ts'
 import type {
+  MemoryCandidateCategory,
   MemoryCandidateInput,
   MemoryFileName,
 } from './types.ts'
@@ -105,9 +106,9 @@ export function looksSensitive(value: string): boolean {
 export function resolveCandidateInput(
   input: unknown,
   maxCandidateBytes: number,
-): Required<Pick<MemoryCandidateInput, 'content' | 'file' | 'origin'>> {
+): Required<Pick<MemoryCandidateInput, 'content' | 'file' | 'origin' | 'category'>> {
   if (!isRecord(input)) throw new DiorMemoryError('memory candidate must be a record', 'DIOR_MEMORY_INVALID_INPUT')
-  const allowed = new Set(['content', 'file', 'target', 'origin'])
+  const allowed = new Set(['content', 'file', 'target', 'origin', 'category'])
   if (Object.keys(input).some(key => !allowed.has(key))) {
     throw new DiorMemoryError('memory candidate contains an unknown field', 'DIOR_MEMORY_INVALID_INPUT')
   }
@@ -144,10 +145,15 @@ export function resolveCandidateInput(
   if (originValue !== 'review' && originValue !== 'host_verify') {
     throw new DiorMemoryError('memory candidate origin must be review or host_verify', 'DIOR_MEMORY_INVALID_INPUT')
   }
+  const categoryValue = input.category ?? 'project'
+  if (!isMemoryCandidateCategory(categoryValue)) {
+    throw new DiorMemoryError('memory candidate category must be user, project, or skill-domain', 'DIOR_MEMORY_INVALID_INPUT')
+  }
   return {
     content,
     file: fileValue ?? targetValue ?? 'MEMORY.md',
     origin: originValue,
+    category: categoryValue,
   }
 }
 
@@ -194,6 +200,15 @@ export function candidateNumber(id: string): number | undefined {
  */
 export function isMemoryFileName(value: unknown): value is MemoryFileName {
   return value === 'MEMORY.md' || value === 'USER.md'
+}
+
+/**
+ * Test one closed candidate category at a runtime input boundary.
+ * @param value - unknown category value.
+ * @returns true when value names a supported candidate category.
+ */
+export function isMemoryCandidateCategory(value: unknown): value is MemoryCandidateCategory {
+  return value === 'user' || value === 'project' || value === 'skill-domain'
 }
 
 /**

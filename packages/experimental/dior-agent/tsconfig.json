@@ -15,6 +15,7 @@
     { "path": "../../core/agent" },
     { "path": "../../goal/goal" },
     { "path": "../../experimental/agent-team" },
+    { "path": "../../experimental/dior-contracts" },
     { "path": "../../typert/protocol" },
     { "path": "../../session/session-projection" },
     { "path": "../../runtime-diagnostics/invariants" }

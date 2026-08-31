@@ -107,7 +107,7 @@ function expectFailure(
 function reader(read: Partial<SubprocessOutputRead>): { readFrom: () => SubprocessOutputRead } {
   const text = read.text ?? ''
   const nextOffset = typeof text === 'string' ? Buffer.byteLength(text) : 0
-  return { readFrom: () => ({ text, nextOffset, lossy: false, ...read } as SubprocessOutputRead) }
+  return { readFrom: () => ({ text, nextOffset, lossy: false, ...read }) }
 }
 
 /** A provider whose handles are fully caller-controlled. */
@@ -123,7 +123,7 @@ class FakeSubprocess extends LocalSubprocessRuntime {
       done: Promise.resolve({ exitCode: 0, signal: null }),
       terminate: () => {},
       waitForExit: async () => true,
-    } as SubprocessHandle
+    }
   }
 
   override spawn(spec: SubprocessSpawnSpec): SubprocessHandle {
@@ -139,7 +139,7 @@ class FakeSubprocess extends LocalSubprocessRuntime {
       inspectForeground: async () => undefined,
       signalForeground: async () => 1,
       terminate: async () => {},
-    } as SubprocessTerminalHandle
+    }
   }
 }
 
@@ -159,7 +159,7 @@ describe('subprocess provider faults', () => {
     const fixture = await makeFixture()
     class Rejecting extends FakeSubprocess {
       protected override handle(spec: SubprocessSpawnSpec): SubprocessHandle {
-        return { ...super.handle(spec), done: Promise.reject(new Error('child vanished')) } as SubprocessHandle
+        return { ...super.handle(spec), done: Promise.reject(new Error('child vanished')) }
       }
     }
 
@@ -172,7 +172,7 @@ describe('subprocess provider faults', () => {
       protected override handle(spec: SubprocessSpawnSpec): SubprocessHandle {
         const error = new Error('aborted')
         error.name = 'AbortError'
-        return { ...super.handle(spec), done: Promise.reject(error) } as SubprocessHandle
+        return { ...super.handle(spec), done: Promise.reject(error) }
       }
     }
 
@@ -197,14 +197,14 @@ describe('subprocess provider faults', () => {
     const fixture = await makeFixture()
     const faults: Partial<SubprocessOutputRead>[] = [
       { lossy: true },
-      { spillPath: '/tmp/spill' } as Partial<SubprocessOutputRead>,
+      { spillPath: '/tmp/spill' },
       { text: 42 as unknown as string },
     ]
 
     for (const fault of faults) {
       class Faulty extends FakeSubprocess {
         protected override handle(spec: SubprocessSpawnSpec): SubprocessHandle {
-          return { ...super.handle(spec), collected: { stdout: reader(fault), stderr: reader({}) } } as SubprocessHandle
+          return { ...super.handle(spec), collected: { stdout: reader(fault), stderr: reader({}) } }
         }
       }
       expectFailure(await (await makeManager(fixture, Faulty)).create(createRequest(fixture)), 'output-overflow')
@@ -224,7 +224,7 @@ describe('subprocess provider faults', () => {
     for (const fault of faults) {
       class Faulty extends FakeSubprocess {
         protected override handle(spec: SubprocessSpawnSpec): SubprocessHandle {
-          return { ...super.handle(spec), collected: { stdout: reader(fault), stderr: reader({}) } } as SubprocessHandle
+          return { ...super.handle(spec), collected: { stdout: reader(fault), stderr: reader({}) } }
         }
       }
       const manager = await makeManager(fixture, Faulty, { maxOutputBytes: 16 })
@@ -236,7 +236,7 @@ describe('subprocess provider faults', () => {
     const fixture = await makeFixture()
     class NeverQuiet extends FakeSubprocess {
       protected override handle(spec: SubprocessSpawnSpec): SubprocessHandle {
-        return { ...super.handle(spec), waitForExit: async () => false } as SubprocessHandle
+        return { ...super.handle(spec), waitForExit: async () => false }
       }
     }
 
@@ -253,7 +253,7 @@ describe('subprocess provider faults', () => {
           collected: { stdout: reader({}), stderr: reader({ text: 'fatal: broken' }) },
           done: Promise.resolve({ exitCode: 128, signal: null }),
           waitForExit: async () => false,
-        } as SubprocessHandle
+        }
       }
     }
 
@@ -269,7 +269,7 @@ describe('subprocess provider faults', () => {
           ...super.handle(spec),
           collected: { stdout: reader({}), stderr: reader({ text: 'fatal: not a repository' }) },
           done: Promise.resolve({ exitCode: 128, signal: null }),
-        } as SubprocessHandle
+        }
       }
     }
 
@@ -283,7 +283,7 @@ describe('subprocess provider faults', () => {
     const fixture = await makeFixture()
     class Signalled extends FakeSubprocess {
       protected override handle(spec: SubprocessSpawnSpec): SubprocessHandle {
-        return { ...super.handle(spec), done: Promise.resolve({ exitCode: 0, signal: 'SIGKILL' }) } as SubprocessHandle
+        return { ...super.handle(spec), done: Promise.resolve({ exitCode: 0, signal: 'SIGKILL' }) }
       }
     }
 
@@ -300,7 +300,7 @@ describe('disposal', () => {
         return {
           ...super.handle(spec),
           done: new Promise((resolve) => { release = () => { resolve({ exitCode: 0, signal: null }) } }),
-        } as SubprocessHandle
+        }
       }
     }
 
@@ -318,7 +318,7 @@ describe('disposal', () => {
     const fixture = await makeFixture()
     class Hanging extends FakeSubprocess {
       protected override handle(spec: SubprocessSpawnSpec): SubprocessHandle {
-        return { ...super.handle(spec), done: new Promise(() => {}) } as SubprocessHandle
+        return { ...super.handle(spec), done: new Promise(() => {}) }
       }
     }
 
@@ -341,7 +341,7 @@ describe('malformed Git responses', () => {
         return {
           ...super.handle(spec),
           collected: { stdout: reader({ text, nextOffset: Buffer.byteLength(text) }), stderr: reader({}) },
-        } as SubprocessHandle
+        }
       }
     }
     return Scripted
@@ -410,7 +410,7 @@ describe('malformed Git responses', () => {
           ...super.handle(spec),
           collected: { stdout: reader({ text, nextOffset: Buffer.byteLength(text) }), stderr: reader({}) },
           done: Promise.resolve({ exitCode, signal: null }),
-        } as SubprocessHandle
+        }
       }
     }
 
@@ -516,7 +516,7 @@ describe('malformed Git responses', () => {
           done: Promise.resolve({ exitCode: 0, signal: null }),
           terminate: () => {},
           waitForExit: async () => true,
-        } as SubprocessHandle
+        }
       }
     }
 
@@ -548,7 +548,7 @@ describe('malformed Git responses', () => {
           ...super.handle(spec),
           collected: { stdout: reader({ text, nextOffset: Buffer.byteLength(text) }), stderr: reader({}) },
           done: Promise.resolve({ exitCode, signal: null }),
-        } as SubprocessHandle
+        }
       }
     }
 

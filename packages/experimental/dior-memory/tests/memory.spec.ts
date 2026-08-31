@@ -395,6 +395,7 @@ describe('Dior memory service', () => {
         content,
         contentSha256: sha256Text(content),
         origin: 'review',
+        category: 'project',
         status: 'pending',
       },
     })

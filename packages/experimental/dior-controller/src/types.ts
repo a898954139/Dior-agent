@@ -4,7 +4,7 @@ import type { GoalId } from '@deepseek-ai/dsh-goal/types'
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TeamTaskId } from '@deepseek-ai/dsh-experimental-agent-team'
-import type { DiorPhaseId, DiorProviderProfileSnapshot } from '@deepseek-ai/dsh-experimental-dior-agent/types'
+import type { Attempt, DiorAttemptId, DiorNodeId, DiorNodeKind, GraphSpec, PhaseProfile, VerificationKind } from '@deepseek-ai/dsh-experimental-dior-contracts'
 import type {
   MemoryCandidateControlRequest,
   MemoryCandidateInput,
@@ -12,39 +12,43 @@ import type {
   MemoryCandidateSnapshot,
 } from '@deepseek-ai/dsh-experimental-dior-memory/types'
 
-export type { DiorPhaseId, DiorProviderProfileSnapshot } from '@deepseek-ai/dsh-experimental-dior-agent/types'
+/** Provider profile bound to one node; the GraphSpec catalog is its only source. */
+export type DiorProviderProfileSnapshot = PhaseProfile
 
-/** Bounded output identity passed from one completed phase to its successor. */
+export type { Attempt, DiorNodeId, DiorNodeKind, GraphSpec } from '@deepseek-ai/dsh-experimental-dior-contracts'
+
+/** Bounded output identity passed from one completed node to its dependents. */
 export interface DiorControllerArtifactRef {
   readonly id: string
   readonly digest: string
   readonly size: number
 }
 
-/** Reviewable handoff retained on the consumer phase before execution starts. */
+/** Reviewable handoff retained on a dependent node before its execution starts. */
 export interface DiorControllerHandoff {
-  readonly sourcePhase: DiorPhaseId
+  /** Graph node that produced the handed-off summary and artifacts. */
+  readonly sourceNodeId: DiorNodeId
   readonly summary: string
   readonly artifacts: readonly DiorControllerArtifactRef[]
-  readonly phaseRunId?: string
+  readonly nodeRunId?: string
   readonly leaderRunId?: string
   readonly workflowRunId?: string
 }
 
 /** Client-safe projection of one reviewed learning candidate. */
-export type DiorControllerMemoryCandidate = Pick<MemoryCandidateSnapshot, 'id' | 'revision' | 'file' | 'content' | 'contentSha256' | 'origin' | 'status'>
+export type DiorControllerMemoryCandidate = Pick<MemoryCandidateSnapshot, 'id' | 'revision' | 'file' | 'content' | 'contentSha256' | 'origin' | 'category' | 'status'>
 
-/** Candidate creation input accepted only from review or HostVerify. */
+/** Candidate creation input accepted only from a review-kind node. */
 export type DiorControllerMemoryCandidateInput = Pick<MemoryCandidateInput, 'content' | 'file' | 'target'> & { readonly origin: MemoryCandidateOrigin }
 
 /** Candidate CAS input with the controller's stable field names. */
 export type DiorControllerMemoryCandidateControl = Pick<MemoryCandidateControlRequest, 'expectedRevision'> & { readonly candidateId: string }
 
-/** Stable identity of one controller phase attempt. */
+/** Stable identity of one controller node attempt. */
 export type DiorControllerAttemptId = Branded<'DiorControllerAttemptId'>
 
-/** Phase statuses owned by the controller; Team remains authoritative for task status. */
-export type DiorControllerPhaseStatus =
+/** Node statuses owned by the controller; Team remains authoritative for task status. */
+export type DiorControllerNodeStatus =
   | 'pending'
   | 'running'
   | 'awaiting_approval'
@@ -54,8 +58,34 @@ export type DiorControllerPhaseStatus =
   | 'failed'
   | 'cancelled'
 
-/** Strict decision returned by a phase workflow. */
-export type DiorPhaseDecision = 'pass' | 'changes_requested' | 'blocked'
+/** Strict decision returned by a node workflow. */
+export type DiorNodeDecision = 'pass' | 'changes_requested' | 'blocked'
+
+/** Whole-run execution state; `blocked` is terminal until a user control acts. */
+export type DiorRunState = 'running' | 'blocked' | 'complete'
+
+/** Discriminated cause carried by every transition into `blocked` (tech-spec §2i). */
+export type DiorBlockedReason =
+  | 'blocker'
+  | 'budget-exhausted'
+  | 'question'
+  | 'git-failure'
+  | 'verification-failure'
+
+/**
+ * Declared test command a HostVerify node re-derives independently.
+ *
+ * `command` is argv, never a shell string: element 0 is an exact absolute
+ * executable path and no element is interpreted by a shell. The node's own
+ * claim is not carried here — it is read from the producing node's durable
+ * `decision` at verification time, so a claim can never be asserted separately
+ * from the work that made it (FR-VER-1).
+ */
+export interface DiorVerificationTestCommand {
+  readonly command: readonly string[]
+  /** Whole-operation timeout in milliseconds; the gateway's default applies when absent. */
+  readonly timeoutMs?: number
+}
 
 /** Explicit verification specification; this package never creates or changes paths. */
 export interface DiorVerificationSpec {
@@ -71,41 +101,131 @@ export interface DiorVerificationSpec {
     readonly size: number
     readonly sha256: string
   }[]
+  /**
+   * Declared test command. When present, every HostVerify node additionally
+   * re-derives the producing node's test result through `ctx.diorGitGateway`
+   * and fails closed on a failing or contradicted receipt; when absent, no test
+   * re-derivation runs and HostVerify rests on worktree/artifact/host evidence
+   * alone (AC-015).
+   */
+  readonly tests?: DiorVerificationTestCommand
 }
 
 /** Bounded independent Host evidence retained by the control stream. */
 export interface DiorHostEvidence {
+  /** Graph node whose HostVerify attempt produced this evidence. */
+  readonly nodeId: DiorNodeId
   readonly worktreePassed: boolean
   readonly artifactPassed: boolean
   readonly hostPassed: boolean
   readonly failureCodes: readonly string[]
 }
 
+/**
+ * One independent verification receipt reduced to what a reader may see: the
+ * gate it covers, whether it passed, the attempt that produced it, and bounded
+ * failure codes. Command output, diff content, and paths are never projected
+ * (AC-016).
+ */
+export interface DiorControllerReceipt {
+  readonly kind: VerificationKind
+  readonly passed: boolean
+  /** The durable {@link Attempt} this receipt judged, by its contract-branded id. */
+  readonly producingAttemptId: DiorAttemptId
+  readonly failureCodes: readonly string[]
+}
+
+/**
+ * Worktree identity observed for the run, projected from the git gateway's own
+ * `dior/worktree` events. Absent until the gateway has observed a worktree.
+ */
+export interface DiorControllerGitWorktree {
+  readonly path: string
+  readonly branch: string | null
+}
+
+/**
+ * Commit fact observed by the git gateway; `alreadyPresent` marks a probe that
+ * found the commit already applied and re-sent nothing. The commit subject is
+ * deliberately absent: `dior/git` never copies commit message prose into the
+ * log, so no subject is reconstructable from durable events.
+ */
+export interface DiorControllerGitCommit {
+  readonly sha: string
+  readonly alreadyPresent: boolean
+}
+
+/**
+ * Push fact observed by the git gateway. `remoteHead` is the head the push
+ * published, taken from the worktree observation the gateway recorded for the
+ * same attempt; it is `null` when no such observation exists.
+ */
+export interface DiorControllerGitPush {
+  readonly ref: string
+  readonly remoteHead: string | null
+}
+
+/** Pull request fact observed by the git gateway; this package never merges. */
+export interface DiorControllerGitPullRequest {
+  readonly url: string
+}
+
+/**
+ * Git facts the run has actually produced, joined at read time from the git
+ * gateway's `dior/git` and `dior/worktree` events on this same root Session.
+ * The gateway remains their sole owner and the controller copies nothing into
+ * its own durable state; each field stays `null` until its fact exists (AC-020).
+ */
+export interface DiorControllerGitEvidence {
+  readonly worktree: DiorControllerGitWorktree | null
+  readonly commit: DiorControllerGitCommit | null
+  readonly push: DiorControllerGitPush | null
+  readonly pullRequest: DiorControllerGitPullRequest | null
+}
+
 /** Durable intent written immediately before an owner-service mutation. */
 export interface DiorControllerIntent {
   readonly operation: 'claim' | 'release' | 'complete' | 'reopen' | 'goal-block' | 'goal-pause' | 'goal-resume' | 'goal-complete'
-  readonly phase?: DiorPhaseId
+  readonly nodeId?: DiorNodeId
   readonly taskId?: TeamTaskId
   readonly expectedRevision?: number
   readonly goalRevision?: number
 }
 
-/** One phase's immutable task/profile refs plus controller-owned execution facts. */
-export interface DiorControllerPhaseSnapshot {
-  readonly id: DiorPhaseId
+/**
+ * One node's immutable task/profile refs plus controller-owned execution facts.
+ * `attempts` is append-only: a rejection adds an entry whose `supersedes` names
+ * its predecessor, and no prior entry's run ids or artifacts are ever discarded
+ * (AC-010).
+ */
+export interface DiorControllerNodeSnapshot {
+  readonly id: DiorNodeId
+  readonly kind: DiorNodeKind
   readonly taskId: TeamTaskId
   readonly profile: DiorProviderProfileSnapshot
-  readonly status: DiorControllerPhaseStatus
-  readonly attempts: number
+  readonly status: DiorControllerNodeStatus
+  /** Append-only attempt chain in ascending ordinal order. */
+  readonly attempts: readonly DiorControllerAttempt[]
   readonly currentAttemptId?: DiorControllerAttemptId
-  readonly phaseRunId?: string
-  readonly leaderRunId?: string
-  readonly workflowRunId?: string
   readonly memoryEventSeq?: number
-  readonly decision?: DiorPhaseDecision
+  readonly decision?: DiorNodeDecision
   readonly summary?: string
   readonly outputArtifacts?: readonly DiorControllerArtifactRef[]
   readonly handoff?: DiorControllerHandoff
+}
+
+/**
+ * One durable attempt record: the contracts' {@link Attempt} plus the run ids
+ * and artifacts this attempt produced. A superseded attempt keeps every field
+ * it was completed with; a retry never rewrites it.
+ */
+export interface DiorControllerAttempt extends Attempt {
+  readonly nodeRunId?: string
+  readonly leaderRunId?: string
+  readonly workflowRunId?: string
+  readonly decision?: DiorNodeDecision
+  readonly summary?: string
+  readonly outputArtifacts?: readonly DiorControllerArtifactRef[]
 }
 
 /** Durable whole-value controller state. */
@@ -114,10 +234,24 @@ export interface DiorControllerSnapshot {
   readonly revision: number
   readonly rootSessionId: SessionId
   readonly goalRef: { readonly id: GoalId; readonly initialRevision: number }
-  readonly profiles: { readonly [Phase in DiorPhaseId]: DiorProviderProfileSnapshot }
-  readonly phases: readonly DiorControllerPhaseSnapshot[]
+  /** Immutable outer DAG this controller drives; the profile catalog lives here. */
+  readonly graphSpec: GraphSpec
+  /** One entry per GraphSpec node, in the graph's own node order. */
+  readonly nodes: readonly DiorControllerNodeSnapshot[]
+  /** Whole-run execution state (tech-spec §2i). */
+  readonly runState: DiorRunState
+  /** Exactly one reason whenever `runState` is `blocked`, absent otherwise. */
+  readonly blockedReason?: DiorBlockedReason
   readonly verification?: DiorVerificationSpec
   readonly hostEvidence?: DiorHostEvidence
+  /**
+   * Bounded per-kind verification receipts recorded as the controller observes
+   * them, at most one per {@link VerificationKind} (the latest supersedes an
+   * earlier one for the same gate). Receipts have no event of their own — the
+   * git gateway returns them to its caller rather than logging them — so the
+   * controller records them here to keep them reconstructable (AC-016).
+   */
+  readonly receipts?: readonly DiorControllerReceipt[]
   readonly pendingIntent?: DiorControllerIntent
   readonly goalCompleted: boolean
 }
@@ -148,6 +282,11 @@ export interface DiorControllerView extends DiorControllerSnapshot {
   readonly objective: string
   readonly goalCurrent?: { readonly id: GoalId; readonly revision: number; readonly phase: string }
   readonly taskCurrent: readonly DiorControllerTaskCurrent[]
+  /**
+   * Git facts joined from the git gateway's own events on this root Session.
+   * Always present; each member is `null` until the gateway observed that fact.
+   */
+  readonly gitEvidence: DiorControllerGitEvidence
 }
 
 /** CAS ref accepted by every controller mutation. */
@@ -161,9 +300,9 @@ export interface DiorControllerMemoryCandidateRef {
   readonly expectedRevision: number
 }
 
-/** Profile update request. */
-export interface DiorUpdatePhaseProfileRequest extends DiorControllerRef {
-  readonly phase: DiorPhaseId
+/** Profile update request; accepted only while the named node is `pending`. */
+export interface DiorUpdateNodeProfileRequest extends DiorControllerRef {
+  readonly nodeId: DiorNodeId
   readonly profile: DiorProviderProfileSnapshot
 }
 
@@ -172,38 +311,42 @@ export interface DiorConfigureVerificationRequest extends DiorControllerRef {
   readonly verification: DiorVerificationSpec
 }
 
-/** One phase control request. */
-export interface DiorPhaseControlRequest extends DiorControllerRef {
-  readonly phase: DiorPhaseId
+/** One node control request. */
+export interface DiorNodeControlRequest extends DiorControllerRef {
+  readonly nodeId: DiorNodeId
   readonly signal?: AbortSignal
   readonly goalAction?: 'block' | 'pause' | 'resume'
 }
 
-/** Remote-safe phase control request; cancellation is a Host-only capability. */
-export type DiorPhaseControlRemoteRequest = Omit<DiorPhaseControlRequest, 'signal'>
+/** Remote-safe node control request; cancellation is a Host-only capability. */
+export type DiorNodeControlRemoteRequest = Omit<DiorNodeControlRequest, 'signal'>
 
 /** Block/cancel request with optional exact Goal control. */
-export interface DiorBlockPhaseRequest extends DiorPhaseControlRequest {
+export interface DiorBlockNodeRequest extends DiorNodeControlRequest {
   readonly reason: { readonly code: string; readonly message: string }
   readonly goalAction?: 'block' | 'pause' | 'resume'
 }
 
 /** Remote-safe block request; cancellation is a Host-only capability. */
-export type DiorBlockPhaseRemoteRequest = Omit<DiorBlockPhaseRequest, 'signal'>
+export type DiorBlockNodeRemoteRequest = Omit<DiorBlockNodeRequest, 'signal'>
 
 /** Remote-safe result envelope. */
 export type DiorControllerRemoteResult<T> =
   | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly error: { readonly code: 'dior-controller-rejected'; readonly message: string } }
 
-/** Controller deployment bounds. */
+/** Controller deployment bounds and run budgets. */
 export interface Config {
-  /** Maximum characters retained in phase summaries and candidate text. */
+  /** Maximum characters retained in node summaries and candidate text. */
   readonly maxSummaryLength?: number
   /** Maximum characters retained in user-provided stop reason messages. */
   readonly maxReasonMessageLength?: number
-  /** Maximum attempts allowed for one fixed phase before explicit recovery. */
-  readonly maxAttemptsPerPhase?: number
+  /** Maximum attempts allowed on one node before the run blocks as budget-exhausted. */
+  readonly maxAttemptsPerNode?: number
+  /** Maximum wall-clock milliseconds one run may consume before blocking. */
+  readonly maxWallClockMs?: number
+  /** Maximum total model tokens one run may consume before blocking. */
+  readonly maxTotalTokens?: number
   /** Maximum characters of recalled untrusted memory copied into an objective. */
   readonly maxMemoryContextLength?: number
   /** Maximum output artifact references retained per completed attempt. */

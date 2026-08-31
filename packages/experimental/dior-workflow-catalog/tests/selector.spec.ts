@@ -77,11 +77,11 @@ describe('deterministic selection', () => {
   })
 
   it('rejects an empty or whitespace-only objective', () => {
-    expect(() => selectWorkflow('   ')).toThrowError(DiorObjectiveError)
+    expect(() => selectWorkflow('   ')).toThrow(DiorObjectiveError)
   })
 
   it('rejects an objective beyond the read bound rather than truncating it', () => {
-    expect(() => selectWorkflow('a'.repeat(MAX_OBJECTIVE_LENGTH + 1))).toThrowError(DiorObjectiveError)
+    expect(() => selectWorkflow('a'.repeat(MAX_OBJECTIVE_LENGTH + 1))).toThrow(DiorObjectiveError)
   })
 
   it('accepts an objective at exactly the read bound', () => {

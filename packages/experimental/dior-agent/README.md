@@ -1,5 +1,5 @@
 ---
-description: "Private Dior-agent package that records one run as a durable five-phase plan over the existing Goal and Agent Teams services."
+description: "Private Dior-agent package that materializes one validated GraphSpec into a durable Goal and one Agent Teams task per node."
 kind: "package-reference"
 ---
 
@@ -9,9 +9,11 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-This private experimental package records one Dior-agent run as a durable five-phase plan: `plan`, `plan_audit`, `execute`, `review`, and `host_verify`. It composes the existing Goal and Agent Teams services, keeps provider profiles as per-run snapshots, and uses the root Session as the replay authority.
+This private experimental package materializes one Dior-agent run from a validated `GraphSpec`: one Goal, and one Agent Teams task per graph node whose `blockedBy` set is the node's `dependsOn` predecessors. It composes the existing Goal and Agent Teams services, carries the run's GraphSpec (including its profile catalog) as an immutable snapshot, and uses the root Session as the replay authority.
 
-The first slice only provisions state. It does not start model turns, execute tasks, or perform host verification.
+The graph shape is data, not code: the node kinds, their dependencies, and their profiles all come from the GraphSpec, so a linear five-node chain and a parallel diamond materialize through the same path.
+
+This slice only provisions state. It does not start model turns, execute nodes, or perform host verification.
 
 ## Table of Contents
 
@@ -26,13 +28,21 @@ The first slice only provisions state. It does not start model turns, execute ta
 <a id="use-this-package"></a>
 ## Use this package
 
-`DiorOrchestrationService` is available as `ctx.diorOrchestration`. `start(agent, request)` requires the exact live Agent, a non-empty objective, and one provider profile for every fixed phase. It first appends and flushes a recoverable provisioning intent, then creates one Goal and five linear Team tasks, checkpoints each immutable reference, appends a complete `ready` snapshot, flushes the root Session, and returns the joined view.
+`DiorOrchestrationService` is available as `ctx.diorOrchestration`. `start(agent, request)` requires the exact live Agent, a non-empty objective, a `graphSpec`, a `repository`, and a `targetBranch`.
 
-`view(agent)` folds the current run from the Agent's Session events and joins current Goal/Team owner views without duplicating their mutable facts. Goal and Team ownership is tied to bounded run-id markers, and recovery validates the exact phase marker and predecessor dependency; it scans historical Team task events, including deleted tombstones, so an uncheckpointed deleted task is never recreated. An unrelated task or same-objective Goal is never adopted. Invalid requests, duplicate runs, stale Agent objects, missing services, and provisioning failures are rejected. If a later Team task fails after the Goal or earlier tasks commit, a sanitized failed snapshot is durably recorded before the call rejects. An interrupted or failed run can be resumed only with an explicit `{ id, revision }` compare-and-set reference; recovery reuses the exact committed task prefix and never creates a second run.
+The GraphSpec is validated through `parseGraphSpec` from `@deepseek-ai/dsh-experimental-dior-contracts` **before any side effect**, so a rejected graph creates no Goal, no Team task, and no Session event. After validation, `start` appends and flushes a recoverable provisioning intent, creates one Goal, then creates one Team task per node in topological order, checkpointing each immutable reference. Each node's `blockedBy` is the set of task ids its `dependsOn` nodes resolved to, so independent branches carry no ordering between them and every zero-dependency node is claimable the moment the run reaches `ready`. There is no approval gate between materialization and that first dispatchable node.
 
-### Profile snapshots
+`view(agent)` folds the current run from the Agent's Session events and joins current Goal/Team owner views without duplicating their mutable facts. Each joined task reports `ready`, which the Team board defines as "every blocking predecessor has completed".
 
-Each phase profile records `providerName`, `model`, and `reasoningEffort`. Optional `bounds` accepts positive `maxTurns`, `maxTokens`, or `timeoutMs` limits; optional `approvalPolicy` records an explicit manual, automatic, required, or not-required policy. Input values are normalized and detached before provisioning.
+### Idempotent replay
+
+Goal and Team ownership is tied to bounded run-id markers. Each node's Team task description embeds the node id, making it that node's idempotency key: a resumed provisioning recognizes its own committed task regardless of creation order and never creates a second one. Recovery validates the exact node marker and its expected blocker set, and it scans historical Team task events including deleted tombstones, so an uncheckpointed deleted task is never recreated. An unrelated task or a same-objective Goal is never adopted.
+
+Invalid requests, duplicate runs, stale Agent objects, missing services, and provisioning failures are rejected. If a later Team task fails after the Goal or earlier tasks commit, a sanitized failed snapshot is durably recorded before the call rejects. An interrupted or failed run can be resumed only with an explicit `{ id, revision }` compare-and-set reference.
+
+### Run snapshot fields
+
+The durable `dior/run` snapshot carries `graphSpec`, `nodes` (one `{ nodeId, taskId? }` entry per graph node, in materialization order), `repository`, `targetBranch`, and an optional `worktree`. The GraphSpec, repository, and target branch are immutable after the intent; the Goal and worktree references are immutable once recorded. Node profiles live in the GraphSpec's own profile catalog, which every node's `profileId` resolves against.
 
 Failure records and Remote errors use bounded stable text; raw provider or persistence causes stay in Host diagnostics and are never copied into the durable run snapshot.
 
@@ -50,6 +60,10 @@ The package is private and belongs only in an explicit experimental composition.
 
 The `./invariant` companion validates every Dior event against its committed prefix.
 
+The replay fold re-runs `parseGraphSpec` over the persisted graph, so a log carrying a graph a live `start` would have rejected fails to fold rather than replaying into a state the validator never admitted.
+
+`MAX_NODES` (128) sits below Agent Teams' default `maxTasks` (256), so no graph that validates can exhaust the team's task budget. The relationship is asserted in `tests/real-team.spec.ts` against both real constants rather than assumed.
+
 </details>
 
 -----
@@ -61,11 +75,11 @@ The `./invariant` companion validates every Dior event against its committed pre
 
 #### What the model sees
 
-This package registers no model-facing tool or prompt of its own. `start()` and `view()` are Host-side service calls that provision or read durable Goal/Team/Session state; no model turn is opened by this slice. Provider profiles recorded via `providerName`, `model`, and `reasoningEffort` are stored as durable snapshots for a later phase-execution consumer to read.
+This package registers no model-facing tool or prompt of its own. `start()` and `view()` are Host-side service calls that provision or read durable Goal/Team/Session state; no model turn is opened by this slice. Node titles and instructions are GraphSpec data carried for a later node-execution consumer to read, and the GraphSpec profile catalog records each node's `provider`, `model`, and `reasoningEffort`.
 
 #### Token effect
 
-None. This package provisions durable state and consumes no model tokens; provider resolution and phase execution remain owned by later consumers such as `ctx.diorPhaseRunner`.
+None. This package provisions durable state and consumes no model tokens; provider resolution and node execution remain owned by later consumers such as `ctx.diorNodeRunner`.
 
 #### KV Cache effect
 
@@ -76,11 +90,11 @@ None; this package assembles no model request and therefore has no cache prefix 
 <a id="known-limitations-and-deferred-work"></a>
 
 - **Experimental and private** — the package is excluded from official releases and carries no stability promise.
-- **Provisioning only** — the package provisions durable Goal and Team state but does not drive any phase, open a model turn, execute a task, or perform host verification.
-- **One current run per root Session** — retries and controls beyond explicit compare-and-set resume are deferred to a later slice.
-- **No automatic worktree management** — worktree creation, merge, repair, and cleanup remain explicit future capabilities outside this package.
+- **Provisioning only** — the package materializes durable Goal and Team state but does not drive any node, open a model turn, execute a task, or perform host verification.
+- **One current run per root Session** — retries and controls beyond explicit compare-and-set resume belong to the controller.
+- **The worktree field is written by another owner** — this package carries `worktree` in the durable snapshot and holds it immutable once set, but creates, repairs, and cleans up no worktree itself.
 - **No automatic retry** — an interrupted or failed run resumes only through an explicit `{ id, revision }` compare-and-set reference; there is no implicit retry.
-- **Provider profiles for replay only** — profiles are recorded for durable replay; provider resolution and model execution remain owned by later consumers.
+- **Graph immutability is not re-negotiable** — the GraphSpec is fixed at the provisioning intent; a different graph requires a different run.
 
 <a id="dev-note"></a>
 ### Dev Note

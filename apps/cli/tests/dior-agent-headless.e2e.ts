@@ -20,6 +20,11 @@ import { resolveExampleLaunch } from '@deepseek-ai/dsh-loader-smoke'
 // profile, no dsh-headless) through the real dsh source launch, and an
 // inserted driver plugin (tests/fixtures/dior-create-task-driver.mjs) calls
 // ctx.commands.execute() directly instead of starting a turn.
+//
+// This case covers the command surface itself — that `/create-task` parses its
+// mandatory `--target-branch`, provisions a run, and starts no turn. The graph
+// shapes the six workflow definitions produce are covered separately by
+// dior-agent-workflow-matrix.e2e.ts.
 
 const execFile = promisify(execFileCallback)
 const dshBinScript = fileURLToPath(new URL('../src/bin.ts', import.meta.url))
@@ -28,7 +33,10 @@ const driverPlugin = pathToFileURL(fileURLToPath(
   new URL('./fixtures/dior-create-task-driver.mjs', import.meta.url),
 )).href
 
-const OBJECTIVE = 'ship the Dior-agent headless e2e'
+// The objective names a defect, so the deterministic selector classifies it as
+// `bug-fix` — asserted below rather than assumed.
+const OBJECTIVE = 'fix the broken Dior-agent headless defect'
+const TARGET_BRANCH = 'main'
 
 function records(content: string): Record<string, unknown>[] {
   return content.split('\n').filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>)
@@ -47,15 +55,22 @@ async function resolveGitPath(): Promise<string> {
 
 describe('dsh run with the private Dior-agent profile enabled', () => {
   it('provisions a Dior run through /create-task without starting a model turn', async () => {
-    const cwd = await mkdtemp(join(tmpdir(), 'dsh-dior-agent-headless-'))
+    const cwd = await realpath(await mkdtemp(join(tmpdir(), 'dsh-dior-agent-headless-')))
     try {
       const gitPath = await resolveGitPath()
       const home = join(cwd, '.dsh')
       const sessions = join(home, 'sessions')
       const profileDir = join(home, 'profiles', 'headless')
       const codexHome = join(cwd, '.codex-isolated')
+      const worktreeRoot = join(cwd, 'worktrees')
+      const repository = join(cwd, 'repo')
       await mkdir(profileDir, { recursive: true })
       await mkdir(codexHome, { recursive: true })
+      await mkdir(worktreeRoot, { recursive: true })
+      await mkdir(repository, { recursive: true })
+      // Dior memory treats its root as a trusted boundary and refuses to
+      // create it, so the deployment owns the directory; here that is the test.
+      await mkdir(join(home, 'dior-agent'), { recursive: true })
       await writeFile(join(profileDir, 'package.json'), JSON.stringify({
         name: 'dsh-profile-headless',
         private: true,
@@ -85,6 +100,8 @@ describe('dsh run with the private Dior-agent profile enabled', () => {
         `      name: '${driverPlugin}'`,
         '      config:',
         `        objective: '${OBJECTIVE}'`,
+        `        repository: '${repository}'`,
+        `        targetBranch: '${TARGET_BRANCH}'`,
         '',
       ].join('\n'))
       const launch = resolveExampleLaunch({
@@ -98,14 +115,16 @@ describe('dsh run with the private Dior-agent profile enabled', () => {
           DEEPSEEK_API_KEY: '',
           DIOR_GIT_PATH: gitPath,
           DIOR_CODEX_HOME: codexHome,
-          DIOR_PLAN_MODEL: 'fixture-plan-model',
-          DIOR_PLAN_REASONING_EFFORT: 'fixture-plan-reasoning',
-          DIOR_PLAN_AUDIT_MODEL: 'fixture-plan-audit-model',
-          DIOR_PLAN_AUDIT_REASONING_EFFORT: 'fixture-plan-audit-reasoning',
-          DIOR_EXECUTE_MODEL: 'fixture-execute-model',
-          DIOR_EXECUTE_REASONING_EFFORT: 'fixture-execute-reasoning',
-          DIOR_REVIEW_MODEL: 'fixture-review-model',
-          DIOR_REVIEW_REASONING_EFFORT: 'fixture-review-reasoning',
+          DIOR_WORKTREE_ROOT: worktreeRoot,
+          DIOR_REASONING_PROVIDER: 'deepseek',
+          DIOR_REASONING_MODEL: 'fixture-reasoning-model',
+          DIOR_REASONING_REASONING_EFFORT: 'fixture-reasoning-effort',
+          DIOR_CRITIQUE_PROVIDER: 'deepseek',
+          DIOR_CRITIQUE_MODEL: 'fixture-critique-model',
+          DIOR_CRITIQUE_REASONING_EFFORT: 'fixture-critique-effort',
+          DIOR_IMPLEMENTATION_PROVIDER: 'deepseek',
+          DIOR_IMPLEMENTATION_MODEL: 'fixture-implementation-model',
+          DIOR_IMPLEMENTATION_REASONING_EFFORT: 'fixture-implementation-effort',
           NODE_OPTIONS: [
             process.env.NODE_OPTIONS,
             '--disable-warning=ExperimentalWarning',
@@ -125,7 +144,7 @@ describe('dsh run with the private Dior-agent profile enabled', () => {
         result.exitCode,
         `dsh headless profile exited unexpectedly.\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
       ).toBe(0)
-      expect(result.stdout).toMatch(/^Dior-agent run dior-run-.* created \(status: ready\)\.$/mu)
+      expect(result.stdout).toMatch(/^Dior-agent run dior-run-.* created \(workflow: bug-fix, /mu)
 
       const files = (await readdir(sessions, { recursive: true }))
         .filter(file => file.endsWith('.jsonl'))
@@ -145,20 +164,34 @@ describe('dsh run with the private Dior-agent profile enabled', () => {
       } | undefined
       expect(doneEvent?.data.commandId).toBe(runEvent?.data.commandId)
       expect(doneEvent?.data.kind).toBe('success')
-      expect(doneEvent?.data.text).toMatch(/^Dior-agent run dior-run-.* created \(status: ready\)\.$/u)
+      // The command names the workflow it selected and the reason it recorded,
+      // so a reader can reconstruct the classification from the output alone.
+      expect(doneEvent?.data.text).toMatch(
+        /^Dior-agent run dior-run-.* created \(workflow: bug-fix, reason: selected bug-fix:.*, nodes: 7, status: ready\)\.$/u,
+      )
 
+      // The `bug-fix` definition materializes seven nodes: its Team tasks carry
+      // each node's kind as the subject, in the graph's own topological order.
       const taskEvents = events.filter(event => event.type === 'team/task') as {
         data: { task: { id: unknown; subject: string; blockedBy: unknown[] } }
       }[]
-      expect(taskEvents).toHaveLength(5)
-      expect(taskEvents.map(event => event.data.task.subject)).toEqual([
-        'plan', 'plan_audit', 'execute', 'review', 'host_verify',
-      ])
-      let previousId: unknown
-      for (const [index, event] of taskEvents.entries()) {
-        expect(event.data.task.blockedBy).toEqual(index === 0 ? [] : [previousId])
-        previousId = event.data.task.id
+      const byId = new Map<unknown, { subject: string; blockedBy: unknown[] }>()
+      for (const event of taskEvents) {
+        byId.set(event.data.task.id, { subject: event.data.task.subject, blockedBy: event.data.task.blockedBy })
       }
+      expect(byId.size).toBe(7)
+      expect([...byId.values()].map(task => task.subject)).toEqual([
+        'plan', 'execute', 'review', 'execute', 'review', 'security_review', 'host_verify',
+      ])
+
+      // The chain is a real DAG rather than a linear list: `security_review`
+      // and `host_verify` both hang off the same `repair-review` predecessor,
+      // so exactly one node is a source and two share a blocker (AC-005).
+      const ids = [...byId.keys()]
+      const blockerSets = ids.map(id => byId.get(id)?.blockedBy ?? [])
+      expect(blockerSets[0]).toEqual([])
+      expect(blockerSets[5]).toEqual([ids[4]])
+      expect(blockerSets[6]).toEqual([ids[4]])
 
       const runSnapshots = events.filter(event => event.type === 'dior/run') as {
         data: { run: { status: string } }
@@ -171,7 +204,7 @@ describe('dsh run with the private Dior-agent profile enabled', () => {
       expect(eventTypes).not.toContain('request/header')
       expect(eventTypes).not.toContain('assistant/chunk')
     } finally {
-      await rm(cwd, { recursive: true, force: true })
+      await rm(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     }
-  }, 75_000)
+  }, 120_000)
 })

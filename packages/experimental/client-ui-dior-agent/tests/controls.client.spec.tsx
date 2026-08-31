@@ -1,74 +1,110 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { PhaseControls, phaseControlAvailability, type PhaseControlsProps } from '../src/client/PhaseControls.tsx'
-import type { DiorControllerPhaseSnapshot } from '../src/client/controller-contract.ts'
-
-const t: PhaseControlsProps['t'] = (key, values) => {
-  let text: string = key
-  for (const [name, value] of Object.entries(values ?? {})) text = text.replace(`{${name}}`, String(value))
-  return text
-}
+import { NodeControls, nodeControlAvailability } from '../src/client/NodeControls.tsx'
+import { buildNodeCards } from '../src/client/graph.ts'
+import type { DiorNodeCard } from '../src/client/graph.ts'
+import { linearView, node, specNode, t, view } from './fixture.client.ts'
 
 afterEach(cleanup)
 
-const phase = (status: DiorControllerPhaseSnapshot['status']): DiorControllerPhaseSnapshot => ({
-  id: 'plan_audit',
-  taskId: 'task-audit' as DiorControllerPhaseSnapshot['taskId'],
-  profile: { providerName: 'provider', model: 'model', reasoningEffort: 'high' },
-  status,
-  attempts: 1,
+function card(
+  overrides: Parameters<typeof node>[0],
+  spec: Partial<Parameters<typeof specNode>[0]> = {},
+  ready = true,
+): DiorNodeCard {
+  const current = view(
+    [node(overrides)],
+    [specNode({ id: overrides.id, ...spec })],
+    ready ? {} : { taskCurrent: [{ id: `task-${overrides.id}` as never, revision: 1, status: 'pending', ready: false }] },
+  )
+  const [only] = buildNodeCards(current)
+  if (only === undefined) throw new Error('fixture produced no card')
+  return only
+}
+
+describe('nodeControlAvailability', () => {
+  it('offers Start only for a pending node whose dependencies and task are ready', () => {
+    expect(nodeControlAvailability(card({ id: 'a' as never })).start).toBe(true)
+    expect(nodeControlAvailability(card({ id: 'a' as never }, {}, false)).start).toBe(false)
+  })
+
+  it('offers Retry for every recoverable terminal state', () => {
+    for (const status of ['failed', 'cancelled', 'changes_requested', 'blocked'] as const) {
+      expect(nodeControlAvailability(card({ id: 'a' as never, status })).retry).toBe(true)
+    }
+    expect(nodeControlAvailability(card({ id: 'a' as never, status: 'completed' })).retry).toBe(false)
+  })
+
+  it('offers Request-Changes only on a review-kind node', () => {
+    const review = card({ id: 'a' as never, kind: 'review', status: 'awaiting_approval' }, { kind: 'review' })
+    const execute = card({ id: 'a' as never, kind: 'execute', status: 'awaiting_approval' }, { kind: 'execute' })
+    expect(nodeControlAvailability(review).requestChanges).toBe(true)
+    expect(nodeControlAvailability(execute).requestChanges).toBe(false)
+  })
+
+  it('offers Request-Changes on a failed HostVerify node', () => {
+    const host = card({ id: 'a' as never, kind: 'host_verify', status: 'failed' }, { kind: 'host_verify' })
+    expect(nodeControlAvailability(host).requestChanges).toBe(true)
+  })
+
+  it('offers Pause while pending or running and Cancel only while running', () => {
+    expect(nodeControlAvailability(card({ id: 'a' as never, status: 'running' })).cancel).toBe(true)
+    expect(nodeControlAvailability(card({ id: 'a' as never })).cancel).toBe(false)
+    expect(nodeControlAvailability(card({ id: 'a' as never })).block).toBe(true)
+    expect(nodeControlAvailability(card({ id: 'a' as never, status: 'completed' })).block).toBe(false)
+  })
 })
 
-const task = { id: 'task-audit' as never, revision: 1, status: 'pending' as const, ready: true }
+describe('NodeControls', () => {
+  it('renders nothing when a completed node permits no control', () => {
+    const { container } = render(
+      <NodeControls card={card({ id: 'a' as never, status: 'completed' })} expectedRevision={4} pending={false} onAction={vi.fn()} t={t} />,
+    )
+    expect(container.firstChild).toBeNull()
+  })
 
-describe('PhaseControls', () => {
-  it('exposes only state-permitted controls and sends a required block reason', () => {
-    expect(phaseControlAvailability(phase('pending'), task, true)).toMatchObject({ start: true, approve: false, retry: false })
-    expect(phaseControlAvailability(phase('awaiting_approval'), task, true)).toMatchObject({ approve: true, requestChanges: true })
+  it('refuses to submit a Pause without both a code and a reason', () => {
     const onAction = vi.fn()
-    render(<PhaseControls phase={phase('awaiting_approval')} task={task} dependencyComplete={true} expectedRevision={7} pending={false} onAction={onAction} t={t} />)
-    expect(screen.getByText('revision.expected')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'action.approve' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'action.requestChanges' })).toBeTruthy()
-    cleanup()
-    render(<PhaseControls phase={phase('pending')} task={task} dependencyComplete={true} expectedRevision={7} pending={false} onAction={onAction} t={t} />)
-    expect(screen.getByRole('button', { name: 'action.start' })).toBeTruthy()
-    cleanup()
-    render(<PhaseControls phase={phase('failed')} task={task} dependencyComplete={true} expectedRevision={7} pending={false} onAction={onAction} t={t} />)
-    fireEvent.click(screen.getByRole('button', { name: 'action.retry' }))
-    cleanup()
-    render(<PhaseControls phase={phase('running')} task={task} dependencyComplete={true} expectedRevision={7} pending={false} onAction={onAction} t={t} />)
-    fireEvent.click(screen.getByRole('button', { name: 'action.block' }))
-    expect(onAction).not.toHaveBeenCalledWith('block', expect.anything())
-    fireEvent.change(screen.getByRole('textbox', { name: 'block.code' }), { target: { value: 'waiting' } })
-    fireEvent.change(screen.getByRole('textbox', { name: 'block.message' }), { target: { value: 'Need input' } })
-    fireEvent.keyDown(screen.getByRole('textbox', { name: 'block.message' }), { key: 'Enter' })
-    fireEvent.click(screen.getByRole('button', { name: 'action.block' }))
-    expect(onAction).toHaveBeenCalledWith('block', { code: 'waiting', message: 'Need input' })
-    fireEvent.click(screen.getByRole('button', { name: 'action.cancel' }))
-  })
-
-  it('does not offer controls for a completed phase', () => {
-    render(<PhaseControls phase={phase('completed')} task={{ ...task, status: 'completed', ready: true }} dependencyComplete={true} expectedRevision={3} pending={false} onAction={vi.fn()} t={t} />)
-    expect(screen.queryByRole('button')).toBeNull()
-  })
-
-  it('offers Request changes for an awaiting-approval HostVerify phase', () => {
-    const hostVerify = { ...phase('awaiting_approval'), id: 'host_verify' as const }
-    expect(phaseControlAvailability(hostVerify, task, true)).toMatchObject({ approve: true, requestChanges: true })
-    render(<PhaseControls
-      phase={hostVerify} task={task} dependencyComplete={true} expectedRevision={7} pending={false} onAction={vi.fn()} t={t}
-    />)
-    expect(screen.getByRole('button', { name: 'action.requestChanges' })).toBeTruthy()
-  })
-
-  it('ignores a non-Enter key in the block reason fields', () => {
-    const onAction = vi.fn()
-    render(<PhaseControls phase={phase('running')} task={task} dependencyComplete={true} expectedRevision={7} pending={false} onAction={onAction} t={t} />)
-    fireEvent.change(screen.getByRole('textbox', { name: 'block.code' }), { target: { value: 'waiting' } })
-    fireEvent.change(screen.getByRole('textbox', { name: 'block.message' }), { target: { value: 'Need input' } })
-    fireEvent.keyDown(screen.getByRole('textbox', { name: 'block.message' }), { key: 'a' })
+    render(<NodeControls card={card({ id: 'a' as never })} expectedRevision={4} pending={false} onAction={onAction} t={t} />)
+    fireEvent.click(screen.getByRole('button', { name: '暫停' }))
+    expect(screen.getByRole('alert').textContent).toBe('請輸入暫停代碼和原因。')
     expect(onAction).not.toHaveBeenCalled()
+  })
+
+  it('submits a Pause from the Enter key once both fields are filled', () => {
+    const onAction = vi.fn()
+    render(<NodeControls card={card({ id: 'a' as never })} expectedRevision={4} pending={false} onAction={onAction} t={t} />)
+    fireEvent.change(screen.getByLabelText('暫停代碼'), { target: { value: 'blocked' } })
+    const message = screen.getByLabelText('暫停原因')
+    fireEvent.change(message, { target: { value: 'needs a decision' } })
+    fireEvent.keyDown(message, { key: 'Enter' })
+    expect(onAction).toHaveBeenCalledWith('block', { code: 'blocked', message: 'needs a decision' })
+  })
+
+  it('leaves a non-Enter key in the reason field alone', () => {
+    const onAction = vi.fn()
+    render(<NodeControls card={card({ id: 'a' as never })} expectedRevision={4} pending={false} onAction={onAction} t={t} />)
+    fireEvent.change(screen.getByLabelText('暫停代碼'), { target: { value: 'blocked' } })
+    fireEvent.change(screen.getByLabelText('暫停原因'), { target: { value: 'why' } })
+    fireEvent.keyDown(screen.getByLabelText('暫停原因'), { key: 'a' })
+    expect(onAction).not.toHaveBeenCalled()
+  })
+
+  it('disables every control while an operation is pending', () => {
+    render(<NodeControls card={card({ id: 'a' as never })} expectedRevision={4} pending onAction={vi.fn()} t={t} />)
+    expect(screen.getByRole('button', { name: '開始' }).hasAttribute('disabled')).toBe(true)
+  })
+
+  it('reports Start against a graph-derived incomplete dependency', () => {
+    const [, execute] = buildNodeCards(linearView({
+      nodes: [
+        node({ id: 'plan' as never, kind: 'plan', status: 'pending' }),
+        node({ id: 'execute' as never, kind: 'execute', status: 'pending' }),
+        node({ id: 'review' as never, kind: 'review', status: 'pending' }),
+      ],
+    }))
+    if (execute === undefined) throw new Error('fixture produced no execute card')
+    expect(nodeControlAvailability(execute).start).toBe(false)
   })
 })

@@ -3,7 +3,8 @@ import { Context } from '@deepseek-ai/cordis'
 import InvariantService, { InvariantError } from '@deepseek-ai/dsh-invariants'
 import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import * as DiorInvariant from '../src/invariant.ts'
-import { DIOR_PHASE_IDS, DiorRunId } from '../src/types.ts'
+import { DiorRunId } from '../src/types.ts'
+import { linearGraph } from './graph.ts'
 
 function run(rootSessionId: SessionId) {
   return {
@@ -13,10 +14,10 @@ function run(rootSessionId: SessionId) {
     objective: 'invariant',
     idempotencyKey: 'invariant',
     status: 'provisioning' as const,
-    phases: DIOR_PHASE_IDS.map(id => ({ id })),
-    profiles: Object.fromEntries(DIOR_PHASE_IDS.map(id => [id, {
-      providerName: 'deepseek', model: 'reasoner', reasoningEffort: 'medium',
-    }])),
+    graphSpec: linearGraph(),
+    nodes: linearGraph().nodes.map(node => ({ nodeId: node.id })),
+    repository: 'repo',
+    targetBranch: 'main',
   }
 }
 
@@ -49,7 +50,7 @@ describe('Dior stream invariant', () => {
     const session = ctx.sessions.create(SessionId('dior-invariant-invalid'))
     expect(() => session.append('dior/run', {
       version: 1,
-      run: { ...run(session.id), profiles: {} },
+      run: { ...run(session.id), nodes: [] },
     } as never)).toThrow(expect.objectContaining<Partial<InvariantError>>({
       code: 'INVARIANT',
       packageName: '@deepseek-ai/dsh-experimental-dior-agent',

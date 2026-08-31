@@ -9,7 +9,7 @@ kind: "package-bundle"
 
 ## 概述
 
-這個私有 Web layer 會掛載 Dior-agent Kanban、phase 控制、calling trace 與各 phase 設定。請把它放在基礎 Web bundle、Host Agent Teams profile 與 Host Dior-agent profile 之後。它不包含 scheduler 或持久化狀態；Client 只透過生成的 Remote boundary 呈現 controller、Goal、Team 與 Session 所擁有的事實。
+這個私有 Web layer 會掛載 Dior-agent 節點看板、相依關係 DAG 檢視、節點控制、calling trace 與各節點設定。請把它放在基礎 Web bundle、Host Agent Teams profile 與 Host Dior-agent profile 之後。它不包含 scheduler 或持久化狀態；Client 只透過生成的 Remote boundary 呈現 controller、Goal、Team 與 Session 所擁有的事實。
 
 ## 目录
 
@@ -48,7 +48,7 @@ pnpm dsh plugin --profile dior-agent add ./packages/experimental/dior-agent-web-
 
 #### Token 影響
 
-無。Phase execution 與其 token accounting 仍由 Host controller 與所選 native provider 負責。
+無。Node execution 與其 token accounting 仍由 Host controller 與所選 native provider 負責。
 
 #### KV Cache 影響
 

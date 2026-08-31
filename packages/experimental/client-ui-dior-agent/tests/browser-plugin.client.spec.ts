@@ -41,14 +41,14 @@ describe('Dior-agent browser plugin', () => {
       $mount: vi.fn(async () => disposeMount),
       diorController: {
         view: remoteView,
-        updatePhaseProfile: remoteCall,
+        updateNodeProfile: remoteCall,
         configureVerification: remoteCall,
-        startPhase: remoteCall,
-        retryPhase: remoteCall,
-        approvePhase: remoteCall,
+        startNode: remoteCall,
+        retryNode: remoteCall,
+        approveNode: remoteCall,
         requestChanges: remoteCall,
-        blockPhase: remoteCall,
-        cancelPhase: remoteCall,
+        blockNode: remoteCall,
+        cancelNode: remoteCall,
         listMemoryCandidates: remoteCall,
         createMemoryCandidate: remoteCall,
         acceptMemoryCandidate: remoteCall,
@@ -77,14 +77,14 @@ describe('Dior-agent browser plugin', () => {
     expect(actions.sessionExists?.(SESSION)).toBe(true)
     expect(actions.sessionExists?.('bound-session')).toBe(true)
     expect(actions.sessionExists?.('unknown')).toBe(false)
-    await actions.updatePhaseProfile({ phase: 'plan', expectedRevision: 1, profile: { providerName: 'p', model: 'm', reasoningEffort: 'r' } } as never)
+    await actions.updateNodeProfile({ nodeId: 'plan', expectedRevision: 1, profile: { provider: 'claude-code', model: 'm', reasoningEffort: 'r' } } as never)
     await actions.configureVerification({ expectedRevision: 1, verification: {} } as never)
-    await actions.startPhase({ phase: 'plan', expectedRevision: 1 })
-    await actions.retryPhase({ phase: 'plan', expectedRevision: 1 })
-    await actions.approvePhase({ phase: 'plan', expectedRevision: 1 })
-    await actions.requestChanges({ phase: 'review', expectedRevision: 1 })
-    await actions.blockPhase({ phase: 'plan', expectedRevision: 1, reason: { code: 'x', message: 'y' } })
-    await actions.cancelPhase({ phase: 'plan', expectedRevision: 1 })
+    await actions.startNode({ nodeId: 'plan', expectedRevision: 1 } as never)
+    await actions.retryNode({ nodeId: 'plan', expectedRevision: 1 } as never)
+    await actions.approveNode({ nodeId: 'plan', expectedRevision: 1 } as never)
+    await actions.requestChanges({ nodeId: 'review', expectedRevision: 1 } as never)
+    await actions.blockNode({ nodeId: 'plan', expectedRevision: 1, reason: { code: 'x', message: 'y' } } as never)
+    await actions.cancelNode({ nodeId: 'plan', expectedRevision: 1 } as never)
     await actions.loadCandidates?.()
     await actions.createMemoryCandidate?.({ content: 'candidate', origin: 'review' } as never)
     await actions.acceptMemoryCandidate?.({ candidateId: 'memory-candidate-1', expectedRevision: 1 })

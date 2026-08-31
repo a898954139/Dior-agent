@@ -22,6 +22,10 @@ export const inject = ['agentDefaultModel', 'agents', 'commands', 'sessions']
 
 export const Config = z.object({
   objective: z.string().required(),
+  /** Repository the run is provisioned against; `/create-task` requires one. */
+  repository: z.string().required(),
+  /** Target branch the run's pull request would open against; mandatory. */
+  targetBranch: z.string().required(),
 })
 
 export function apply(ctx, config) {
@@ -29,7 +33,7 @@ export function apply(ctx, config) {
   if (exit === undefined) {
     throw new Error('dior-create-task-driver: the launcher must provide ctx.appExit before the tree mounts')
   }
-  void run(ctx, config.objective).then(
+  void run(ctx, config).then(
     () => exit(0),
     (error) => {
       process.stderr.write(`dior-create-task-driver: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`)
@@ -38,7 +42,7 @@ export function apply(ctx, config) {
   )
 }
 
-async function run(ctx, objective) {
+async function run(ctx, config) {
   await ctx.get('loader')?.await()
   const agents = ctx.get('agents')
   const defaultModel = ctx.get('agentDefaultModel')
@@ -49,7 +53,7 @@ async function run(ctx, objective) {
   const selection = defaultModel.currentSelection()
   const { agent } = await agents.create({
     sessionId: SessionId(`session-${randomUUID()}`),
-    meta: { cwd: process.cwd() },
+    meta: { cwd: config.repository },
     agentOptions: { provider: selection.provider, model: selection.model },
     setup: (agentCtx) => {
       installModelSelection(agentCtx, { current: selection, assembled: undefined })
@@ -57,7 +61,10 @@ async function run(ctx, objective) {
   })
   await agent.whenIdle()
 
-  const execution = await commands.execute(agent, `/create-task ${objective}`, [], new AbortController().signal)
+  // The target branch is mandatory: Dior-agent never defaults to main or
+  // master, so the command line always carries it explicitly.
+  const line = `/create-task ${config.objective} --repository ${config.repository} --target-branch ${config.targetBranch}`
+  const execution = await commands.execute(agent, line, [], new AbortController().signal)
   if (execution === undefined) throw new Error('create-task command was not registered')
   if (execution.result.kind !== 'success') {
     throw new Error(`create-task command failed: ${execution.result.text ?? '(no text)'}`)

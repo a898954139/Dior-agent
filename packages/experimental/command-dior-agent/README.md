@@ -1,5 +1,5 @@
 ---
-description: "The private experimental Dior-agent command consumer for starting a configured five-phase run from a human slash command."
+description: "The private experimental Dior-agent command consumer for selecting a catalog workflow and starting one run from a human slash command."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`dsh-experimental-command-dior-agent` registers exactly one human-facing command, `/create-task`. It consumes the `diorOrchestration` service, treats the complete non-empty command input as the run objective, supplies five explicitly configured phase profiles, and starts one Dior-agent run without opening a model turn. The package is private and experimental; it has no aliases or model-facing tools.
+`dsh-experimental-command-dior-agent` registers exactly one human-facing command, `/create-task`. It consumes the `diorOrchestration` and `diorWorkflowCatalog` services, parses an objective plus `--repository` and `--target-branch` flags from the command input, selects a workflow deterministically from the objective, materializes its GraphSpec, and starts one Dior-agent run immediately — with no approval prompt. The package is private and experimental; it has no aliases or model-facing tools.
 
 ## Table of Contents
 
@@ -24,34 +24,36 @@ English | [中文](README.zh.md)
 <a id="use-this-package"></a>
 ## Use this package
 
-Mount the Dior-agent service, the human-command registry, and this consumer in the same composition. The command package does not choose provider or model defaults: every one of the five fixed phases must receive an explicit profile.
+Mount the Dior-agent service, the workflow catalog, the human-command registry, and this consumer in the same composition. This package does not choose provider or model defaults on its own: `profiles` is optional and, when supplied, overrides the catalog definition's own role profiles for every node the selected workflow contains.
 
 ### Smallest composition
 
 ```yaml
 - name: '@deepseek-ai/dsh-commands'
 - name: '@deepseek-ai/dsh-experimental-dior-agent'
+- name: '@deepseek-ai/dsh-experimental-dior-workflow-catalog'
 - name: '@deepseek-ai/dsh-experimental-command-dior-agent'
   config:
     profiles:
-      plan: { providerName: deepseek, model: reasoner, reasoningEffort: high }
-      plan_audit: { providerName: deepseek, model: reasoner, reasoningEffort: high }
-      execute: { providerName: deepseek, model: reasoner, reasoningEffort: high }
-      review: { providerName: deepseek, model: reasoner, reasoningEffort: high }
-      host_verify: { providerName: deepseek, model: reasoner, reasoningEffort: high }
+      reasoning: { provider: deepseek, model: reasoner, reasoningEffort: high }
+      critique: { provider: deepseek, model: reasoner, reasoningEffort: high }
+      implementation: { provider: deepseek, model: reasoner, reasoningEffort: high }
+      host: { provider: deepseek, model: reasoner, reasoningEffort: high }
 ```
 
-The `diorOrchestration` service still needs its Goals, Agent Teams, and Session authorities. This command consumer only registers the entry point; it does not add those services or execute a phase.
+The `diorOrchestration` service still needs its Goals, Agent Teams, and Session authorities. This command consumer only registers the entry point; it does not add those services or execute a node.
 
 ### Configuration
 
-`profiles` is required and must contain exactly `plan`, `plan_audit`, `execute`, `review`, and `host_verify`. Each profile requires non-empty `providerName`, `model`, and `reasoningEffort`. It may also contain positive safe-integer `bounds` (`maxTurns`, `maxTokens`, or `timeoutMs`) and an `approvalPolicy` of `manual`, `automatic`, `required`, or `not-required`.
+`profiles` is optional. When present, it is a record keyed by catalog profile id (`reasoning`, `critique`, `implementation`, `host`, or a custom composition's own role ids); each entry requires a `provider` of `claude-code`, `codex`, or `deepseek`, plus non-empty `model` and `reasoningEffort`. When `profiles` is omitted, every materialized GraphSpec uses the selected catalog definition's own placeholder profiles.
 
 ### Command behavior
 
-Type `/create-task <objective>` in a command-capable UI. Surrounding whitespace is removed before the objective reaches the service. `command/run` deliberately omits the raw input so an unvalidated objective or pasted secret is not duplicated; the Dior domain event is the authority after validation. A successful result says `Dior-agent`, includes the stable run id and status, and contains no memory or artifact payload.
+Type `/create-task <objective> [--repository <path>] --target-branch <branch>` in a command-capable UI. `--target-branch` is mandatory — Dior-agent never defaults to `main` or `master`. `--repository` is optional; when omitted, the repository defaults to the calling agent's current session workspace (`agent.session.header.cwd`), read explicitly at the command boundary rather than defaulted inside the orchestration service. Everything outside the recognized flags is joined back together as the objective, with surrounding whitespace removed. `command/run` deliberately omits the raw input so an unvalidated objective or pasted secret is not duplicated; the Dior domain event is the authority after validation.
 
-An empty or whitespace-only objective returns `Usage: /create-task <objective>` without calling the service. A Dior business rejection returns a bounded stable error selected from its error code; raw messages, paths, credentials, and control characters are never copied to the command result. An already-aborted command is rejected before `command/run`, so it creates no command, Goal, Team, or Dior state. Caller cancellation reaches provisioning through the request signal. During HMR disposal, new admissions stop, active handlers receive the lifecycle cancellation, and command unregister waits for them to settle. Command execution is direct UI work: it emits no model `turn`, `step`, or `request` events.
+The command selects a catalog workflow deterministically from the objective (`ctx.diorWorkflowCatalog.select`), materializes its GraphSpec (`ctx.diorWorkflowCatalog.materialize`), and starts the run immediately — there is no approval prompt between selection and provisioning. A successful result says `Dior-agent`, and includes the stable run id, the selected workflow id, the recorded selection reason, the node count, and the run status.
+
+An empty objective, a missing `--target-branch`, an unrecognized flag missing its value, a duplicate flag, an oversized flag value, or an unresolvable repository all return a bounded usage or validation error without calling the catalog or orchestration service. A Dior business rejection returns a bounded stable error selected from its error code; raw messages, paths, credentials, and control characters are never copied to the command result. An already-aborted command is rejected before `command/run`, so it creates no command, Goal, Team, or Dior state. Caller cancellation reaches provisioning through the request signal. During HMR disposal, new admissions stop, active handlers receive the lifecycle cancellation, and command unregister waits for them to settle. Command execution is direct UI work: it emits no model `turn`, `step`, or `request` events.
 
 The only command is `/create-task`. Disposing the plugin's fiber removes the command registration for HMR and reloads.
 
@@ -67,13 +69,13 @@ The only command is `/create-task`. Disposing the plugin's fiber removes the com
 
 | File | Role |
 |---|---|
-| [`src/index.ts`](src/index.ts) | Config schema, profile resolution, command registration, lifecycle cancellation and stable result mapping |
+| [`src/index.ts`](src/index.ts) | Config schema, flag parsing, repository resolution, catalog selection and materialization, command registration, lifecycle cancellation and stable result mapping |
 | [`src/invariant.ts`](src/invariant.ts) | Package-owned invariant companion; the command owns no durable event stream |
 | [`package.json`](package.json) | Private experimental package metadata and peer boundaries |
 
 ### Run flow
 
-The registry records `command/run` without raw arguments before invoking the handler. The handler parses the complete raw input, checks for an objective and pre-handler cancellation, then calls `ctx.diorOrchestration.start(agent, { objective, profiles, signal })`. The Dior service owns Goal and five linear Team task commits followed by the `dior/run` snapshot. After the service promise returns, the handler emits a compact success containing only run identity and status; the registry then records `command/done`. Expected `DiorError` values become bounded code-based command errors, while unexpected failures remain visible to the command runtime as implementation failures. The plugin stops admissions and awaits active handlers before unregistering during disposal.
+The registry records `command/run` without raw arguments before invoking the handler. The handler splits the raw input into its objective and `--repository`/`--target-branch` flag values, rejecting an unknown flag, a flag missing its value, a duplicate flag, an oversized flag value, or a missing `--target-branch` before any service call. It resolves the repository from the explicit flag or the calling agent's session `cwd`, checks pre-handler cancellation, then calls `ctx.diorWorkflowCatalog.select(objective)` for a deterministic workflow choice, `ctx.diorWorkflowCatalog.materialize(id, reason, profiles)` for the validated GraphSpec, and `ctx.diorOrchestration.start(agent, { objective, graphSpec, repository, targetBranch, signal })`. The Dior service owns Goal and per-node Team task commits followed by the `dior/run` snapshot; there is no approval step between materialization and provisioning. After the service promise returns, the handler emits a compact success containing the run id, selected workflow id, selection reason, node count, and status; the registry then records `command/done`. Expected `DiorError` values become bounded code-based command errors, while unexpected failures remain visible to the command runtime as implementation failures. The plugin stops admissions and awaits active handlers before unregistering during disposal.
 
 </details>
 
@@ -82,9 +84,10 @@ The registry records `command/run` without raw arguments before invoking the han
 <a id="further-exploration"></a>
 ## Further Exploration
 
-- [Dior-agent orchestration service](../dior-agent/README.md) — the durable five-phase run owner and its provider-profile contract.
+- [Dior-agent orchestration service](../dior-agent/README.md) — the durable run owner and its GraphSpec/repository/target-branch contract.
+- [Dior-agent workflow catalog](../dior-workflow-catalog/README.md) — the six workflow definitions, the deterministic objective selector, and the bounded custom composer.
 - [Human command registry](../../interaction/commands/README.md) — parsing, lifecycle events, cancellation, and HMR registration semantics.
-- [Agent Teams service](../agent-team/README.md) — the phase task authority used by Dior-agent provisioning.
+- [Agent Teams service](../agent-team/README.md) — the node task authority used by Dior-agent provisioning.
 
 -----
 
@@ -95,11 +98,11 @@ The registry records `command/run` without raw arguments before invoking the han
 
 #### What the model sees
 
-This package adds no model-facing tool or prompt. A human `/create-task` command starts Dior-agent directly, and the UI receives a short result naming the Dior-agent `id` and `status`. The command result does not include memory, artifacts, provider credentials, or phase payloads.
+This package adds no model-facing tool or prompt. A human `/create-task` command selects a workflow and starts Dior-agent directly, and the UI receives a short result naming the Dior-agent `id`, the selected workflow, its selection reason, the node count, and the run `status`. The command result does not include memory, artifacts, provider credentials, or node payloads.
 
 #### Token effect
 
-The command opens no model turn and consumes no model tokens. Dior-agent phase execution, if added by a later consumer, has its own provider and token accounting.
+The command opens no model turn and consumes no model tokens. Dior-agent node execution, if added by a later consumer, has its own provider and token accounting.
 
 #### KV Cache effect
 
@@ -124,10 +127,10 @@ The command does not alter a parent request prefix or cache.
 <a id="known-limitations-and-deferred-work"></a>
 
 - **One fixed command** — the package registers only `/create-task`; aliases, subcommands, and model-facing tool calls are intentionally absent.
-- **Static phase configuration** — all five provider profiles are fixed when the plugin is mounted; callers cannot select profiles per invocation.
-- **Provisioning only** — the consumer starts Dior provisioning but does not execute, monitor, retry, or cancel individual phases.
+- **No custom composition** — the command selects only from the catalog's six named workflows; it does not expose the catalog's bounded custom composer.
+- **Provisioning only** — the consumer starts Dior provisioning but does not execute, monitor, retry, or cancel individual nodes.
 - **Validated objective ownership** — `command/run` omits raw input; the Dior domain owns the normalized objective after validation and persists it in its authoritative run event.
-- **Service dependency** — Goals, Agent Teams, Session persistence, and their Dior orchestration service must be composed separately; this package has no fallback.
+- **Service dependency** — Goals, Agent Teams, Session persistence, the Dior orchestration service, and the workflow catalog must be composed separately; this package has no fallback.
 
 <a id="dev-note"></a>
 ### Dev Note

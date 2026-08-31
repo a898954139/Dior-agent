@@ -11,6 +11,8 @@
     { "path": "../../../vendor/cordis" },
     { "path": "../../interaction/commands" },
     { "path": "../dior-agent" },
+    { "path": "../dior-contracts" },
+    { "path": "../dior-workflow-catalog" },
     { "path": "../../runtime-diagnostics/invariants" }
   ]
 }

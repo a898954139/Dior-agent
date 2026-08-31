@@ -4,7 +4,9 @@ import { z } from 'zod'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { TeamTaskId } from '@deepseek-ai/dsh-experimental-agent-team'
-import { DiorRunId, DIOR_PHASE_IDS } from './types.ts'
+import { DiorNodeId, parseGraphSpec } from '@deepseek-ai/dsh-experimental-dior-contracts'
+import type {} from '@deepseek-ai/dsh-experimental-dior-contracts'
+import { DiorRunId } from './types.ts'
 import type {
   DiorGoalRef,
   DiorProjection,
@@ -16,38 +18,33 @@ const safeInteger = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
 const positiveInteger = safeInteger.min(1)
 const normalizedText = z.string().min(1).refine(value => value.trim() === value)
 
-const profileBoundsSchema = z.object({
-  maxTurns: positiveInteger.optional(),
-  maxTokens: positiveInteger.optional(),
-  timeoutMs: positiveInteger.optional(),
-}).strict().refine(value => Object.keys(value).length > 0, {
-  message: 'Dior provider profile bounds must contain at least one limit',
+/**
+ * Re-validate the persisted GraphSpec through the contract parser so a replay
+ * never trusts a graph a live start would have rejected.
+ */
+const graphSpecSchema = z.unknown().transform((value, context) => {
+  try {
+    return parseGraphSpec(value)
+  } catch (error: unknown) {
+    // parseGraphSpec rejects only with DiorContractError, an Error subclass.
+    context.addIssue({ code: 'custom', message: (error as Error).message })
+    return z.NEVER
+  }
 })
-
-const profileSchema = z.object({
-  providerName: normalizedText,
-  model: normalizedText,
-  reasoningEffort: normalizedText,
-  bounds: profileBoundsSchema.optional(),
-  approvalPolicy: z.enum(['manual', 'automatic', 'required', 'not-required']).optional(),
-}).strict()
-
-const profilesSchema = z.object({
-  plan: profileSchema,
-  plan_audit: profileSchema,
-  execute: profileSchema,
-  review: profileSchema,
-  host_verify: profileSchema,
-}).strict()
 
 const goalRefSchema = z.object({
   id: z.string().min(1),
   initialRevision: positiveInteger,
 }).strict()
 
-const phaseSchema = z.object({
-  id: z.enum(DIOR_PHASE_IDS),
+const nodeSchema = z.object({
+  nodeId: z.string().min(1).transform(value => DiorNodeId(value)),
   taskId: z.string().min(1).transform(value => TeamTaskId(value)).optional(),
+}).strict()
+
+const worktreeSchema = z.object({
+  path: normalizedText.max(4_096),
+  branch: normalizedText.max(512),
 }).strict()
 
 const failureSchema = z.object({
@@ -64,8 +61,11 @@ export const diorRunSchema = z.object({
   idempotencyKey: normalizedText.max(256),
   status: z.enum(['provisioning', 'ready', 'failed', 'interrupted']),
   goal: goalRefSchema.transform(value => value as DiorGoalRef).optional(),
-  phases: z.array(phaseSchema).length(DIOR_PHASE_IDS.length),
-  profiles: profilesSchema,
+  graphSpec: graphSpecSchema,
+  nodes: z.array(nodeSchema),
+  repository: normalizedText.max(1_024),
+  targetBranch: normalizedText.max(512),
+  worktree: worktreeSchema.optional(),
   failure: failureSchema.optional(),
 }).strict().superRefine((run, context) => {
   if ((run.status === 'failed' || run.status === 'interrupted') && run.failure === undefined) {
@@ -74,23 +74,20 @@ export const diorRunSchema = z.object({
   if ((run.status === 'provisioning' || run.status === 'ready') && run.failure !== undefined) {
     context.addIssue({ code: 'custom', message: 'active Dior run cannot carry failure' })
   }
-  const ids = run.phases.map(phase => phase.id)
-  if (ids.some((id, index) => id !== DIOR_PHASE_IDS[index])) {
-    context.addIssue({ code: 'custom', message: 'Dior phases must use the fixed order' })
+  const specIds = (run.graphSpec).nodes.map(node => node.id)
+  const runIds = run.nodes.map(node => node.nodeId)
+  if (runIds.length !== specIds.length || new Set(runIds).size !== runIds.length
+    || runIds.some(id => !specIds.includes(id))) {
+    context.addIssue({ code: 'custom', message: 'Dior run nodes must be exactly the GraphSpec node set' })
   }
   const taskIds = new Set<string>()
-  let missingTask = false
-  for (const phase of run.phases) {
-    if (phase.taskId === undefined) {
-      missingTask = true
-      continue
-    }
-    if (missingTask) context.addIssue({ code: 'custom', message: 'Dior task references must form a prefix' })
-    if (taskIds.has(phase.taskId)) context.addIssue({ code: 'custom', message: 'Dior task references must be unique' })
-    taskIds.add(phase.taskId)
+  for (const node of run.nodes) {
+    if (node.taskId === undefined) continue
+    if (taskIds.has(node.taskId)) context.addIssue({ code: 'custom', message: 'Dior task references must be unique' })
+    taskIds.add(node.taskId)
   }
-  if (run.status === 'ready' && (run.goal === undefined || missingTask)) {
-    context.addIssue({ code: 'custom', message: 'ready Dior run requires Goal and all five Team task references' })
+  if (run.status === 'ready' && (run.goal === undefined || run.nodes.some(node => node.taskId === undefined))) {
+    context.addIssue({ code: 'custom', message: 'ready Dior run requires a Goal and one task per node' })
   }
 })
 
@@ -154,7 +151,9 @@ function sameImmutablePrefix(left: DiorRunSnapshot, right: DiorRunSnapshot): boo
     && left.rootSessionId === right.rootSessionId
     && left.objective === right.objective
     && left.idempotencyKey === right.idempotencyKey
-    && JSON.stringify(left.profiles) === JSON.stringify(right.profiles)
+    && left.repository === right.repository
+    && left.targetBranch === right.targetBranch
+    && JSON.stringify(left.graphSpec) === JSON.stringify(right.graphSpec)
 }
 
 /** Ensure a new snapshot only adds missing immutable references. */
@@ -167,12 +166,17 @@ function validateProgression(previous: DiorRunSnapshot, next: DiorRunSnapshot): 
       || next.goal.initialRevision !== previous.goal.initialRevision)) {
     throw new Error('Dior Goal reference changed')
   }
-  for (const [index, prior] of previous.phases.entries()) {
-    const current = next.phases[index]
-    /* v8 ignore next -- both snapshots pass the fixed five-element schema before progression. */
-    if (current === undefined || current.id !== prior.id) throw new Error('Dior phase references changed')
-    if (prior.taskId !== undefined && current.taskId !== prior.taskId) {
-      throw new Error(`Dior task reference for ${prior.id} changed`)
+  if (previous.worktree !== undefined
+    && (next.worktree === undefined
+      || next.worktree.path !== previous.worktree.path
+      || next.worktree.branch !== previous.worktree.branch)) {
+    throw new Error('Dior worktree reference changed')
+  }
+  const nextTasks = new Map(next.nodes.map(node => [node.nodeId, node.taskId] as const))
+  for (const prior of previous.nodes) {
+    if (prior.taskId === undefined) continue
+    if (nextTasks.get(prior.nodeId) !== prior.taskId) {
+      throw new Error(`Dior task reference for ${prior.nodeId} changed`)
     }
   }
   if (next.status === 'provisioning' && previous.status === 'provisioning') return

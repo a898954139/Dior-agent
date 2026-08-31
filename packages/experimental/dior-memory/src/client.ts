@@ -5,6 +5,7 @@ export type {
   DiorMemoryProjection,
   DiorMemoryRecallEvent,
   DiorMemoryRemoteResult,
+  MemoryCandidateCategory,
   MemoryCandidateControlRequest,
   MemoryCandidateId,
   MemoryCandidateIntent,

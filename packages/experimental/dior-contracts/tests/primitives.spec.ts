@@ -59,15 +59,15 @@ describe('isRecord', () => {
 
 describe('strictKeys', () => {
   it('accepts a record whose fields are all allowed', () => {
-    expect(() => strictKeys({ a: 1 }, ['a', 'b'], 'row')).not.toThrow()
+    expect(() =>{  strictKeys({ a: 1 }, ['a', 'b'], 'row') }).not.toThrow()
   })
 
   it('rejects an unknown field with the default code', () => {
-    expect(codeOf(() => strictKeys({ a: 1, z: 2 }, ['a'], 'row'))).toBe('DIOR_CONTRACT_INVALID_INPUT')
+    expect(codeOf(() =>{  strictKeys({ a: 1, z: 2 }, ['a'], 'row') })).toBe('DIOR_CONTRACT_INVALID_INPUT')
   })
 
   it('rejects an unknown field with a caller-supplied code', () => {
-    expect(codeOf(() => strictKeys({ z: 2 }, ['a'], 'row', 'DIOR_CONTRACT_GRAPH_POLICY_VIOLATION')))
+    expect(codeOf(() =>{  strictKeys({ z: 2 }, ['a'], 'row', 'DIOR_CONTRACT_GRAPH_POLICY_VIOLATION') }))
       .toBe('DIOR_CONTRACT_GRAPH_POLICY_VIOLATION')
   })
 })

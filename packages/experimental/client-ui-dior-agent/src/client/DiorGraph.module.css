@@ -1,0 +1,89 @@
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-l1);
+}
+
+.title {
+  margin: 0;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+}
+
+.empty {
+  margin: 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+}
+
+.canvas {
+  overflow-x: auto;
+}
+
+.svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.edge {
+  stroke: var(--dsw-alias-border-l2);
+  stroke-width: 1.5;
+}
+
+.edgeFrontier {
+  stroke: var(--dsw-alias-brand-primary);
+  stroke-width: 2;
+}
+
+.node {
+  fill: var(--dsw-alias-bg-l2);
+  stroke: var(--dsw-alias-border-l1);
+  stroke-width: 1;
+}
+
+.nodeFrontier {
+  fill: var(--dsw-alias-bg-l2);
+  stroke: var(--dsw-alias-brand-primary);
+  stroke-width: 2;
+}
+
+.nodeTitle {
+  fill: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.nodeMeta {
+  fill: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.frontierItem {
+  display: flex;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--dsw-alias-brand-primary);
+  border-radius: 999px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+}
+
+.frontierNode {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+}

@@ -188,8 +188,8 @@ flowchart LR
   pkg_experimental_client_ui_dior_agent["experimental-client-ui-dior-agent"]
   pkg_experimental_dior_memory["experimental-dior-memory"]
   svc_diorMemory["ctx.diorMemory<br/>Dior-agent bounded memory recall"]
-  pkg_experimental_dior_phase_runner["experimental-dior-phase-runner"]
-  svc_diorPhaseRunner["ctx.diorPhaseRunner<br/>Dior-agent phase attempt runner"]
+  pkg_experimental_dior_node_runner["experimental-dior-node-runner"]
+  svc_diorNodeRunner["ctx.diorNodeRunner<br/>Dior-agent phase attempt runner"]
   pkg_experimental_dior_worktree_verifier["experimental-dior-worktree-verifier"]
   svc_diorWorktreeVerifier["ctx.diorWorktreeVerifier<br/>Dior-agent read-only HostVerify"]
   pkg_inspector["inspector"]
@@ -265,7 +265,7 @@ flowchart LR
   pkg_experimental_dior_agent --> svc_diorOrchestration
   pkg_experimental_dior_controller --> svc_diorController
   pkg_experimental_dior_memory --> svc_diorMemory
-  pkg_experimental_dior_phase_runner --> svc_diorPhaseRunner
+  pkg_experimental_dior_node_runner --> svc_diorNodeRunner
   pkg_experimental_dior_worktree_verifier --> svc_diorWorktreeVerifier
   pkg_file_reference --> svc_fileReferences
   pkg_file_reference_local --> svc_fileReferences
@@ -382,7 +382,7 @@ flowchart LR
   svc_diorMemory --> pkg_experimental_dior_controller
   svc_diorOrchestration --> pkg_experimental_command_dior_agent
   svc_diorOrchestration --> pkg_experimental_dior_controller
-  svc_diorPhaseRunner --> pkg_experimental_dior_controller
+  svc_diorNodeRunner --> pkg_experimental_dior_controller
   svc_diorWorktreeVerifier --> pkg_experimental_dior_controller
   svc_directoryPicker --> pkg_api_workspace_controller
   svc_dynamicCordisRunner --> pkg_tool_cordis
@@ -550,7 +550,7 @@ flowchart LR
 | `ctx.diorOrchestration` | `core` | [`experimental-dior-agent`](../packages/experimental/dior-agent) | - | [`experimental-command-dior-agent`](../packages/experimental/command-dior-agent), [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | 通过提交 Goal 与线性 Team 任务引用创建一个 root 作用域的五阶段 run；后续可变事实留在 Goal、Team 与 controller 中。 |
 | `ctx.diorController` | `core` | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | [`experimental-client-ui-dior-agent`](../packages/experimental/client-ui-dior-agent) | - | 在核心 run、Team 任务、bounded memory recall、phase attempt、Host verification 与 Goal 完成之间协调精确版本的 phase control，不拥有模型执行或 worktree mutation。 |
 | `ctx.diorMemory` | `core` | [`experimental-dior-memory`](../packages/experimental/dior-memory) | - | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | 把固定的可信 memory 文件读入明确标示为不可信的模型 context，并记录可评审的 learning candidate；其文件写入需要独立的 CAS acceptance。 |
-| `ctx.diorPhaseRunner` | `core` | [`experimental-dior-phase-runner`](../packages/experimental/dior-phase-runner) | - | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | 运行一个已获授权的 phase：通过 subagent 委派一个 bounded leader，并通过 workflow engine 运行一段 bounded workflow script，返回一个由 holder 拥有的 result handle。 |
+| `ctx.diorNodeRunner` | `core` | [`experimental-dior-node-runner`](../packages/experimental/dior-node-runner) | - | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | 运行一个已获授权的 phase：通过 subagent 委派一个 bounded leader，并通过 workflow engine 运行一段 bounded workflow script，返回一个由 holder 拥有的 result handle。 |
 | `ctx.diorWorktreeVerifier` | `core` | [`experimental-dior-worktree-verifier`](../packages/experimental/dior-worktree-verifier) | - | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | 通过本地 subprocess Git 调用校验明确提供的 Git worktree、allow-listed artifact bytes 与 Host path stability，不负责创建、切换、合并、修复或删除某个 checkout。 |
 | `ctx.inspector` | `core` | `inspector` | - | - | - | 负责 Worker 托管的 CDP target，以及独立于传输的 Host 和 Client observation 与 Cordis tree query API。 |
 | `ctx.jobs` | `seam` | [`jobs`](../packages/jobs/jobs) | [`jobs-local`](../packages/jobs/jobs-local) | [`tool-bash`](../packages/shell/tool-bash), [`tool-terminal`](../packages/terminal/tool-terminal), [`tool-subagent`](../packages/subagent/tool-subagent), [`tool-jobs`](../packages/jobs/tool-jobs) | - | 生产方（后台 bash、PTY 发送和 subagent 委派）登记正在运行的工作；tool-jobs 是面向模型的控制器，用于读取、列出和终止这些工作；jobs-local 是进程本地注册表。 |

@@ -1,5 +1,5 @@
 ---
-description: "私有 Dior-agent control plane，协调 core run、Goal、Agent Teams task DAG、phase runner、bounded memory recall 与 worktree verifier。"
+description: "私有 Dior-agent control plane，协调 core run、Goal、Agent Teams task DAG、node runner、bounded memory recall 与 worktree verifier。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@deepseek-ai/dsh-experimental-dior-controller` 是 Dior-agent 的私有 experimental control plane。它是唯一负责协调既有 Dior core run、Goal、Agent Teams task DAG、phase runner、bounded memory recall，以及 read-only worktree verifier 的 consumer。
+`@deepseek-ai/dsh-experimental-dior-controller` 是 Dior-agent 的私有 experimental control plane。它是唯一负责协调既有 Dior core run、Goal、Agent Teams task DAG、node runner、bounded memory recall，以及 read-only worktree verifier 的 consumer。它驱动 core run 已 materialize 的 immutable GraphSpec：每个 node kind、dependency edge 与 rejection route 都来自该 graph，而非固定的 phase 序列。
 
 ## 目录
 
@@ -25,34 +25,46 @@ kind: "package-reference"
 
 服务掛載於 `ctx.diorController`。每個 mutation 都要求 exact live Agent 與 durable root Session compare-and-set revision。Controller 不建立 worktree、不 merge、不修改 core task graph，也不會 implicit retry。
 
-控制介面包括 `view`、`updatePhaseProfile`、`configureVerification`、`startPhase`、`retryPhase`、`approvePhase`、`requestChanges`、`blockPhase`、`cancelPhase` 與 CAS-based `reconcile`。只有 core run ready，且 exact Team task 仍為 current、pending、ready 時才能啟動 phase。啟動會 claim task、取得 bounded 且具 source attribution 的 memory recall，將該 untrusted text 放入 phase objective，再交給 `ctx.diorPhaseRunner` 執行一次 bounded attempt。
+控制介面包括 `view`、`updateNodeProfile`、`configureVerification`、`startNode`、`retryNode`、`approveNode`、`requestChanges`、`blockNode`、`cancelNode` 與 CAS-based `reconcile`。只有 core run ready，且 exact Team task 仍為 current、pending、ready 時才能啟動 node。Readiness 只有一個 authority：Team board 的 `ready` flag，其語意正是「所有 blocker 皆已 completed」；`startNode` 會在信任該 flag 前，先確認 board 仍與 GraphSpec edges 一致。啟動會 claim task、取得 bounded 且具 source attribution 的 memory recall，將該 untrusted text 放入 node objective，再交給 `ctx.diorNodeRunner` 執行一次 bounded attempt。
 
-只有嚴格的 `{ decision: 'pass' | 'changes_requested' | 'blocked', summary: string }` result 可以推進 phase；有效且非空的 summary 會截斷到 configured retention bound。完成的 phase 會保留 bounded result digest/size，下一個 phase 會收到 predecessor summary、trace IDs 與 artifact refs 的 durable handoff。manual/required profile 會停在 `awaiting_approval`；明確 approve 後才以 CAS 完成當前 Team task。Changes request 會把 bounded feedback 存在 upstream producer，並注入 corrected phase objective。Review 會 reopen `execute → review`；HostVerify 則會 reopen 完整的 `execute → review → host_verify` path，避免跳過過期的 review evidence。cancel 或 block 會 release 當前 task 並 drain holder。`host_verify` 透過 `ctx.diorWorktreeVerifier` 檢查明確設定的 workspace、worktree、repository identity、head/branch 與 artifact manifest，並保留 worktree/artifact/host 三組獨立 evidence。只有五個 Team task 全部完成且 HostVerify passed 才會 complete Goal。
+只有嚴格的 `{ decision: 'pass' | 'changes_requested' | 'blocked', summary: string }` result 可以推進 node；有效且非空的 summary 會截斷到 configured retention bound。完成的 node 會保留 bounded result digest/size，dependent node 會收到 predecessor summary、trace IDs 與 artifact refs 的 durable handoff。等待明確 approve 的 node 會停在 `awaiting_approval`；approve 後才以 CAS 完成其 Team task。Node 的 provider profile 只能在該 node 為 `pending` 時修改；running 或 completed 的 node 會以 typed conflict 拒絕。
+
+`attempts` 是 append-only。Rejection 會就地 settle 當前 attempt，之後不再改寫它；retry 追加新的 attempt，並以 `supersedes` 指向其前驅。任何既有 attempt 的 run ids 與 artifacts 都不會被丟棄，因此完整的 attempt 歷史始終可讀（AC-010）。
+
+Rejection routing 由 graph 計算而非硬編碼：review node 的 changes request 會沿 `dependsOn` edges reopen 最近的 upstream `mutating` node，並將該 producer 下游的每個 node 重置為 `pending`，讓受影響的 subgraph 重新執行。GraphSpec validator 已先行拒絕 ambiguous ancestry，因此該 producer 是唯一的。
+
+Dispatch 由 node kind 決定。`host_verify` 透過 `ctx.diorWorktreeVerifier` 檢查明確設定的 workspace、worktree、repository identity、head/branch 與 artifact manifest，並保留 worktree/artifact/host 三組獨立 evidence。Graph 可以把 `host_verify` 放在任何位置，也可以放置多個。只有所有 Team task 全部完成且 HostVerify passed 才會 complete Goal。
+
+當 verification spec 宣告了 `tests`，HostVerify 會額外透過 `ctx.diorGitGateway.verifyTests` 獨立重新推導 producing node 的測試結果，而非信任該 node 自己的回報（FR-VER-1 的第五條腿，AC-015）。用來比對的 claim 取自 producer 的 durable `decision`——即 graph 已認定為此 review 之 producer 的那個 node——因此 claim 永遠無法脫離產生它的工作而被單獨主張。Command 是 argv 且 element 0 為精確絕對路徑，絕非 shell 字串。失敗或被推翻的 receipt、gateway 不存在、呼叫被拒、或 receipt 為 null，全都讓該 node fail closed 進入 `blocked{verification-failure}`；沒有任何一種會被讀成 pass。由於 `host_verify` 本身是 review kind，該失敗 node 會沿用與其他 review 相同的 graph 衍生 producer 解析來 route rejection，因此 producer 會取得新的 attempt。
+
+View 另外帶有三組唯讀 projection，讓 client 無需再向其他 owner 詢問即可渲染。`receipts` 對每個 gate kind 最多保留一份 bounded verification receipt——其 kind、`passed`、producing attempt 與 bounded failure codes，絕不含 command output；同一 gate 的較新 receipt 會取代較舊者。它們存放在 controller 自己的 snapshot 上，因為 git gateway 只把 receipt 回傳給 caller 而不寫入 log，沒有其他來源能讓它們可重建（AC-016）。`gitEvidence` 則相反：它在讀取時從 git gateway 自身位於同一 root Session 的 `dior/git` 與 `dior/worktree` events join 而來，因此 gateway 仍是唯一 writer，controller 不把其中任何內容複製進自己的 durable state。只有回報 `ok` 的 outcome record 才算事實；intent record 陳述的是「即將嘗試什麼」。每個成員在其事實出現前皆為 `null`；commit subject 永不投影，因為 `dior/git` 刻意不把 commit prose 寫入 log（AC-020）。
+
+整個 run 帶有 `runState`：`running`、`blocked` 或 `complete`。每次進入 `blocked` 都會記錄唯一的 `blockedReason`：`blocker`、`budget-exhausted`、`question`、`git-failure` 或 `verification-failure`。`maxAttemptsPerNode`、`maxWallClockMs` 與 `maxTotalTokens` 是經過驗證的 `Config` 欄位；超出任一項會讓 run 以 `budget-exhausted` 進入 blocked，而不是靜默重試。cancel 或 block 會 release 當前 task 並 drain holder。
 
 -----
 
 <a id="model-experience"></a>
 ## Model Experience
 
-### Phase attempt objective
+### Node attempt objective
 
 #### What the model sees
 
-Phase attempt 會收到一個 bounded objective；若有設定，會加入明確標示的 untrusted memory context。`providerName`、`model`、`reasoningEffort` 會原樣從目前 phase profile snapshot 複製並轉送給 `ctx.diorPhaseRunner`。
+Node attempt 會收到一個 bounded objective，內含該 node 自身的 GraphSpec instructions、graph 提供的 predecessor handoff、已記錄的 rejection feedback，以及設定時明確標示的 untrusted memory context。`provider`、`model`、`reasoningEffort` 會原樣從該 node 目前的 profile snapshot 複製並轉送給 `ctx.diorNodeRunner`。
 
 #### Token effect
 
-Controller 不擁有 model loop、token meter、KV cache、workflow scheduler 或 child-agent store；phase execution、child accounting 仍由 phase runner、Workflow Engine、Subagent、LLM 與 Session authorities 負責。
+Controller 不擁有 model loop、token meter、KV cache、workflow scheduler 或 child-agent store；node execution、child accounting 仍由 node runner、Workflow Engine、Subagent、LLM 與 Session authorities 負責。Controller 只讀取回報的 token usage，用以執行 run 的 `maxTotalTokens` budget。
 
 #### KV Cache effect
 
-Memory recall 只是具來源標示的 context，不提供 authorization，也不能改變 Team 或 Goal state。每次 phase attempt 都會啟動全新的 leader turn，因此 controller 本身不會跨 phase 保留可重用的 request prefix。
+Memory recall 只是具來源標示的 context，不提供 authorization，也不能改變 Team 或 Goal state。每次 node attempt 都會啟動全新的 leader turn，因此 controller 本身不會跨 node 保留可重用的 request prefix。
 
 ### Review 與 HostVerify candidates
 
 #### What the model sees
 
-Review 與 HostVerify 可透過 controller 的 client-safe `list`/`create`/`accept`/`reject` wrapper 管理 bounded learning candidates；候選仍由 Dior Memory 以自己的 CAS revision 擁有。
+Review 與 HostVerify 可透過 controller 的 client-safe `list`/`create`/`accept`/`reject` wrapper 管理 bounded learning candidates；候選仍由 Dior Memory 以自己的 CAS revision 擁有。每個投影出的 candidate 都帶有 `category`（`user`、`project` 或 `skill-domain`），讓 reviewer 看出該候選將寫入哪個 memory 檔案。
 
 #### Token effect
 
@@ -66,9 +78,10 @@ Candidate list/create/accept/reject 呼叫是 log-only Session mutation；它們
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- Package 假設 deployment 會組合 Dior core、Team、phase runner、memory、worktree verifier、Goal 與 Session services。缺少服務時會回傳 bounded business error，不會宣稱成功。
+- Package 假設 deployment 會組合 Dior core、Team、node runner、memory、worktree verifier、Goal 與 Session services。缺少服務時會回傳 bounded business error，不會宣稱成功。
 - Controller state 是 durable，但 live Team/Goal facts 會在 mutation 時重新讀取並 CAS-check；外部 stale update 必須使用新的 view 重試。
-- Automatic worktree creation、merge、repair 與 automatic phase retry 刻意延後到未來明確 capability。
+- Automatic worktree creation、merge、repair 與 automatic node retry 刻意延後到未來明確 capability。
+- Budget 計量以 live service instance 為範圍：`maxWallClockMs` 與 `maxTotalTokens` 會在 plugin reload 時重新起算，因此它們限制的是單一 process 對某個 run 的視角，而非其完整的 durable 歷史。
 - Browser Remote surface 由 `./remote` 產生；它排除 Host-only `AbortSignal`，並回傳已 sanitize 的 business-error envelope。
 
 <a id="dev-note"></a>

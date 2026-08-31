@@ -44,41 +44,61 @@
       config:
         gitPath: !!js process.env.DIOR_GIT_PATH || (() => { throw new Error('DIOR_GIT_PATH is required') })()
 
+    # gitPath and worktreeRoot are both `.required()` in the manager's own
+    # Config; the same DIOR_GIT_PATH the verifier and gateway above use is
+    # reused here, and DIOR_WORKTREE_ROOT names the directory managed
+    # worktrees are created under.
+    - id: dior-worktree-manager
+      name: '@deepseek-ai/dsh-experimental-dior-worktree-manager'
+      config:
+        gitPath: !!js process.env.DIOR_GIT_PATH || (() => { throw new Error('DIOR_GIT_PATH is required') })()
+        worktreeRoot: !!js process.env.DIOR_WORKTREE_ROOT || (() => { throw new Error('DIOR_WORKTREE_ROOT is required') })()
+
+    # Git is required for every run (commit and push both fail closed without
+    # it), so gitPath fails loud at Loader evaluation like the worktree
+    # verifier above. pullRequestClientPath stays unset unless
+    # DIOR_GH_PATH is configured: the gateway's own design treats an unset
+    # client path as a legitimate state (README: "Unset is legitimate when a
+    # caller supplies its own transport") and fails PR creation closed at the
+    # call boundary (`git-executable-invalid`) rather than at load, so a
+    # deployment without PR automation still gets every other Git operation.
+    - id: dior-git-gateway
+      name: '@deepseek-ai/dsh-experimental-dior-git-gateway'
+      config:
+        gitPath: !!js process.env.DIOR_GIT_PATH || (() => { throw new Error('DIOR_GIT_PATH is required') })()
+        pullRequestClientPath: !!js process.env.DIOR_GH_PATH
+
     - id: dior-agent
       name: '@deepseek-ai/dsh-experimental-dior-agent'
 
-    - id: dior-phase-runner
-      name: '@deepseek-ai/dsh-experimental-dior-phase-runner'
+    - id: dior-node-runner
+      name: '@deepseek-ai/dsh-experimental-dior-node-runner'
 
     - id: dior-controller
       name: '@deepseek-ai/dsh-experimental-dior-controller'
+
+    # The pure-data catalog command-dior-agent selects and materializes a
+    # workflow through; it takes no configuration.
+    - id: dior-workflow-catalog
+      name: '@deepseek-ai/dsh-experimental-dior-workflow-catalog'
 
     - id: command-dior-agent
       name: '@deepseek-ai/dsh-experimental-command-dior-agent'
       config:
         profiles:
-          plan:
-            providerName: dior-claude
-            model: !!js process.env.DIOR_PLAN_MODEL || (() => { throw new Error('DIOR_PLAN_MODEL is required') })()
-            reasoningEffort: !!js process.env.DIOR_PLAN_REASONING_EFFORT || (() => { throw new Error('DIOR_PLAN_REASONING_EFFORT is required') })()
-            approvalPolicy: manual
-          plan_audit:
-            providerName: dior-codex-audit
-            model: !!js process.env.DIOR_PLAN_AUDIT_MODEL || (() => { throw new Error('DIOR_PLAN_AUDIT_MODEL is required') })()
-            reasoningEffort: !!js process.env.DIOR_PLAN_AUDIT_REASONING_EFFORT || (() => { throw new Error('DIOR_PLAN_AUDIT_REASONING_EFFORT is required') })()
-            approvalPolicy: manual
-          execute:
-            providerName: dior-codex
-            model: !!js process.env.DIOR_EXECUTE_MODEL || (() => { throw new Error('DIOR_EXECUTE_MODEL is required') })()
-            reasoningEffort: !!js process.env.DIOR_EXECUTE_REASONING_EFFORT || (() => { throw new Error('DIOR_EXECUTE_REASONING_EFFORT is required') })()
-            approvalPolicy: manual
-          review:
-            providerName: dior-claude
-            model: !!js process.env.DIOR_REVIEW_MODEL || (() => { throw new Error('DIOR_REVIEW_MODEL is required') })()
-            reasoningEffort: !!js process.env.DIOR_REVIEW_REASONING_EFFORT || (() => { throw new Error('DIOR_REVIEW_REASONING_EFFORT is required') })()
-            approvalPolicy: manual
-          host_verify:
-            providerName: deterministic-host
+          reasoning:
+            provider: !!js process.env.DIOR_REASONING_PROVIDER || (() => { throw new Error('DIOR_REASONING_PROVIDER is required') })()
+            model: !!js process.env.DIOR_REASONING_MODEL || (() => { throw new Error('DIOR_REASONING_MODEL is required') })()
+            reasoningEffort: !!js process.env.DIOR_REASONING_REASONING_EFFORT || (() => { throw new Error('DIOR_REASONING_REASONING_EFFORT is required') })()
+          critique:
+            provider: !!js process.env.DIOR_CRITIQUE_PROVIDER || (() => { throw new Error('DIOR_CRITIQUE_PROVIDER is required') })()
+            model: !!js process.env.DIOR_CRITIQUE_MODEL || (() => { throw new Error('DIOR_CRITIQUE_MODEL is required') })()
+            reasoningEffort: !!js process.env.DIOR_CRITIQUE_REASONING_EFFORT || (() => { throw new Error('DIOR_CRITIQUE_REASONING_EFFORT is required') })()
+          implementation:
+            provider: !!js process.env.DIOR_IMPLEMENTATION_PROVIDER || (() => { throw new Error('DIOR_IMPLEMENTATION_PROVIDER is required') })()
+            model: !!js process.env.DIOR_IMPLEMENTATION_MODEL || (() => { throw new Error('DIOR_IMPLEMENTATION_MODEL is required') })()
+            reasoningEffort: !!js process.env.DIOR_IMPLEMENTATION_REASONING_EFFORT || (() => { throw new Error('DIOR_IMPLEMENTATION_REASONING_EFFORT is required') })()
+          host:
+            provider: deepseek
             model: host-verify
             reasoningEffort: deterministic
-            approvalPolicy: not-required

@@ -75,6 +75,7 @@ function candidateData(overrides: Record<string, unknown> = {}): Record<string, 
       content,
       contentSha256: sha256Text(content),
       origin: 'review',
+      category: 'project',
       status: 'pending',
     },
     ...overrides,
@@ -147,12 +148,16 @@ describe('Dior memory pure validation and framing', () => {
       { content: 'x', target: 'bad' },
       { content: 'x', file: 'MEMORY.md', target: 'USER.md' },
       { content: 'x', origin: 'unknown' },
+      { content: 'x', category: 'unknown' },
       { content: 'x', content2: 'unknown' },
     ]) {
       expect(() => resolveCandidateInput(input, 8)).toThrow(DiorMemoryError)
     }
     expect(resolveCandidateInput({ content: 'x', target: 'USER.md' }, 8)).toEqual({
-      content: 'x', file: 'USER.md', origin: 'review',
+      content: 'x', file: 'USER.md', origin: 'review', category: 'project',
+    })
+    expect(resolveCandidateInput({ content: 'x', category: 'skill-domain' }, 8)).toEqual({
+      content: 'x', file: 'MEMORY.md', origin: 'review', category: 'skill-domain',
     })
     expect(() => resolveCandidateInput({ content: '123456789' }, 8)).toThrow(DiorMemoryError)
   })
@@ -236,6 +241,11 @@ describe('Dior memory strict fold', () => {
       { ...valid, candidate: { ...validCandidate, content: '' } },
       { ...valid, candidate: { ...validCandidate, contentSha256: '0'.repeat(64) } },
       { ...valid, candidate: { ...validCandidate, origin: 'other' } },
+      { ...valid, candidate: { ...validCandidate, category: 'other' } },
+      { ...valid, candidate: (() => {
+        const { category: _dropped, ...rest } = validCandidate
+        return rest
+      })() },
       { ...valid, candidate: { ...validCandidate, status: 'other' } },
       { ...valid, candidate: { ...validCandidate, status: 'accepting' } },
       { ...valid, candidate: { ...validCandidate, content: 'x'.repeat(MAX_CANDIDATE_BYTES + 1), contentSha256: sha256Text('x'.repeat(MAX_CANDIDATE_BYTES + 1)) } },

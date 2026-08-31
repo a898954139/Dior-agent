@@ -9,7 +9,7 @@ import {
   acceptanceMarker,
   frameMemorySources,
 } from './render.ts'
-import { candidateNumber, isMemoryFileName, looksSensitive, sha256Text, utf8Bytes } from './validation.ts'
+import { candidateNumber, isMemoryCandidateCategory, isMemoryFileName, looksSensitive, sha256Text, utf8Bytes } from './validation.ts'
 import type {
   DiorMemoryCandidateEvent,
   DiorMemoryProjection,
@@ -313,7 +313,7 @@ function decodeSource(value: unknown, root: string, index: number): MemorySource
 
 function decodeCandidate(value: unknown): MemoryCandidateSnapshot {
   const record = requiredRecord(value, 'candidate.candidate')
-  exactKeys(record, ['content', 'contentSha256', 'file', 'id', 'origin', 'revision', 'status'], 'candidate.candidate')
+  exactKeys(record, ['category', 'content', 'contentSha256', 'file', 'id', 'origin', 'revision', 'status'], 'candidate.candidate')
   const id = requiredString(record.id, 'candidate.id')
   if (!CANDIDATE_ID_PATTERN.test(id) || candidateNumber(id) === undefined) {
     throw invalid(`candidate id "${id}" is invalid`)
@@ -331,6 +331,8 @@ function decodeCandidate(value: unknown): MemoryCandidateSnapshot {
   if (contentSha256 !== sha256Text(content)) throw invalid('candidate.contentSha256 does not match content')
   const origin = record.origin
   if (origin !== 'review' && origin !== 'host_verify') throw invalid('candidate.origin is invalid')
+  const category = record.category
+  if (!isMemoryCandidateCategory(category)) throw invalid('candidate.category is invalid')
   const status = record.status
   if (status !== 'pending' && status !== 'accepting' && status !== 'accepted' && status !== 'rejected') {
     throw invalid('candidate.status is invalid')
@@ -342,6 +344,7 @@ function decodeCandidate(value: unknown): MemoryCandidateSnapshot {
     content,
     contentSha256,
     origin,
+    category,
     status,
   }
 }

@@ -61,7 +61,7 @@ describe('local catalog provider', () => {
   async function catalog(): Promise<Catalog.LocalWorkflowCatalog> {
     context = new Context()
     await context.plugin(Catalog.LocalWorkflowCatalog)
-    return context.diorWorkflowCatalog as Catalog.LocalWorkflowCatalog
+    return context.diorWorkflowCatalog
   }
 
   it('answers list, definition, select, materialize, and compose from package data', async () => {

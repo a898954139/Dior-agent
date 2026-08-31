@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-This private Web layer mounts the Dior-agent Kanban, phase controls, calling trace, and per-phase settings. Add it after the base Web bundle, Host Agent Teams profile, and Host Dior-agent profile. It contains no scheduler or persistent state; the Client renders controller, Goal, Team, and Session-owned facts through the generated Remote boundary.
+This private Web layer mounts the Dior-agent node board, dependency DAG view, node controls, calling trace, and per-node settings. Add it after the base Web bundle, Host Agent Teams profile, and Host Dior-agent profile. It contains no scheduler or persistent state; the Client renders controller, Goal, Team, and Session-owned facts through the generated Remote boundary.
 
 ## Table of Contents
 
@@ -48,7 +48,7 @@ This static Web bundle adds no model prompt, request, or token usage. It mounts 
 
 #### Token effect
 
-None. Phase execution and its token accounting remain owned by the Host controller and the selected native provider.
+None. Node execution and its token accounting remain owned by the Host controller and the selected native provider.
 
 #### KV Cache effect
 

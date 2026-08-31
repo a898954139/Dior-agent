@@ -1,194 +1,268 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach } from 'vitest'
-import type { ReactNode } from 'react'
-import { DiorKanban, type DiorKanbanProps } from '../src/client/DiorKanban.tsx'
-import { buildKanbanCards, columnForPhase, groupKanbanCards } from '../src/client/kanban.ts'
-import type { DiorControllerPhaseSnapshot, DiorControllerView } from '../src/client/controller-contract.ts'
-import { zh } from '../src/client/locales.ts'
-
-const t: DiorKanbanProps['t'] = (key, values) => {
-  let text: string = zh[key as keyof typeof zh] ?? key
-  for (const [name, value] of Object.entries(values ?? {})) text = text.replace(`{${name}}`, String(value))
-  return text
-}
+import { DiorKanban } from '../src/client/DiorKanban.tsx'
+import { diamondView, linearView, node, props, specNode, view } from './fixture.client.ts'
 
 afterEach(cleanup)
 
-const phase = (value: Partial<DiorControllerPhaseSnapshot>): DiorControllerPhaseSnapshot => ({
-  id: 'plan',
-  taskId: 'task-plan' as DiorControllerPhaseSnapshot['taskId'],
-  profile: { providerName: 'provider', model: 'model', reasoningEffort: 'high' },
-  status: 'pending',
-  attempts: 0,
-  ...value,
-})
+describe('Dior board', () => {
+  it('renders the five state lanes with membership derived from node state', async () => {
+    render(<DiorKanban {...props(diamondView())} />)
+    await screen.findByText('執行 run-1')
+    expect(within(screen.getByTestId('dior-lane-completed')).getByTestId('dior-card-plan')).toBeTruthy()
+    expect(within(screen.getByTestId('dior-lane-running')).getByTestId('dior-card-left')).toBeTruthy()
+    expect(within(screen.getByTestId('dior-lane-ready')).getByTestId('dior-card-right')).toBeTruthy()
+    expect(within(screen.getByTestId('dior-lane-pending')).getByTestId('dior-card-review')).toBeTruthy()
+    expect(within(screen.getByTestId('dior-lane-blocked')).queryByRole('article')).toBeNull()
+  })
 
-function view(): DiorControllerView {
-  return {
-    id: 'run-1',
-    revision: 4,
-    rootSessionId: 'session-1' as DiorControllerView['rootSessionId'],
-    objective: 'Ship feature',
-    goalRef: { id: 'goal-1' as DiorControllerView['goalRef']['id'], initialRevision: 1 },
-    profiles: {
-      plan: { providerName: 'provider', model: 'model', reasoningEffort: 'high' },
-      plan_audit: { providerName: 'provider', model: 'model', reasoningEffort: 'high' },
-      execute: { providerName: 'provider', model: 'model', reasoningEffort: 'high' },
-      review: { providerName: 'provider', model: 'model', reasoningEffort: 'high' },
-      host_verify: { providerName: 'provider', model: 'model', reasoningEffort: 'high' },
-    },
-    phases: [
-      phase({ id: 'plan', taskId: 'task-plan' as never }),
-      phase({ id: 'plan_audit', taskId: 'task-audit' as never, status: 'awaiting_approval', attempts: 1, phaseRunId: 'phase-1' }),
-      phase({ id: 'execute', taskId: 'task-execute' as never, status: 'running', attempts: 1, phaseRunId: 'phase-2', leaderRunId: 'leader-2', workflowRunId: 'workflow-2' }),
-      phase({ id: 'review', taskId: 'task-review' as never, status: 'blocked', decision: 'blocked', summary: 'Needs input' }),
-      phase({ id: 'host_verify', taskId: 'task-host' as never, status: 'completed', attempts: 1 }),
-    ],
-    hostEvidence: { worktreePassed: true, artifactPassed: false, hostPassed: true, failureCodes: ['artifact-missing'] },
-    goalCompleted: false,
-    coreStatus: 'ready',
-    taskCurrent: [
-      { id: 'task-plan' as never, revision: 2, status: 'pending', ready: true },
-      { id: 'task-audit' as never, revision: 3, status: 'in_progress', ready: false },
-      { id: 'task-execute' as never, revision: 1, status: 'in_progress', ready: true },
-      { id: 'task-review' as never, revision: 5, status: 'pending', ready: false },
-      { id: 'task-host' as never, revision: 6, status: 'completed', ready: true },
-    ],
-  }
-}
+  it('renders the DAG view alongside the board', async () => {
+    render(<DiorKanban {...props(diamondView())} />)
+    await screen.findByText('執行 run-1')
+    expect(screen.getByTestId('dior-graph-node-review')).toBeTruthy()
+    expect(screen.getByTestId('dior-edge-left-review')).toBeTruthy()
+  })
 
-function props(value: DiorControllerView): DiorKanbanProps {
-  const load = vi.fn(async () => ({ ok: true as const, value }))
-  return {
-    sessionId: value.rootSessionId,
-    useSession: (() => ({ blank: false })) as never,
-    useSessions: ((selector?: (state: unknown) => unknown) => selector?.({
-      ids: [], byId: {}, current: value.rootSessionId,
-    }) ?? { ids: [], byId: {}, current: value.rootSessionId }) as never,
-    useProjection: (() => undefined) as never,
-    load,
-    updatePhaseProfile: vi.fn(),
-    configureVerification: vi.fn(),
-    startPhase: vi.fn(),
-    retryPhase: vi.fn(),
-    approvePhase: vi.fn(),
-    requestChanges: vi.fn(),
-    blockPhase: vi.fn(),
-    cancelPhase: vi.fn(),
-    openSession: vi.fn(),
-    t,
-    viewRequest: null,
-    openView: vi.fn(),
-    completeViewRequest: vi.fn(),
-    renderSlot: vi.fn(() => null),
-    SessionProvider: ({ children }: { readonly children: ReactNode }): ReactNode => children,
-  } as unknown as DiorKanbanProps
-}
+  it('shows the workflow definition, selection reason, and run state', async () => {
+    render(<DiorKanban {...props(linearView())} />)
+    expect(await screen.findByText('工作流程定義：bug-fix')).toBeTruthy()
+    expect(screen.getByText('選擇原因：defect keywords matched')).toBeTruthy()
+    expect(screen.getByText('執行狀態：執行中')).toBeTruthy()
+  })
 
-describe('Dior Kanban', () => {
-  it('maps controller phases into the six derived columns and renders evidence', async () => {
-    const current = view()
+  it('names the blocked reason when the run is paused', async () => {
+    render(<DiorKanban {...props(linearView({ runState: 'blocked', blockedReason: 'git-failure' }))} />)
+    expect(await screen.findByText('暫停原因：Git 操作失敗')).toBeTruthy()
+  })
+
+  it('renders each node kind, profile, and its declared dependencies', async () => {
+    render(<DiorKanban {...props(linearView())} />)
+    await screen.findByText('執行 run-1')
+    const card = screen.getByTestId('dior-card-execute')
+    expect(within(card).getByText('節點種類：Execute')).toBeTruthy()
+    expect(within(card).getByText('相依於：plan')).toBeTruthy()
+    expect(within(card).getByText('模型：model')).toBeTruthy()
+    expect(within(card).getByText('推理等級：high')).toBeTruthy()
+    expect(within(card).getByText('會修改工作樹')).toBeTruthy()
+    expect(within(screen.getByTestId('dior-card-plan')).getByText('沒有相依項')).toBeTruthy()
+  })
+
+  it('marks a conditional node so a reader knows it may not run', async () => {
+    const current = view(
+      [node({ id: 'security' as never, kind: 'security_review' })],
+      [specNode({ id: 'security' as never, kind: 'security_review', conditional: true, title: 'Security review' })],
+    )
     render(<DiorKanban {...props(current)} />)
-    expect(await screen.findByText('摘要：Needs input')).toBeTruthy()
-    expect(screen.getByText('執行 run-1')).toBeTruthy()
+    expect(await screen.findByText('條件節點')).toBeTruthy()
+  })
+
+  it('renders Host evidence with the node that produced it', async () => {
+    const current = linearView({
+      hostEvidence: {
+        nodeId: 'review' as never,
+        worktreePassed: true,
+        artifactPassed: false,
+        hostPassed: true,
+        failureCodes: ['artifact-missing'],
+      },
+    })
+    render(<DiorKanban {...props(current)} />)
+    expect(await screen.findByText('節點 review')).toBeTruthy()
     expect(screen.getByText('失敗代碼：artifact-missing')).toBeTruthy()
-    expect(within(screen.getByRole('region', { name: 'Dior-agent 工作面板' })).getAllByRole('region')).toHaveLength(6)
   })
 
-  it('keeps dependency readiness and terminal states in their domain columns', () => {
-    const current = view()
-    const [plan, audit, , review, host] = current.phases
-    if (plan === undefined || audit === undefined || review === undefined || host === undefined) {
-      throw new Error('fixture phases missing')
+  it('states each Git fact is unavailable rather than implying success', async () => {
+    render(<DiorKanban {...props(linearView())} />)
+    expect(await screen.findByText('尚未觀察到工作樹。')).toBeTruthy()
+    expect(screen.getByText('尚未提交。')).toBeTruthy()
+    expect(screen.getByText('尚未推送。')).toBeTruthy()
+    expect(screen.getByText('尚未開啟 Pull Request。')).toBeTruthy()
+  })
+
+  it('renders observed worktree, commit, push, and PR facts', async () => {
+    const current = linearView({
+      gitEvidence: {
+        worktree: { path: '/repo/wt', branch: 'topic' },
+        commit: { sha: 'abc1234', alreadyPresent: false },
+        push: { ref: 'refs/heads/topic', remoteHead: 'abc1234' },
+        pullRequest: { url: 'https://github.com/o/r/pull/7' },
+      },
+    })
+    render(<DiorKanban {...props(current)} />)
+    await screen.findByText('執行 run-1')
+    expect(screen.getByText('工作樹：/repo/wt')).toBeTruthy()
+    expect(screen.getByText('分支：topic')).toBeTruthy()
+    expect(screen.getByText('Commit abc1234')).toBeTruthy()
+    expect(screen.getByText('已推送 refs/heads/topic')).toBeTruthy()
+    expect(screen.getByText('遠端 head：abc1234')).toBeTruthy()
+    const link = screen.getByRole('link', { name: '開啟 Pull Request' })
+    expect(link.getAttribute('href')).toBe('https://github.com/o/r/pull/7')
+  })
+
+  it('marks an already-present commit as the idempotent replay it was', async () => {
+    const current = linearView({
+      gitEvidence: {
+        worktree: { path: '/repo/wt', branch: null },
+        commit: { sha: 'abc1234', alreadyPresent: true },
+        push: { ref: 'refs/heads/topic', remoteHead: null },
+        pullRequest: null,
+      },
+    })
+    render(<DiorKanban {...props(current)} />)
+    await screen.findByText('執行 run-1')
+    expect(screen.getByText('已存在（重播時未重複提交）')).toBeTruthy()
+    expect(screen.getByText('分支：未附加至分支')).toBeTruthy()
+    expect(screen.getByText('遠端 head：無資料')).toBeTruthy()
+    expect(screen.getByText('尚未開啟 Pull Request。')).toBeTruthy()
+  })
+
+  it('renders one receipt row per kind with its failure codes as chips', async () => {
+    const current = linearView({
+      receipts: [
+        { kind: 'test', passed: false, producingAttemptId: 'a1' as never, failureCodes: ['exit-1', 'contradiction'] },
+        { kind: 'typecheck', passed: true, producingAttemptId: 'a2' as never, failureCodes: [] },
+      ],
+    })
+    render(<DiorKanban {...props(current)} />)
+    await screen.findByText('執行 run-1')
+    const test = screen.getByTestId('dior-receipt-test')
+    expect(within(test).getByText('Test')).toBeTruthy()
+    expect(within(test).getByText('失敗')).toBeTruthy()
+    expect(within(test).getByText('exit-1')).toBeTruthy()
+    expect(within(test).getByText('contradiction')).toBeTruthy()
+    expect(within(test).getByText('嘗試 a1')).toBeTruthy()
+    expect(within(screen.getByTestId('dior-receipt-typecheck')).getByText('通過')).toBeTruthy()
+  })
+
+  it('labels every verification kind a receipt may carry', async () => {
+    const kinds = ['host_verify', 'security_review', 'test', 'build', 'lint', 'typecheck'] as const
+    const current = linearView({
+      receipts: kinds.map((kind, index) => ({
+        kind,
+        passed: true,
+        producingAttemptId: `a${index}` as never,
+        failureCodes: [],
+      })),
+    })
+    render(<DiorKanban {...props(current)} />)
+    await screen.findByText('執行 run-1')
+    for (const kind of kinds) {
+      expect(screen.getByTestId(`dior-receipt-${kind}`)).toBeTruthy()
     }
-    expect(columnForPhase(plan, current.taskCurrent[0], true)).toBe('planning')
-    expect(columnForPhase(audit, current.taskCurrent[1], false)).toBe('review')
-    expect(columnForPhase(review, current.taskCurrent[3], false)).toBe('blocked')
-    expect(columnForPhase(host, current.taskCurrent[4], true)).toBe('done')
   })
 
-  it('releases admission pending after running is durable so Cancel stays available', async () => {
-    const current = view()
+  it('reports an absent receipt list rather than an empty panel', async () => {
+    render(<DiorKanban {...props(linearView())} />)
+    expect(await screen.findByText('尚未記錄任何驗證憑證。')).toBeTruthy()
+  })
+
+  it('reports an empty receipt list the same way', async () => {
+    render(<DiorKanban {...props(linearView({ receipts: [] }))} />)
+    expect(await screen.findByText('尚未記錄任何驗證憑證。')).toBeTruthy()
+  })
+
+  it('dispatches Start against the node id and the visible revision', async () => {
+    const current = linearView()
     const running = {
       ...current,
-      phases: current.phases.map(phase => phase.id === 'plan' ? { ...phase, status: 'running' as const, attempts: 1 } : phase),
+      nodes: current.nodes.map(entry => entry.id === 'execute' ? { ...entry, status: 'running' as const } : entry),
     }
     const load = vi.fn()
       .mockResolvedValueOnce({ ok: true as const, value: current })
-      .mockResolvedValueOnce({ ok: true as const, value: running })
       .mockResolvedValue({ ok: true as const, value: running })
-    const started = Promise.withResolvers<ReturnType<DiorKanbanProps['startPhase']> extends Promise<infer Result> ? Result : never>()
-    const startPhase = vi.fn(() => started.promise)
-    render(<DiorKanban {...props(current)} load={load} startPhase={startPhase} />)
+    const started = Promise.withResolvers<{ readonly ok: true; readonly value: typeof current }>()
+    const startNode = vi.fn(() => started.promise)
+    render(<DiorKanban {...props(current, { load, startNode })} />)
     await screen.findByText('執行 run-1')
     fireEvent.click(screen.getByRole('button', { name: '開始' }))
     await waitFor(() => { expect(load).toHaveBeenCalledTimes(2) })
-    expect(screen.getAllByRole('button', { name: '取消' }).length).toBeGreaterThan(0)
-    expect(startPhase).toHaveBeenCalledWith({ phase: 'plan', expectedRevision: 4 })
+    expect(startNode).toHaveBeenCalledWith({ nodeId: 'execute', expectedRevision: 4 })
     started.resolve({ ok: true, value: running })
   })
 
-  it('reloads after a stale control and preserves the conflict notice', async () => {
-    const current = view()
-    const latest = { ...current, revision: 5 }
-    const awaiting = {
-      ...current,
-      phases: current.phases.map(phase => phase.id === 'plan_audit'
-        ? { ...phase, status: 'awaiting_approval' as const }
-        : phase),
-    }
+  it('reloads and reports a conflict when a control is refused as stale', async () => {
+    const current = linearView({
+      nodes: [
+        node({ id: 'plan' as never, kind: 'plan', status: 'completed' }),
+        node({ id: 'execute' as never, kind: 'execute', status: 'completed' }),
+        node({ id: 'review' as never, kind: 'review', status: 'awaiting_approval' }),
+      ],
+    })
     const load = vi.fn()
-      .mockResolvedValueOnce({ ok: true as const, value: awaiting })
-      .mockResolvedValueOnce({ ok: true as const, value: latest })
-    const approvePhase = vi.fn(async () => ({
+      .mockResolvedValueOnce({ ok: true as const, value: current })
+      .mockResolvedValue({ ok: true as const, value: { ...current, revision: 5 } })
+    const approveNode = vi.fn(async () => ({
       ok: false as const,
       error: { code: 'dior-controller-rejected' as const, message: 'stale revision' },
     }))
-    render(<DiorKanban {...props(awaiting)} load={load} approvePhase={approvePhase} />)
+    render(<DiorKanban {...props(current, { load, approveNode })} />)
     await screen.findByText('執行 run-1')
     fireEvent.click(screen.getByRole('button', { name: '核准' }))
     expect(await screen.findByText('狀態已變更，已重新載入最新狀態。')).toBeTruthy()
-    expect(approvePhase).toHaveBeenCalledWith({ phase: 'plan_audit', expectedRevision: 4 })
-    expect(load).toHaveBeenCalledTimes(2)
-  })
-})
-
-describe('columnForPhase', () => {
-  it('sends a pending phase to Inbox when its dependency is incomplete or its task is not ready', () => {
-    const pending = phase({ id: 'execute', status: 'pending' })
-    expect(columnForPhase(pending, { id: 'task-plan' as never, revision: 1, status: 'pending', ready: true }, false)).toBe('inbox')
-    expect(columnForPhase(pending, { id: 'task-plan' as never, revision: 1, status: 'pending', ready: false }, true)).toBe('inbox')
-    expect(columnForPhase(pending, undefined, true)).toBe('inbox')
+    expect(approveNode).toHaveBeenCalledWith({ nodeId: 'review', expectedRevision: 4 })
   })
 
-  it('routes a running or changes-requested Review/HostVerify phase to the Review column', () => {
-    const runningReview = phase({ id: 'review', status: 'running' })
-    const changesHost = phase({ id: 'host_verify', status: 'changes_requested' })
-    expect(columnForPhase(runningReview, undefined, true)).toBe('review')
-    expect(columnForPhase(changesHost, undefined, true)).toBe('review')
+  it('dispatches Cancel and Request-Changes through their own Remote faces', async () => {
+    const current = linearView({
+      nodes: [
+        node({ id: 'plan' as never, kind: 'plan', status: 'completed' }),
+        node({ id: 'execute' as never, kind: 'execute', status: 'running' }),
+        node({ id: 'review' as never, kind: 'review', status: 'awaiting_approval' }),
+      ],
+    })
+    const bound = props(current)
+    render(<DiorKanban {...bound} />)
+    await screen.findByText('執行 run-1')
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    await waitFor(() => { expect(bound.cancelNode).toHaveBeenCalledWith({ nodeId: 'execute', expectedRevision: 4 }) })
+    fireEvent.click(screen.getByRole('button', { name: '要求修改' }))
+    await waitFor(() => { expect(bound.requestChanges).toHaveBeenCalledWith({ nodeId: 'review', expectedRevision: 4 }) })
   })
-})
 
-describe('buildKanbanCards', () => {
-  it('treats a missing or incomplete previous task as an incomplete dependency', () => {
-    const current = view()
-    const [plan, , execute] = current.phases
-    if (plan === undefined || execute === undefined) throw new Error('fixture phases missing')
-    const withoutPreviousTask: DiorControllerView = {
-      ...current,
-      phases: [{ ...plan, status: 'completed' }, execute],
-      taskCurrent: current.taskCurrent.filter(task => task.id !== plan.taskId),
+  it('dispatches Pause with the operator-entered reason', async () => {
+    const current = linearView()
+    const bound = props(current)
+    render(<DiorKanban {...bound} />)
+    await screen.findByText('執行 run-1')
+    const card = screen.getByTestId('dior-card-execute')
+    fireEvent.change(within(card).getByLabelText('暫停代碼'), { target: { value: 'needs-input' } })
+    fireEvent.change(within(card).getByLabelText('暫停原因'), { target: { value: 'waiting on the operator' } })
+    fireEvent.click(within(card).getByRole('button', { name: '暫停' }))
+    await waitFor(() => {
+      expect(bound.blockNode).toHaveBeenCalledWith({
+        nodeId: 'execute',
+        expectedRevision: 4,
+        reason: { code: 'needs-input', message: 'waiting on the operator' },
+      })
+    })
+  })
+
+  it('renders a state dot for every node status', async () => {
+    const statuses = ['pending', 'running', 'awaiting_approval', 'completed', 'changes_requested', 'blocked', 'failed', 'cancelled'] as const
+    const current = view(
+      statuses.map((status, index) => node({ id: `n${index}` as never, status })),
+      statuses.map((_, index) => specNode({ id: `n${index}` as never, title: `Node ${index}` })),
+    )
+    render(<DiorKanban {...props(current)} />)
+    await screen.findByText('執行 run-1')
+    for (const [index] of statuses.entries()) {
+      expect(screen.getByTestId(`dior-card-n${index}`)).toBeTruthy()
     }
-    const cards = buildKanbanCards(withoutPreviousTask)
-    expect(cards[1]?.dependencyComplete).toBe(false)
   })
 
-  it('groups every derived card under its fixed column key, including phases the fixture never covers', () => {
-    const current = view()
-    const grouped = groupKanbanCards(current)
-    expect(Object.keys(grouped).sort()).toEqual(['blocked', 'done', 'executing', 'inbox', 'planning', 'review'].sort())
-    expect(grouped.inbox).toEqual([])
+  it('reports no run when the controller has none for the session', async () => {
+    const load = vi.fn(async () => ({ ok: true as const, value: undefined }))
+    render(<DiorKanban {...props(linearView(), { load })} />)
+    expect(await screen.findByText('目前工作階段沒有 Dior-agent 執行。')).toBeTruthy()
+  })
+
+  it('surfaces a rejected load as a remote error', async () => {
+    const load = vi.fn(async () => ({
+      ok: false as const,
+      error: { code: 'dior-controller-rejected' as const, message: 'not ready' },
+    }))
+    render(<DiorKanban {...props(linearView(), { load })} />)
+    expect(await screen.findByRole('alert')).toBeTruthy()
   })
 })

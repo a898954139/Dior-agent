@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-This private experimental package adds a session-scoped Dior-agent tab to the DSH Web Client. It derives a six-column Kanban board, calling trace, phase controls, provider/model/reasoning settings, read-only Host evidence, and reviewed memory candidates from the Dior controller Remote and Session projections. It owns no task database, trace store, scheduler, or native Electron/Tauri shell.
+This private experimental package adds a session-scoped Dior-agent tab to the DSH Web Client. It derives a five-lane node board, a dependency DAG view, calling trace, node controls, provider/model/reasoning settings, read-only Host evidence, attempt history, and reviewed memory candidates from the Dior controller Remote and Session projections. It owns no task database, trace store, scheduler, or native Electron/Tauri shell.
 
 ## Table of Contents
 
@@ -26,7 +26,7 @@ This private experimental package adds a session-scoped Dior-agent tab to the DS
 
 Mount the package in the opt-in Dior-agent Web profile after the stable DSH Web composition and the Dior controller Host profile. The package mounts the generated controller Remote, registers one `conversation.view` entry, and removes both registrations with its Cordis fiber.
 
-The board loads the complete controller view whenever the session tab mounts or the user presses Refresh. The displayed run revision is sent as `expectedRevision` for every phase control or settings write. A successful mutation reloads the complete authoritative view; stale responses are ignored when a newer refresh or session selection wins.
+The board loads the complete controller view whenever the session tab mounts or the user presses Refresh. The displayed run revision is sent as `expectedRevision` for every node control or settings write. A successful mutation reloads the complete authoritative view; stale responses are ignored when a newer refresh or session selection wins.
 
 -----
 
@@ -36,9 +36,13 @@ The board loads the complete controller view whenever the session tab mounts or 
 <details>
 <summary>Implementation internals — click to expand</summary>
 
-`DiorKanban` derives the six columns from controller phase status, Team task readiness, and fixed phase order. `DiorTrace` renders every attempt from the root `diorPhaseRuns` projection as Task → phaseRun → leader → workflow and offers an open-session action only when the Session Controller currently knows the leader identity. `PhaseControls` exposes only state-permitted operations. `PhaseProfileSettings` edits the controller-owned profile and verification values; it never mutates a Team task or child Session directly. `DiorMemoryCandidates` shows bounded review or HostVerify candidates and sends their own candidate revision for accept/reject CAS operations.
+`graph.ts` holds the pure projection both views share. A node's lane comes from its own state — `pending`, `ready`, `running`, `blocked`, or `completed` — never from its identity or position, so the lane set is fixed while membership is dynamic. `ready` is derived the way the controller derives it: a pending node whose `dependsOn` predecessors all completed and whose Team task reports ready. Dependency completion and DAG edges are read from `GraphSpec.dependsOn`, so a diamond graph renders its parallel branches as such.
 
-The browser adapter keeps Remote and projection vocabulary in one type-only module while the controller package export is finalized. Remote failures remain visible, conflicts trigger a full reload, and a failed reload is not replaced with optimistic state. All product copy and accessibility labels are owned by the typed `dior-agent` dictionaries.
+`DiorGraph` lays nodes out in one column per longest-path depth and draws one SVG line per declared edge, marking frontier nodes and the edges feeding them. `DiorKanban` renders the lanes and, per node, its kind, profile, declared dependencies, and mutating/conditional flags. `DiorAttempts` renders the append-only attempt chain, including superseded attempts and their rejection feedback, plus artifact receipts and any handoff. `DiorTrace` renders Task → nodeRun → leader → workflow and opens a leader Session only when the Session Controller knows it. `NodeControls` exposes only state-permitted operations, offering Request-Changes on review-kind nodes alone. `NodeProfileSettings` enables a profile edit only while its node is `pending`; the controller refuses a later edit regardless, so the client gate is an affordance rather than the enforcement point.
+
+The evidence area renders three panels. Host evidence shows the HostVerify node's worktree/artifact/host verdicts. `view.receipts` becomes one row per verification kind — the controller keeps only the latest receipt per kind — carrying the verdict, producing attempt, and failure codes as bounded chips. `view.gitEvidence` renders the observed worktree and branch, commit sha, pushed ref and remote head, and the pull request as a link; each of the four fields keeps its own unavailable state until its fact exists, and `alreadyPresent` marks a commit that probe-then-act recovery found already applied.
+
+Node titles come from `GraphSpec` and render as content; only node *kinds* are translated, through one `DiorNodeKind`-keyed map. Token and tool figures render `metric.unavailable` because no provider supplies them today — never `0`. Remote failures remain visible, conflicts trigger a full reload, and a failed reload is not replaced with optimistic state. All product copy and accessibility labels are owned by the typed `dior-agent` dictionaries.
 
 </details>
 
@@ -58,7 +62,10 @@ None. Controller state, Team task facts, workflow records, and verification resu
 <a id="known-limitations-and-deferred-work"></a>
 
 - The board refreshes on tab mount, explicit Refresh, and mutations; it does not subscribe to a live controller event stream.
-- Phase attempts remain visible only while the root `diorPhaseRuns` projection retains them; the UI does not create a second attempt history.
+- **No token or tool-call figure is reachable.** The controller view carries `maxTotalTokens` as a budget, and neither it nor `DiorNodeRunSnapshot` records consumed tokens or tool-call counts. The trace therefore renders `metric.unavailable` for both. Surfacing real figures needs the runner to record them per attempt first.
+- **A commit subject is not reachable, by design.** `view.gitEvidence` carries the worktree, commit sha, pushed ref, and PR URL, but `dior/git` never copies commit message prose into the log, so no subject is reconstructable and the panel renders none.
+- **Receipts carry no command output.** `view.receipts` projects each gate's kind, verdict, producing attempt, and bounded failure codes; command output, diff content, and paths are deliberately never projected (AC-016).
+- Node attempts render from the controller's own append-only chain, supplemented by the root `diorNodeRuns` projection; the UI creates no second attempt history.
 - The objective is displayed from the authoritative controller view; the UI does not infer or edit it.
 - The UI observes the explicitly configured worktree and verification result; it does not create, switch, merge, or delete worktrees.
 - The real Web browser replay and assembled profile belong to the parent Dior-agent integration task.

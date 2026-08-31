@@ -50,7 +50,7 @@
 
 .board {
   display: grid;
-  grid-template-columns: repeat(6, minmax(170px, 1fr));
+  grid-template-columns: repeat(5, minmax(170px, 1fr));
   gap: 10px;
   min-width: 0;
   overflow-x: auto;
@@ -203,6 +203,59 @@
 
 @media (max-width: 1050px) {
   .board {
-    grid-template-columns: repeat(6, minmax(190px, 1fr));
+    grid-template-columns: repeat(5, minmax(190px, 1fr));
   }
+}
+
+.laneCount {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+}
+
+.flag {
+  align-self: flex-start;
+  padding: 1px 6px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 999px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+}
+
+.receipts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.receipt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.receiptKind {
+  min-width: 96px;
+  font-weight: 600;
+}
+
+.chip {
+  padding: 1px 6px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 999px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+}
+
+.gitField {
+  margin-left: 8px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.prLink {
+  color: var(--dsw-alias-brand-primary);
 }

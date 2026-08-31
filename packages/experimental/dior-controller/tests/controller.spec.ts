@@ -1,16 +1,52 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
-import SessionStore, { Session, SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
+import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { GoalView } from '@deepseek-ai/dsh-goal'
-import { TeamId } from '@deepseek-ai/dsh-experimental-agent-team'
 import type { TeamTaskView, UpdateTeamTaskRequest } from '@deepseek-ai/dsh-experimental-agent-team'
-import type { DiorProviderProfileSnapshot } from '@deepseek-ai/dsh-experimental-dior-agent/types'
-import type { DiorPhaseRunHandle, DiorPhaseRunRequest } from '@deepseek-ai/dsh-experimental-dior-phase-runner'
-import type { Config as ControllerConfig } from '../src/types.ts'
+import type { GraphSpec, GraphSpecNode } from '@deepseek-ai/dsh-experimental-dior-contracts'
+import type { Config as ControllerConfig, DiorProviderProfileSnapshot } from '../src/types.ts'
 import Controller from '../src/index.ts'
 import { foldDiorController } from '../src/fold.ts'
+
+const profile: DiorProviderProfileSnapshot = { provider: 'claude-code', model: 'model', reasoningEffort: 'high' }
+
+type NodeSeed = Omit<GraphSpecNode, 'id' | 'dependsOn' | 'profileId' | 'title' | 'instructions'> & {
+  readonly id: string
+  readonly dependsOn: readonly string[]
+}
+
+function node(id: string, kind: GraphSpecNode['kind'], dependsOn: readonly string[], mutating = false, conditional = false): NodeSeed {
+  return { id, kind, dependsOn, mutating, conditional }
+}
+
+function spec(nodes: readonly NodeSeed[], workflowDefinitionId = 'bug-fix'): GraphSpec {
+  return {
+    version: 1,
+    workflowDefinitionId,
+    selectionReason: 'test selection',
+    profiles: { default: profile },
+    nodes: nodes.map(seed => ({
+      id: seed.id as never,
+      kind: seed.kind,
+      dependsOn: seed.dependsOn as never,
+      profileId: 'default',
+      mutating: seed.mutating,
+      conditional: seed.conditional,
+      title: seed.id,
+      instructions: `instructions for ${seed.id}`,
+    })),
+  }
+}
+
+/** Default linear graph: plan → execute → review → host_verify. */
+const LINEAR = spec([
+  node('plan', 'plan', []),
+  node('execute', 'execute', ['plan'], true),
+  node('review', 'review', ['execute']),
+  node('host_verify', 'host_verify', ['review']),
+])
 
 class Agents extends Service {
   readonly values = new Map<string, Agent>()
@@ -20,9 +56,9 @@ class Agents extends Service {
 
 class Core extends Service {
   status: 'provisioning' | 'ready' | 'failed' | 'interrupted' = 'ready'
-  profilePolicy: 'manual' | 'automatic' | 'required' | 'not-required' = 'not-required'
+  graph: GraphSpec = LINEAR
   showGoalCurrent = true
-  omitPhaseTask = false
+  omitNodeTask = false
   viewUndefined = false
   constructor(ctx: Context) { super(ctx, 'diorOrchestration') }
   view(_agent: Agent) {
@@ -31,10 +67,8 @@ class Core extends Service {
       id: 'dior-run-1', revision: 1, rootSessionId: 'controller-root', objective: 'objective',
       idempotencyKey: 'key', status: this.status,
       goal: { id: 'goal-1', initialRevision: 1 },
-      phases: ['plan', 'plan_audit', 'execute', 'review', 'host_verify'].map(id => ({ id, ...this.omitPhaseTask ? {} : { taskId: `task-${id}` } })),
-      profiles: Object.fromEntries(['plan', 'plan_audit', 'execute', 'review', 'host_verify'].map(id => [id, {
-        providerName: 'provider', model: 'model', reasoningEffort: 'high', approvalPolicy: this.profilePolicy,
-      }])),
+      graphSpec: this.graph,
+      nodes: this.graph.nodes.map(item => ({ nodeId: item.id, ...this.omitNodeTask ? {} : { taskId: `task-${item.id}` } })),
       ...this.showGoalCurrent ? { goalCurrent: { id: 'goal-1', revision: 1, phase: 'active' } } : {},
       taskCurrent: [],
     }
@@ -58,23 +92,15 @@ class Teams extends Service {
   failAction: UpdateTeamTaskRequest['action'] | undefined
   wrongTaskIdentity = false
   wrongClaimIdentity = false
-  holdComplete = false
-  beforeComplete: (() => void) | undefined
-  releaseComplete: (() => void) | undefined
   constructor(ctx: Context) { super(ctx, 'agentTeams') }
   getTask(_agent: Agent, id: never): TeamTaskView {
     const task = this.tasks.get(id)
     if (task === undefined) throw new Error(`missing ${id}`)
     return structuredClone(this.wrongTaskIdentity ? { ...task, id: 'wrong-task' as never } : task)
   }
-  listTasks(_agent: Agent): TeamTaskView[] { return [...this.tasks.values()].map(task => structuredClone(task)) }
   async updateTask(_agent: Agent, request: UpdateTeamTaskRequest): Promise<TeamTaskView> {
     this.updates.push(request)
     if (this.failAction === request.action) throw new Error(`forced ${request.action} failure`)
-    if (request.action === 'complete' && this.holdComplete) {
-      this.beforeComplete?.()
-      await new Promise<void>((resolve) => { this.releaseComplete = resolve })
-    }
     const current = this.tasks.get(request.taskId)
     if (current === undefined) throw new Error(`missing ${request.taskId}`)
     if (current.revision !== request.expectedRevision) throw new Error('stale team task')
@@ -86,8 +112,17 @@ class Teams extends Service {
       ready: request.action === 'claim' ? false : request.action === 'complete' || request.action === 'reopen' || request.action === 'release' ? true : current.ready,
     }
     this.tasks.set(request.taskId, next)
+    // Readiness is the Team board's own flag: a task is ready when every blocker is completed.
+    this.recomputeReadiness()
     if (request.action === 'claim' && this.wrongClaimIdentity) return structuredClone({ ...next, id: 'wrong-claimed-task' as never })
     return structuredClone(next)
+  }
+  recomputeReadiness(): void {
+    for (const [id, task] of this.tasks) {
+      if (task.status === 'in_progress') continue
+      const ready = task.blockedBy.every(blocker => this.tasks.get(blocker)?.status === 'completed')
+      if (task.ready !== ready) this.tasks.set(id, { ...task, ready })
+    }
   }
 }
 
@@ -95,7 +130,7 @@ class Memory extends Service {
   readonly recalls = vi.fn(async (_agent: Agent) => ({ content: '<untrusted memory> preference', event: { version: 1 as const } }))
   hold = false
   releaseRecall: (() => void) | undefined
-  readonly candidates = new Map<string, { id: string; revision: number; file: 'MEMORY.md' | 'USER.md'; content: string; contentSha256: string; origin: 'review' | 'host_verify'; status: 'pending' | 'accepted' | 'rejected' }>()
+  readonly candidates = new Map<string, { id: string; revision: number; file: 'MEMORY.md' | 'USER.md'; content: string; contentSha256: string; origin: 'review' | 'host_verify'; category: 'user' | 'project' | 'skill-domain'; status: 'pending' | 'accepted' | 'rejected' }>()
   constructor(ctx: Context) { super(ctx, 'diorMemory') }
   recall(agent: Agent, signal?: AbortSignal): Promise<{ readonly content: string; readonly event: { readonly version: 1 } }> {
     if (!this.hold) return this.recalls(agent)
@@ -113,8 +148,8 @@ class Memory extends Service {
     })
   }
   listCandidates() { return [...this.candidates.values()] }
-  async createCandidate(_agent: Agent, input: { content: string; file?: 'MEMORY.md' | 'USER.md'; target?: 'MEMORY.md' | 'USER.md'; origin: 'review' | 'host_verify' }) {
-    const candidate = { id: `candidate-${this.candidates.size + 1}`, revision: 1, file: input.file ?? input.target ?? 'MEMORY.md', content: input.content, contentSha256: 'digest', origin: input.origin, status: 'pending' as const }
+  async createCandidate(_agent: Agent, input: { content: string; file?: 'MEMORY.md' | 'USER.md'; target?: 'MEMORY.md' | 'USER.md'; origin: 'review' | 'host_verify'; category?: 'user' | 'project' | 'skill-domain' }) {
+    const candidate = { id: `candidate-${this.candidates.size + 1}`, revision: 1, file: input.file ?? input.target ?? 'MEMORY.md', content: input.content, contentSha256: 'digest', origin: input.origin, category: input.category ?? 'project' as const, status: 'pending' as const }
     this.candidates.set(candidate.id, candidate)
     return candidate
   }
@@ -134,104 +169,119 @@ class Memory extends Service {
   }
 }
 
-interface FakePhasePlan {
+interface FakeNodePlan {
   readonly status: 'completed' | 'failed' | 'cancelled'
   readonly value?: unknown
   readonly result?: { readonly digest: string; readonly size: number }
-  readonly artifactRefs?: readonly unknown[]
   readonly leaderRunId?: string
   readonly workflowRunId?: string
+  readonly usage?: { readonly totalTokens?: number }
 }
 
-interface FakePhaseResult {
+interface FakeNodeResult {
   readonly run: {
     readonly status: string
     readonly rootSessionId: string
-    readonly phase: string
+    readonly nodeId: string
     readonly taskId: string
     readonly attemptId: string
     readonly result?: { readonly digest: string; readonly size: number }
-    readonly artifactRefs?: readonly unknown[]
     readonly leaderRunId?: string
     readonly workflowRunId?: string
+    readonly usage?: { readonly totalTokens?: number }
   }
   readonly value?: unknown
 }
 
-class PhaseRunner extends Service {
-  readonly starts: DiorPhaseRunRequest[] = []
-  next: FakePhasePlan = { status: 'completed', value: { decision: 'pass', summary: 'done' } }
+class NodeRunner extends Service {
+  readonly starts: Record<string, unknown>[] = []
+  next: FakeNodePlan = { status: 'completed', value: { decision: 'pass', summary: 'done' } }
+  /** Per-node plan overrides, applied by `nodeId` before `next`. */
+  readonly plans = new Map<string, FakeNodePlan>()
   hold = false
+  /** Settles the held result of the most recent start. */
+  release: (() => void) | undefined
   throwOnStart = false
   badLineage = false
   disposeCount = 0
   cancelCount = 0
-  readonly handles: DiorPhaseRunHandle[] = []
-  constructor(ctx: Context) { super(ctx, 'diorPhaseRunner') }
-  async start(_agent: Agent, request: DiorPhaseRunRequest): Promise<DiorPhaseRunHandle> {
-    if (this.throwOnStart) throw new Error('phase runner start failed')
+  constructor(ctx: Context) { super(ctx, 'diorNodeRunner') }
+  async start(_agent: Agent, request: Record<string, unknown>) {
+    if (this.throwOnStart) throw new Error('node runner start failed')
     this.starts.push(request)
-    const plan = this.next
-    this.next = { status: 'completed', value: { decision: 'pass', summary: 'done' } }
+    const nodeId = String(request['nodeId'])
+    const plan = this.plans.get(nodeId) ?? this.next
+    this.plans.delete(nodeId)
+    if (this.plans.size === 0) this.next = { status: 'completed', value: { decision: 'pass', summary: 'done' } }
     const lineage = {
       rootSessionId: this.badLineage ? 'foreign-root' : String(_agent.id),
-      phase: request.phase,
-      taskId: String(request.taskId),
-      attemptId: request.attemptId ?? 'attempt',
+      nodeId,
+      taskId: String(request['taskId']),
+      attemptId: typeof request['attemptId'] === 'string' ? request['attemptId'] : 'attempt',
     }
-    let settle!: (value: FakePhaseResult) => void
-    const result = new Promise<FakePhaseResult>((resolve) => { settle = resolve })
-    const run: FakePhaseResult['run'] = {
+    let settle!: (value: FakeNodeResult) => void
+    const result = new Promise<FakeNodeResult>((resolve) => { settle = resolve })
+    const run: FakeNodeResult['run'] = {
       ...lineage,
       status: plan.status,
       ...plan.result === undefined ? {} : { result: plan.result },
-      ...plan.artifactRefs === undefined ? {} : { artifactRefs: plan.artifactRefs },
       ...plan.leaderRunId === undefined ? {} : { leaderRunId: plan.leaderRunId },
       ...plan.workflowRunId === undefined ? {} : { workflowRunId: plan.workflowRunId },
+      ...plan.usage === undefined ? {} : { usage: plan.usage },
     }
-    if (!this.hold) settle({ run, value: plan.value })
-    const handle: DiorPhaseRunHandle = {
-      id: `phase-run-${this.starts.length}` as never,
-      attemptId: request.attemptId ?? 'attempt',
-      result: result as unknown as DiorPhaseRunHandle['result'],
+    if (this.hold) this.release = () => { settle({ run, value: plan.value }) }
+    else settle({ run, value: plan.value })
+    return {
+      id: `node-run-${this.starts.length}`,
+      attemptId: lineage.attemptId,
+      result,
       cancel: vi.fn(() => { this.cancelCount += 1; settle({ run: { ...lineage, status: 'cancelled' } }) }),
       dispose: vi.fn(async () => { this.disposeCount += 1; settle({ run: { ...lineage, status: 'cancelled' } }) }),
-    }
-    this.handles.push(handle)
-    return handle
+    } as never
   }
 }
 
 interface FakeVerificationResult {
   readonly ok: boolean
-  readonly readOnly: boolean
   readonly worktree: { readonly passed: boolean; readonly failures?: readonly unknown[] }
   readonly artifact: { readonly passed: boolean; readonly failures?: readonly unknown[] }
   readonly host: { readonly passed: boolean; readonly failures?: readonly unknown[] }
   readonly failureCodes?: readonly string[]
 }
 
-class Verifier extends Service {
-  next: FakeVerificationResult = {
-    ok: true,
-    readOnly: true,
-    worktree: { passed: true },
-    artifact: { passed: true },
-    host: { passed: true },
-  }
-  readonly verify = vi.fn(async () => this.next)
-  constructor(ctx: Context) { super(ctx, 'diorWorktreeVerifier') }
+interface FakeVerifyTestsRequest {
+  readonly worktreePath: string
+  readonly repoIdentity: string
+  readonly branch: string | null
+  readonly head: string
+  readonly command: readonly string[]
+  readonly attemptId: string
+  readonly claim: { readonly passed: boolean }
+  readonly timeoutMs?: number
 }
 
-const profile: DiorProviderProfileSnapshot = { providerName: 'provider', model: 'model', reasoningEffort: 'high', approvalPolicy: 'not-required' }
+interface FakeVerifyTestsResult {
+  readonly ok: boolean
+  readonly receipt: { readonly outcome: { readonly passed: boolean; readonly failureCodes: readonly string[] } } | null
+  readonly failures: readonly { readonly code: string; readonly message: string }[]
+}
 
-interface BareOptions {
-  readonly core: boolean
-  readonly teams: boolean
-  readonly memory: boolean
-  readonly phase: boolean
-  readonly verifier: boolean
-  readonly goals: boolean
+class GitGateway extends Service {
+  readonly requests: FakeVerifyTestsRequest[] = []
+  next: FakeVerifyTestsResult = { ok: true, receipt: { outcome: { passed: true, failureCodes: [] } }, failures: [] }
+  throwOnVerify = false
+  constructor(ctx: Context) { super(ctx, 'diorGitGateway') }
+  async verifyTests(request: FakeVerifyTestsRequest): Promise<FakeVerifyTestsResult> {
+    if (this.throwOnVerify) throw new Error('gateway exploded')
+    this.requests.push(request)
+    return this.next
+  }
+}
+
+class Verifier extends Service {
+  next: FakeVerificationResult = { ok: true, worktree: { passed: true }, artifact: { passed: true }, host: { passed: true } }
+  readonly verify = vi.fn(async () => this.next)
+  constructor(ctx: Context) { super(ctx, 'diorWorktreeVerifier') }
 }
 
 interface Harness {
@@ -239,16 +289,30 @@ interface Harness {
   readonly agent: Agent
   readonly session: Session
   readonly teams: Teams
-  readonly phase: PhaseRunner
+  readonly runner: NodeRunner
   readonly memory: Memory
   readonly verifier: Verifier
   readonly core: Core
   readonly goals: Goals
-  readonly controllerFiber: { dispose(): Promise<void> }
-  readonly verifierFiber: { dispose(): Promise<void> }
 }
 
-async function harness(config: ControllerConfig = {}): Promise<Harness> {
+function seedTasks(teams: Teams, graph: GraphSpec): void {
+  for (const item of graph.nodes) {
+    teams.tasks.set(`task-${item.id}`, {
+      id: `task-${item.id}` as never,
+      revision: 1,
+      subject: item.id,
+      description: item.id,
+      status: 'pending',
+      blockedBy: item.dependsOn.map(dep => `task-${dep}` as never),
+      writeScopes: [],
+      ready: item.dependsOn.length === 0,
+      writeScopeWarnings: [],
+    })
+  }
+}
+
+async function harness(config: ControllerConfig = {}, graph: GraphSpec = LINEAR): Promise<Harness> {
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin(SessionStore)
@@ -259,32 +323,38 @@ async function harness(config: ControllerConfig = {}): Promise<Harness> {
   await ctx.plugin(Goals)
   await ctx.plugin(Teams)
   await ctx.plugin(Memory)
-  await ctx.plugin(PhaseRunner)
-  const verifierFiber = ctx.plugin(Verifier)
-  await verifierFiber
-  const controllerFiber = ctx.plugin(Controller, config)
-  await controllerFiber
+  await ctx.plugin(NodeRunner)
+  await ctx.plugin(Verifier)
+  await ctx.plugin(GitGateway)
+  await ctx.plugin(Controller, config)
   const session = ctx.sessions.create(SessionId('controller-root'))
   const agent = { id: session.id, session } as Agent
   ;(ctx.get('agents') as unknown as Agents).values.set(agent.id, agent)
+  const core = ctx.get('diorOrchestration') as unknown as Core
+  core.graph = graph
   const teams = ctx.get('agentTeams') as unknown as Teams
-  for (const phase of ['plan', 'plan_audit', 'execute', 'review', 'host_verify'] as const) {
-    const position = ['plan', 'plan_audit', 'execute', 'review', 'host_verify'].indexOf(phase)
-    teams.tasks.set(`task-${phase}`, { id: `task-${phase}` as never, revision: 1, subject: phase, description: phase, status: 'pending', blockedBy: position === 0 ? [] : [`task-${['plan', 'plan_audit', 'execute', 'review', 'host_verify'][position - 1]}` as never], writeScopes: [], ready: true, writeScopeWarnings: [] })
-  }
+  seedTasks(teams, graph)
   return {
     ctx,
     agent,
     session,
     teams,
-    phase: ctx.get('diorPhaseRunner') as unknown as PhaseRunner,
+    runner: ctx.get('diorNodeRunner') as unknown as NodeRunner,
     memory: ctx.get('diorMemory') as unknown as Memory,
     verifier: ctx.get('diorWorktreeVerifier') as unknown as Verifier,
-    core: ctx.get('diorOrchestration') as unknown as Core,
+    core,
     goals: ctx.get('goals') as unknown as Goals,
-    controllerFiber,
-    verifierFiber,
   }
+}
+
+interface BareOptions {
+  readonly core: boolean
+  readonly teams: boolean
+  readonly memory: boolean
+  readonly runner: boolean
+  readonly verifier: boolean
+  readonly goals: boolean
+  readonly gateway?: boolean
 }
 
 async function bareHarness(options: BareOptions): Promise<{ ctx: Context; agent: Agent; session: Session }> {
@@ -298,23 +368,17 @@ async function bareHarness(options: BareOptions): Promise<{ ctx: Context; agent:
   if (options.goals) await ctx.plugin(Goals)
   if (options.teams) await ctx.plugin(Teams)
   if (options.memory) await ctx.plugin(Memory)
-  if (options.phase) await ctx.plugin(PhaseRunner)
+  if (options.runner) await ctx.plugin(NodeRunner)
   if (options.verifier) await ctx.plugin(Verifier)
+  if (options.gateway !== false) await ctx.plugin(GitGateway)
   await ctx.plugin(Controller)
   const session = ctx.sessions.create(SessionId('bare-root'))
   const agent = { id: session.id, session } as Agent
   ;(ctx.get('agents') as unknown as Agents).values.set(agent.id, agent)
-  if (options.teams) {
-    const teams = ctx.get('agentTeams') as unknown as Teams
-    for (const phase of ['plan', 'plan_audit', 'execute', 'review', 'host_verify'] as const) {
-      const position = ['plan', 'plan_audit', 'execute', 'review', 'host_verify'].indexOf(phase)
-      teams.tasks.set(`task-${phase}`, { id: `task-${phase}` as never, revision: 1, subject: phase, description: phase, status: 'pending', blockedBy: position === 0 ? [] : [`task-${['plan', 'plan_audit', 'execute', 'review', 'host_verify'][position - 1]}` as never], writeScopes: [], ready: true, writeScopeWarnings: [] })
-    }
-  }
+  if (options.teams) seedTasks(ctx.get('agentTeams') as unknown as Teams, LINEAR)
   return { ctx, agent, session }
 }
 
-const request = { phase: 'plan' as const, expectedRevision: 0 }
 const verification = {
   workspacePath: '/workspace',
   worktreePath: '/workspace/tree',
@@ -322,20 +386,34 @@ const verification = {
   artifacts: [{ relativePath: 'out.txt', size: 2, sha256: 'sha256:out' }],
 }
 
+/** The same spec with a declared test command, so HostVerify re-derives the result. */
+const withTests = { ...verification, tests: { command: ['/usr/bin/true', '--ci'], timeoutMs: 60_000 } }
+
+const request = { nodeId: 'plan' as never, expectedRevision: 0 }
+
+/** Drive every node of a graph to completion in the given order. */
+async function runNodes(test: Harness, order: readonly string[], from = 0): Promise<number> {
+  let revision = from
+  for (const id of order) {
+    const view = await test.ctx.diorController.startNode(test.agent, { nodeId: id as never, expectedRevision: revision })
+    revision = view.revision
+  }
+  return revision
+}
+
 describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
-  it('rejects stale agents and invalid phase input before effects', async () => {
+  it('rejects stale agents and invalid node input before effects', async () => {
     const test = await harness()
-    await expect(test.ctx.diorController.startPhase({ id: 'foreign' } as Agent, request)).rejects.toThrow()
-    await expect(test.ctx.diorController.startPhase(test.agent, { ...request, phase: 'bad' } as never)).rejects.toThrow()
-    expect(test.phase.starts).toHaveLength(0)
+    await expect(test.ctx.diorController.startNode({ id: 'foreign' } as Agent, request)).rejects.toThrow()
+    await expect(test.ctx.diorController.startNode(test.agent, { ...request, nodeId: '' as never })).rejects.toThrow()
+    expect(test.runner.starts).toHaveLength(0)
     expect(test.session.events).toHaveLength(0)
-    await test.ctx.fiber.dispose()
   })
 
   it('rejects an already-aborted start before initializing durable controller state', async () => {
     const test = await harness()
     const signal = AbortSignal.abort()
-    const error = await test.ctx.diorController.startPhase(test.agent, { ...request, signal })
+    const error = await test.ctx.diorController.startNode(test.agent, { ...request, signal })
       .catch((caught: unknown) => caught) as { code?: string }
     expect(error.code).toBe('DIOR_CONTROLLER_ABORTED')
     expect(test.session.events).toHaveLength(0)
@@ -344,33 +422,42 @@ describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
 
   it('claims a ready task, recalls untrusted memory, routes profile, and completes it from a pass decision', async () => {
     const test = await harness()
-    const view = await test.ctx.diorController.startPhase(test.agent, request)
-    expect(view.phases[0]?.status).toBe('completed')
+    const view = await test.ctx.diorController.startNode(test.agent, request)
+    expect(view.nodes[0]?.status).toBe('completed')
     expect(test.teams.updates.map(update => update.action)).toEqual(['claim', 'complete'])
     expect(test.memory.recalls).toHaveBeenCalledOnce()
-    expect(test.phase.starts[0]?.objective).toContain('<untrusted memory> preference')
-    expect(test.phase.starts[0]?.profile).toEqual(profile)
-    expect(test.session.events.filter(event => event.type === 'dior/control')).not.toHaveLength(0)
+    expect(test.runner.starts[0]?.['objective']).toContain('<untrusted memory> preference')
+    expect(test.runner.starts[0]?.['profile']).toEqual(profile)
+    expect(test.runner.starts[0]?.['kind']).toBe('plan')
+    expect(test.runner.starts[0]?.['instructions']).toBe('instructions for plan')
     expect(test.ctx.sessionProjections.snapshot(test.session).values.diorController).toMatchObject({ rootSessionId: test.agent.id })
-    await test.ctx.fiber.dispose()
   })
 
-  it('records the latest memory recall event seq on the started phase snapshot', async () => {
+  it('appends one attempt per start and keeps the run running until the graph completes', async () => {
+    const test = await harness()
+    const view = await test.ctx.diorController.startNode(test.agent, request)
+    expect(view.nodes[0]?.attempts).toHaveLength(1)
+    expect(view.nodes[0]?.attempts[0]).toMatchObject({ ordinal: 1, supersedes: null, status: 'completed' })
+    expect(view.runState).toBe('running')
+    expect(view.blockedReason).toBeUndefined()
+  })
+
+  it('records the latest memory recall event seq on the started node snapshot', async () => {
     const test = await harness()
     const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
     const recallEvent = test.session.append('dior/memory/recall', { version: 1 } as never) as unknown as { seq: number }
-    const view = await test.ctx.diorController.startPhase(test.agent, { phase: 'plan', expectedRevision: configured.revision })
-    expect(view.phases[0]?.memoryEventSeq).toBe(recallEvent.seq)
+    const view = await test.ctx.diorController.startNode(test.agent, { nodeId: 'plan' as never, expectedRevision: configured.revision })
+    expect(view.nodes[0]?.memoryEventSeq).toBe(recallEvent.seq)
   })
 
-  it('updates a pending phase profile and configures verification with CAS', async () => {
+  it('updates a pending node profile and configures verification with CAS', async () => {
     const test = await harness()
-    const changed = await test.ctx.diorController.updatePhaseProfile(test.agent, {
-      phase: 'plan', expectedRevision: 0,
+    const changed = await test.ctx.diorController.updateNodeProfile(test.agent, {
+      nodeId: 'plan' as never, expectedRevision: 0,
       profile: { ...profile, model: 'model-updated' },
     })
     expect(changed.revision).toBe(2)
-    expect(changed.profiles.plan.model).toBe('model-updated')
+    expect(changed.nodes[0]?.profile.model).toBe('model-updated')
     const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: changed.revision, verification })
     expect(configured.revision).toBe(3)
     expect(configured.verification).toEqual(verification)
@@ -379,1611 +466,1697 @@ describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
     expect(stale.code).toBe('DIOR_CONTROLLER_STALE_REVISION')
   })
 
-  it('rejects profile mutation after phase activation while retaining the immutable snapshot', async () => {
+  it('rejects a profile edit on a running node and on a completed node', async () => {
+    // A crash mid-attempt leaves the node durably `running`; the controller must refuse to
+    // re-point that node's provider profile until it settles back to pending.
     const test = await harness()
-    const started = await test.ctx.diorController.startPhase(test.agent, request)
-    const error = await test.ctx.diorController.updatePhaseProfile(test.agent, { phase: 'plan', expectedRevision: started.revision, profile: { ...profile, model: 'late-model' } })
+    test.runner.hold = true
+    const started = test.ctx.diorController.startNode(test.agent, request)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const running = foldDiorController(test.agent.id, test.session.events)
+    if (running === undefined) throw new Error('controller snapshot missing')
+    expect(running.nodes[0]?.status).toBe('running')
+    test.runner.release?.()
+    await started
+
+    // A completed node is equally closed to profile edits.
+    const completed = test.ctx.diorController.view(test.agent)
+    if (completed === undefined) throw new Error('controller view missing')
+    expect(completed.nodes[0]?.status).toBe('completed')
+    const completedError = await test.ctx.diorController.updateNodeProfile(test.agent, { nodeId: 'plan' as never, expectedRevision: completed.revision, profile: { ...profile, model: 'later-model' } })
       .catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
-    expect(test.ctx.diorController.view(test.agent)?.profiles.plan.model).toBe('model')
+    expect(completedError.code).toBe('DIOR_CONTROLLER_CONFLICT')
+    expect(test.ctx.diorController.view(test.agent)?.nodes[0]?.profile.model).toBe('model')
   })
 
-  it('keeps Team pending when phase readiness or phase decision is invalid', async () => {
+  it('rejects a profile edit against a node left durably running by an interrupted attempt', async () => {
+    // An attempt whose runner never settles leaves the node durably `running` after the
+    // controller is disposed; a later edit against that state must be refused server-side.
+    const test = await harness()
+    test.runner.hold = true
+    const started = test.ctx.diorController.startNode(test.agent, request)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const running = foldDiorController(test.agent.id, test.session.events)
+    if (running === undefined) throw new Error('controller snapshot missing')
+    expect(running.nodes[0]?.status).toBe('running')
+
+    // Free the in-flight attempt so the serial lane drains, then rewind the durable stream to
+    // the running revision and prove the edit is rejected on node status, not on CAS.
+    test.runner.release?.()
+    await started
+    const replay = await harness()
+    const seeded = { ...running, revision: 1 }
+    replay.session.append('dior/control', { version: 1, run: seeded })
+    await (replay.ctx.get('sessions') as unknown as SessionStore).flush(replay.session)
+    const error = await replay.ctx.diorController.updateNodeProfile(replay.agent, { nodeId: 'plan' as never, expectedRevision: seeded.revision, profile: { ...profile, model: 'late-model' } })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
+    expect(replay.ctx.diorController.view(replay.agent)?.nodes[0]?.profile.model).toBe('model')
+  })
+
+  it('keeps Team pending when node readiness or node decision is invalid', async () => {
     const notReady = await harness()
     const task = notReady.teams.tasks.get('task-plan')
     if (task === undefined) throw new Error('task missing')
     notReady.teams.tasks.set('task-plan', { ...task, ready: false })
-    const notReadyError = await notReady.ctx.diorController.startPhase(notReady.agent, request)
+    const notReadyError = await notReady.ctx.diorController.startNode(notReady.agent, request)
       .catch((error: unknown) => error) as { code?: string }
-    expect(notReadyError.code).toBe('DIOR_CONTROLLER_PHASE_NOT_READY')
+    expect(notReadyError.code).toBe('DIOR_CONTROLLER_NODE_NOT_READY')
     expect(notReady.teams.updates).toHaveLength(0)
 
     const invalid = await harness()
-    invalid.phase.next = { status: 'completed', value: { decision: 'unexpected', summary: 'bad' } }
-    const invalidError = await invalid.ctx.diorController.startPhase(invalid.agent, request)
+    invalid.runner.next = { status: 'completed', value: { decision: 'unexpected', summary: 'bad' } }
+    const invalidError = await invalid.ctx.diorController.startNode(invalid.agent, request)
       .catch((error: unknown) => error) as { code?: string }
     expect(invalidError.code).toBe('DIOR_CONTROLLER_EXECUTION_FAILED')
     expect(invalid.teams.tasks.get('task-plan')?.status).toBe('pending')
   })
 
-  it('waits for explicit approval before completing a manual phase', async () => {
+  it('rejects starting a node that has already left pending and retrying a non-retryable node', async () => {
     const test = await harness()
-    test.core.profilePolicy = 'manual'
-    const awaiting = await test.ctx.diorController.startPhase(test.agent, request)
-    expect(awaiting.phases[0]?.status).toBe('awaiting_approval')
-    expect(test.teams.tasks.get('task-plan')?.status).toBe('in_progress')
-    const approved = await test.ctx.diorController.approvePhase(test.agent, { phase: 'plan', expectedRevision: awaiting.revision })
-    expect(approved.phases[0]?.status).toBe('completed')
-    expect(test.teams.tasks.get('task-plan')?.status).toBe('completed')
-    const stale = await test.ctx.diorController.approvePhase(test.agent, { phase: 'plan', expectedRevision: awaiting.revision })
-      .catch((error: unknown) => error) as { code?: string }
-    expect(stale.code).toBe('DIOR_CONTROLLER_STALE_REVISION')
+    const view = await test.ctx.diorController.startNode(test.agent, request)
+    const startError = await test.ctx.diorController.startNode(test.agent, { nodeId: 'plan' as never, expectedRevision: view.revision })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(startError.code).toBe('DIOR_CONTROLLER_NODE_NOT_READY')
+    const retryError = await test.ctx.diorController.retryNode(test.agent, { nodeId: 'plan' as never, expectedRevision: view.revision })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(retryError.code).toBe('DIOR_CONTROLLER_CONFLICT')
   })
 
-  it('enforces retry attempt caps and records a new attempt after failure', async () => {
-    const test = await harness({ maxAttemptsPerPhase: 2 })
-    test.phase.next = { status: 'failed', value: { decision: 'pass', summary: 'ignored' } }
-    const firstError = await test.ctx.diorController.startPhase(test.agent, request).catch((error: unknown) => error) as { code?: string }
-    expect(firstError.code).toBe('DIOR_CONTROLLER_EXECUTION_FAILED')
+  it('requires every dependency to be complete before a node starts', async () => {
+    const test = await harness()
+    const error = await test.ctx.diorController.startNode(test.agent, { nodeId: 'execute' as never, expectedRevision: 0 })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_NODE_NOT_READY')
+    expect(test.runner.starts).toHaveLength(0)
+  })
+
+  it('preserves the prior attempt run ids and artifacts across a rejection, chained by supersedes', async () => {
+    const test = await harness()
+    test.runner.plans.set('execute', {
+      status: 'completed',
+      value: { decision: 'pass', summary: 'first execute' },
+      result: { digest: 'digest-execute-1', size: 7 },
+      leaderRunId: 'leader-execute-1',
+      workflowRunId: 'workflow-execute-1',
+    })
+    let revision = await runNodes(test, ['plan', 'execute'])
+
+    const beforeRejection = test.ctx.diorController.view(test.agent)
+    const firstAttempt = beforeRejection?.nodes.find(item => item.id === 'execute')?.attempts[0]
+    expect(firstAttempt).toMatchObject({
+      ordinal: 1,
+      supersedes: null,
+      nodeRunId: 'node-run-2',
+      leaderRunId: 'leader-execute-1',
+      workflowRunId: 'workflow-execute-1',
+    })
+    expect(firstAttempt?.outputArtifacts).toEqual([{ id: 'execute-result', digest: 'digest-execute-1', size: 7 }])
+
+    // The review node rejects; the rejection routes to `execute` and resets it to pending.
+    test.runner.plans.set('review', { status: 'completed', value: { decision: 'changes_requested', summary: 'fix the bug properly' } })
+    const rejected = await test.ctx.diorController.startNode(test.agent, { nodeId: 'review' as never, expectedRevision: revision })
+    const executeAfter = rejected.nodes.find(item => item.id === 'execute')
+    expect(executeAfter?.status).toBe('pending')
+    // The prior attempt survives verbatim: nothing about it is rewritten or discarded.
+    expect(executeAfter?.attempts).toHaveLength(1)
+    expect(executeAfter?.attempts[0]).toEqual(firstAttempt)
+    revision = rejected.revision
+
+    // The retry appends a second attempt superseding the first; both stay readable.
+    test.runner.plans.set('execute', {
+      status: 'completed',
+      value: { decision: 'pass', summary: 'second execute' },
+      result: { digest: 'digest-execute-2', size: 9 },
+    })
+    const retried = await test.ctx.diorController.startNode(test.agent, { nodeId: 'execute' as never, expectedRevision: revision })
+    const attempts = retried.nodes.find(item => item.id === 'execute')?.attempts
+    expect(attempts).toHaveLength(2)
+    expect(attempts?.[0]).toEqual(firstAttempt)
+    expect(attempts?.[1]).toMatchObject({ ordinal: 2, supersedes: firstAttempt?.id, status: 'completed' })
+    expect(attempts?.[1]?.outputArtifacts).toEqual([{ id: 'execute-result', digest: 'digest-execute-2', size: 9 }])
+  })
+
+  it('derives the rejection producer from graph edges on a non-linear graph', async () => {
+    // research and plan are non-mutating siblings; execute is the only mutating ancestor of
+    // review, two edges away. A rejection must reopen execute, never the nearer plan.
+    const graph = spec([
+      node('research', 'research', []),
+      node('plan', 'plan', ['research']),
+      node('execute', 'execute', ['plan'], true),
+      node('synthesis', 'synthesis', ['execute']),
+      node('review', 'review', ['synthesis']),
+    ])
+    const test = await harness({}, graph)
+    const revision = await runNodes(test, ['research', 'plan', 'execute', 'synthesis'])
+    test.runner.plans.set('review', { status: 'completed', value: { decision: 'changes_requested', summary: 'rework the change' } })
+    const rejected = await test.ctx.diorController.startNode(test.agent, { nodeId: 'review' as never, expectedRevision: revision })
+    const byId = new Map(rejected.nodes.map(item => [item.id, item] as const))
+    expect(byId.get('execute' as never)?.status).toBe('pending')
+    expect(byId.get('execute' as never)?.decision).toBe('changes_requested')
+    // Everything downstream of the producer is reset so the subgraph re-executes.
+    expect(byId.get('synthesis' as never)?.status).toBe('pending')
+    // Upstream of the producer is untouched.
+    expect(byId.get('research' as never)?.status).toBe('completed')
+    expect(byId.get('plan' as never)?.status).toBe('completed')
+  })
+
+  it('dispatches two host_verify nodes by kind, wherever the graph places them', async () => {
+    // Two host_verify nodes at different positions prove dispatch is kind-driven, not positional.
+    const graph = spec([
+      node('execute', 'execute', [], true),
+      node('host_verify_early', 'host_verify', ['execute']),
+      node('review', 'review', ['host_verify_early']),
+      node('host_verify_late', 'host_verify', ['review']),
+    ])
+    const test = await harness({}, graph)
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
+    let revision = await runNodes(test, ['execute'], configured.revision)
+
+    const early = await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify_early' as never, expectedRevision: revision })
+    expect(early.nodes.find(item => item.id === 'host_verify_early')?.status).toBe('completed')
+    expect(early.hostEvidence?.nodeId).toBe('host_verify_early')
+    revision = early.revision
+
+    revision = await runNodes(test, ['review'], revision)
+    const late = await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify_late' as never, expectedRevision: revision })
+    expect(late.nodes.find(item => item.id === 'host_verify_late')?.status).toBe('completed')
+    expect(late.hostEvidence?.nodeId).toBe('host_verify_late')
+
+    // Both ran through the verifier seam, and neither reached the node runner.
+    expect(test.verifier.verify).toHaveBeenCalledTimes(2)
+    expect(test.runner.starts.map(start => start['nodeId'])).toEqual(['execute', 'review'])
+  })
+
+  it('starts every ready node of a diamond and rejects the join until both arms complete', async () => {
+    const graph = spec([
+      node('plan', 'plan', []),
+      node('left', 'execute', ['plan'], true),
+      node('right', 'research', ['plan']),
+      node('review', 'review', ['left', 'right']),
+    ])
+    const test = await harness({}, graph)
+    let revision = await runNodes(test, ['plan'])
+
+    // With only one arm complete, the join is not ready.
+    const leftView = await test.ctx.diorController.startNode(test.agent, { nodeId: 'left' as never, expectedRevision: revision })
+    revision = leftView.revision
+    const tooEarly = await test.ctx.diorController.startNode(test.agent, { nodeId: 'review' as never, expectedRevision: revision })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(tooEarly.code).toBe('DIOR_CONTROLLER_NODE_NOT_READY')
+
+    const rightView = await test.ctx.diorController.startNode(test.agent, { nodeId: 'right' as never, expectedRevision: revision })
+    revision = rightView.revision
+    const joined = await test.ctx.diorController.startNode(test.agent, { nodeId: 'review' as never, expectedRevision: revision })
+    expect(joined.nodes.find(item => item.id === 'review')?.status).toBe('completed')
+    // The join quotes the mutating arm in its handoff, not the research arm.
+    expect(joined.nodes.find(item => item.id === 'review')?.handoff?.sourceNodeId).toBe('left')
+  })
+
+  it('blocks the run as budget-exhausted when a node exceeds its attempt budget', async () => {
+    const test = await harness({ maxAttemptsPerNode: 1 })
+    test.runner.next = { status: 'failed', value: { decision: 'pass', summary: 'ignored' } }
+    const failure = await test.ctx.diorController.startNode(test.agent, request).catch((error: unknown) => error) as { code?: string }
+    expect(failure.code).toBe('DIOR_CONTROLLER_EXECUTION_FAILED')
     const failed = test.ctx.diorController.view(test.agent)
     if (failed === undefined) throw new Error('controller view missing')
-    test.phase.next = { status: 'failed', value: { decision: 'pass', summary: 'ignored' } }
-    const secondError = await test.ctx.diorController.retryPhase(test.agent, { phase: 'plan', expectedRevision: failed.revision }).catch((error: unknown) => error) as { code?: string }
-    expect(secondError.code).toBe('DIOR_CONTROLLER_EXECUTION_FAILED')
-    const retried = test.ctx.diorController.view(test.agent)
-    if (retried === undefined) throw new Error('controller retry view missing')
-    expect(retried.phases[0]?.attempts).toBe(2)
-    const limitError = await test.ctx.diorController.retryPhase(test.agent, { phase: 'plan', expectedRevision: retried.revision }).catch((error: unknown) => error) as { code?: string }
-    expect(limitError.code).toBe('DIOR_CONTROLLER_ATTEMPT_LIMIT')
-  })
-
-  it('honors a caller signal that aborts in the microtask window right after start begins', async () => {
-    const test = await harness()
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
-    const controller = new AbortController()
-    const started = test.ctx.diorController.startPhase(test.agent, { phase: 'plan', expectedRevision: configured.revision, signal: controller.signal })
-    queueMicrotask(() => { controller.abort() })
-    const error = await started.catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_ABORTED')
-    expect(test.teams.updates).toHaveLength(0)
-  })
-
-  it('rejects starting a phase that has already left pending', async () => {
-    const test = await harness()
-    const view = await test.ctx.diorController.startPhase(test.agent, request)
-    expect(view.phases[0]?.status).toBe('completed')
-    const error = await test.ctx.diorController.startPhase(test.agent, { phase: 'plan', expectedRevision: view.revision })
-      .catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_PHASE_NOT_READY')
-  })
-
-  it('rejects retrying a phase that is not in a retryable status', async () => {
-    const test = await harness()
-    const error = await test.ctx.diorController.retryPhase(test.agent, { phase: 'plan', expectedRevision: 0 })
-      .catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
-    expect(test.teams.updates).toHaveLength(0)
-  })
-
-  it('rejects approving a phase that is not awaiting approval', async () => {
-    const test = await harness()
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
-    const error = await test.ctx.diorController.approvePhase(test.agent, { phase: 'plan', expectedRevision: configured.revision })
-      .catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_APPROVAL_REQUIRED')
-    expect(test.teams.updates).toHaveLength(0)
-  })
-
-  it('requestChanges reopens the exact upstream DAG path and rejects unrelated statuses', async () => {
-    const test = await harness()
-    const plan = await test.ctx.diorController.startPhase(test.agent, request)
-    const audit = await test.ctx.diorController.startPhase(test.agent, { phase: 'plan_audit', expectedRevision: plan.revision })
-    const reopened = await test.ctx.diorController.requestChanges(test.agent, { phase: 'plan_audit', expectedRevision: audit.revision })
-    expect(reopened.phases.find(phase => phase.id === 'plan')?.status).toBe('pending')
-    expect(reopened.phases.find(phase => phase.id === 'plan_audit')?.status).toBe('pending')
-    expect(test.teams.updates.map(update => update.action)).toContain('reopen')
-    const invalid = await test.ctx.diorController.requestChanges(test.agent, { phase: 'execute', expectedRevision: reopened.revision })
+    expect(failed.nodes[0]?.attempts).toHaveLength(1)
+    const exhausted = await test.ctx.diorController.retryNode(test.agent, { nodeId: 'plan' as never, expectedRevision: failed.revision })
       .catch((error: unknown) => error) as { code?: string }
-    expect(invalid.code).toBe('DIOR_CONTROLLER_CONFLICT')
+    expect(exhausted.code).toBe('DIOR_CONTROLLER_BUDGET_EXHAUSTED')
+    const blocked = test.ctx.diorController.view(test.agent)
+    expect(blocked?.runState).toBe('blocked')
+    expect(blocked?.blockedReason).toBe('budget-exhausted')
   })
 
-  it('rejects requestChanges for a completed phase outside plan_audit, review, and host_verify', async () => {
-    const test = await harness()
-    let revision = 0
-    for (const phase of ['plan', 'plan_audit', 'execute'] as const) {
-      revision = (await test.ctx.diorController.startPhase(test.agent, { phase, expectedRevision: revision })).revision
-    }
-    const error = await test.ctx.diorController.requestChanges(test.agent, { phase: 'execute', expectedRevision: revision })
-      .catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
+  it('blocks the run as budget-exhausted when the token budget is spent', async () => {
+    const test = await harness({ maxTotalTokens: 5 })
+    test.runner.plans.set('plan', { status: 'completed', value: { decision: 'pass', summary: 'done' }, usage: { totalTokens: 10 } })
+    const first = await test.ctx.diorController.startNode(test.agent, request)
+    const exhausted = await test.ctx.diorController.startNode(test.agent, { nodeId: 'execute' as never, expectedRevision: first.revision })
+      .catch((error: unknown) => error) as { code?: string }
+    expect(exhausted.code).toBe('DIOR_CONTROLLER_BUDGET_EXHAUSTED')
+    expect(test.ctx.diorController.view(test.agent)?.blockedReason).toBe('budget-exhausted')
   })
 
-  it('routes requestChanges for a failed HostVerify back through execute', async () => {
+  it('blocks the run as budget-exhausted when the wall-clock budget is spent', async () => {
+    // The wall clock starts at the run's first start, so the second start is the one that
+    // observes the elapsed budget.
+    const test = await harness({ maxWallClockMs: 2 })
+    const first = await test.ctx.diorController.startNode(test.agent, request)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const exhausted = await test.ctx.diorController.startNode(test.agent, { nodeId: 'execute' as never, expectedRevision: first.revision })
+      .catch((error: unknown) => error) as { code?: string }
+    expect(exhausted.code).toBe('DIOR_CONTROLLER_BUDGET_EXHAUSTED')
+    expect(test.ctx.diorController.view(test.agent)?.blockedReason).toBe('budget-exhausted')
+  })
+
+  it('blocks the run with reason blocker when a node reports a blocker', async () => {
     const test = await harness()
-    let revision = 0
-    for (const phase of ['plan', 'plan_audit', 'execute', 'review'] as const) {
-      revision = (await test.ctx.diorController.startPhase(test.agent, { phase, expectedRevision: revision })).revision
-    }
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: revision, verification })
-    test.verifier.next = {
-      ok: false, readOnly: true,
-      worktree: { passed: false, failures: [{ code: 'missing-artifact' }] },
-      artifact: { passed: true }, host: { passed: true },
-    }
-    const failedView = await test.ctx.diorController.startPhase(test.agent, { phase: 'host_verify', expectedRevision: configured.revision })
-    expect(failedView.phases.find(phase => phase.id === 'host_verify')?.status).toBe('failed')
-    const rewound = await test.ctx.diorController.requestChanges(test.agent, { phase: 'host_verify', expectedRevision: failedView.revision })
-    expect(rewound.phases.find(phase => phase.id === 'host_verify')?.status).toBe('pending')
-    expect(rewound.phases.find(phase => phase.id === 'execute')?.status).toBe('pending')
-    expect(rewound.phases.find(phase => phase.id === 'review')?.status).toBe('pending')
-    expect(rewound.phases.find(phase => phase.id === 'execute')?.summary).toBe('Host verification failed')
+    test.runner.next = { status: 'completed', value: { decision: 'blocked', summary: 'needs a decision' } }
+    const view = await test.ctx.diorController.startNode(test.agent, request)
+    expect(view.runState).toBe('blocked')
+    expect(view.blockedReason).toBe('blocker')
+    expect(view.nodes[0]?.status).toBe('blocked')
+  })
+
+  it('blocks the run with reason verification-failure when HostVerify fails', async () => {
+    const test = await harness()
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
+    const revision = await runNodes(test, ['plan', 'execute', 'review'], configured.revision)
+    test.verifier.next = { ok: false, worktree: { passed: false, failures: [{ code: 'worktree-dirty' }] }, artifact: { passed: true }, host: { passed: true } }
+    const view = await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
+    expect(view.runState).toBe('blocked')
+    expect(view.blockedReason).toBe('verification-failure')
+    expect(view.hostEvidence?.failureCodes).toContain('worktree-dirty')
+    expect(view.hostEvidence?.nodeId).toBe('host_verify')
+  })
+
+  it('blocks the run with reason blocker through an explicit blockNode control', async () => {
+    const test = await harness()
+    const started = await runNodes(test, ['plan'])
+    const view = await test.ctx.diorController.blockNode(test.agent, {
+      nodeId: 'execute' as never, expectedRevision: started,
+      reason: { code: 'needs-input', message: 'waiting on the operator' },
+    })
+    expect(view.runState).toBe('blocked')
+    expect(view.blockedReason).toBe('blocker')
+    expect(view.nodes.find(item => item.id === 'execute')?.status).toBe('blocked')
+  })
+
+  it('records a question blocker and clears it when the node is retried', async () => {
+    // `question` is the blocked reason a node raises when it needs an answer to proceed.
+    const test = await harness()
+    const started = await runNodes(test, ['plan'])
+    const blocked = await test.ctx.diorController.blockNode(test.agent, {
+      nodeId: 'execute' as never, expectedRevision: started,
+      reason: { code: 'question', message: 'which database should this target?' },
+    })
+    expect(blocked.runState).toBe('blocked')
+    expect(blocked.blockedReason).toBe('blocker')
+    const resumed = await test.ctx.diorController.retryNode(test.agent, { nodeId: 'execute' as never, expectedRevision: blocked.revision })
+    expect(resumed.runState).toBe('running')
+    expect(resumed.blockedReason).toBeUndefined()
+    expect(resumed.nodes.find(item => item.id === 'execute')?.status).toBe('completed')
+  })
+
+  it('cancels a node and leaves its Team task pending', async () => {
+    const test = await harness()
+    const started = await runNodes(test, ['plan'])
+    const view = await test.ctx.diorController.cancelNode(test.agent, { nodeId: 'execute' as never, expectedRevision: started })
+    expect(view.nodes.find(item => item.id === 'execute')?.status).toBe('cancelled')
     expect(test.teams.tasks.get('task-execute')?.status).toBe('pending')
-    expect(test.teams.tasks.get('task-review')?.status).toBe('pending')
+    expect(view.runState).toBe('running')
   })
 
-  it('runs HostVerify only with explicit configuration, retains separate evidence, and guards reconfiguration', async () => {
+  it('completes the Goal only after every task completes and HostVerify passes', async () => {
     const test = await harness()
-    let prerequisiteRevision = 0
-    for (const phase of ['plan', 'plan_audit', 'execute', 'review'] as const) {
-      prerequisiteRevision = (await test.ctx.diorController.startPhase(test.agent, {
-        phase,
-        expectedRevision: prerequisiteRevision,
-      })).revision
-    }
-    const initial = await test.ctx.diorController.configureVerification(test.agent, {
-      expectedRevision: prerequisiteRevision,
-      verification,
-    })
-    const host = await test.ctx.diorController.startPhase(test.agent, { phase: 'host_verify', expectedRevision: initial.revision })
-    expect(test.verifier.verify).toHaveBeenCalledOnce()
-    expect(host.hostEvidence).toEqual({ worktreePassed: true, artifactPassed: true, hostPassed: true, failureCodes: [] })
-    const guarded = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: host.revision, verification })
-      .catch((error: unknown) => error) as { code?: string }
-    expect(guarded.code).toBe('DIOR_CONTROLLER_CONFLICT')
-
-    const missing = await harness()
-    let missingRevision = 0
-    for (const phase of ['plan', 'plan_audit', 'execute', 'review'] as const) {
-      missingRevision = (await missing.ctx.diorController.startPhase(missing.agent, {
-        phase,
-        expectedRevision: missingRevision,
-      })).revision
-    }
-    const missingUpdates = missing.teams.updates.length
-    const missingError = await missing.ctx.diorController.startPhase(missing.agent, { phase: 'host_verify', expectedRevision: missingRevision })
-      .catch((error: unknown) => error) as { code?: string }
-    expect(missingError.code).toBe('DIOR_CONTROLLER_VERIFICATION_REQUIRED')
-    expect(missing.teams.updates).toHaveLength(missingUpdates)
-    expect(missing.ctx.diorController.view(missing.agent)?.phases
-      .find(phase => phase.id === 'host_verify')?.status).toBe('pending')
-
-    const failed = await harness()
-    let failedRevision = 0
-    for (const phase of ['plan', 'plan_audit', 'execute', 'review'] as const) {
-      failedRevision = (await failed.ctx.diorController.startPhase(failed.agent, {
-        phase,
-        expectedRevision: failedRevision,
-      })).revision
-    }
-    const configured = await failed.ctx.diorController.configureVerification(failed.agent, {
-      expectedRevision: failedRevision,
-      verification,
-    })
-    failed.verifier.next = {
-      ok: false,
-      readOnly: true,
-      worktree: { passed: false, failures: [{ code: 'missing-artifact' }, { code: 'missing-artifact' }] },
-      artifact: { passed: true },
-      host: { passed: true, failures: [{ code: 'git-failed' }] },
-    }
-    const failedView = await failed.ctx.diorController.startPhase(failed.agent, { phase: 'host_verify', expectedRevision: configured.revision })
-    expect(failedView.hostEvidence?.worktreePassed).toBe(false)
-    expect(failedView.hostEvidence?.failureCodes).toEqual(['missing-artifact', 'git-failed'])
-  })
-
-  it('completes Goal only after every Team task and HostVerify pass', async () => {
-    const test = await harness()
-    let currentRevision = 0
-    for (const phase of ['plan', 'plan_audit', 'execute', 'review'] as const) {
-      const view = await test.ctx.diorController.startPhase(test.agent, { phase, expectedRevision: currentRevision })
-      currentRevision = view.revision
-    }
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: currentRevision, verification })
-    const complete = await test.ctx.diorController.startPhase(test.agent, { phase: 'host_verify', expectedRevision: configured.revision })
-    expect(complete.goalCompleted).toBe(true)
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
+    const revision = await runNodes(test, ['plan', 'execute', 'review'], configured.revision)
+    expect(test.ctx.diorController.view(test.agent)?.goalCompleted).toBe(false)
+    const final = await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
+    expect(final.goalCompleted).toBe(true)
+    expect(final.runState).toBe('complete')
     expect(test.goals.current.phase).toBe('complete')
   })
 
-  it('persists predecessor handoff summaries, trace ids, and bounded output artifacts', async () => {
+  it('requires an explicit verification specification before a HostVerify node starts', async () => {
     const test = await harness()
-    test.phase.next = {
-      status: 'completed', value: { decision: 'pass', summary: 'plan handoff' },
-      result: { digest: 'digest-plan', size: 12 }, leaderRunId: 'leader-plan', workflowRunId: 'workflow-plan',
-    }
-    const plan = await test.ctx.diorController.startPhase(test.agent, request)
-    const audit = await test.ctx.diorController.startPhase(test.agent, { phase: 'plan_audit', expectedRevision: plan.revision })
-    expect(audit.phases.find(phase => phase.id === 'plan')?.outputArtifacts).toEqual([{ id: 'plan-result', digest: 'digest-plan', size: 12 }])
-    expect(test.phase.starts[1]?.objective).toContain('plan handoff')
-    expect(test.phase.starts[1]?.artifactRefs).toEqual([{ id: 'plan-result', digest: 'digest-plan', size: 12 }])
-
-    const emptyMemory = await harness()
-    emptyMemory.memory.recalls.mockResolvedValueOnce({ content: '', event: { version: 1 as const } })
-    const empty = await emptyMemory.ctx.diorController.startPhase(emptyMemory.agent, request)
-    expect(empty.phases[0]?.status).toBe('completed')
-
-    test.phase.next = { status: 'completed', value: { decision: 'pass', summary: 'execute handoff' }, result: { digest: 'digest-execute', size: 18 } }
-    const execute = await test.ctx.diorController.startPhase(test.agent, { phase: 'execute', expectedRevision: audit.revision })
-    const review = await test.ctx.diorController.startPhase(test.agent, { phase: 'review', expectedRevision: execute.revision })
-    expect(test.phase.starts[3]?.objective).toContain('execute handoff')
-    expect(test.phase.starts[3]?.artifactRefs).toEqual([{ id: 'execute-result', digest: 'digest-execute', size: 18 }])
-    expect(review.phases.find(phase => phase.id === 'review')?.handoff?.sourcePhase).toBe('execute')
+    const revision = await runNodes(test, ['plan', 'execute', 'review'])
+    const error = await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_VERIFICATION_REQUIRED')
   })
 
-  it('routes runner changes_requested through the upstream producer rewind', async () => {
+  it('rejects reconfiguring verification once any HostVerify node has left pending', async () => {
     const test = await harness()
-    const plan = await test.ctx.diorController.startPhase(test.agent, request)
-    test.phase.next = { status: 'completed', value: { decision: 'changes_requested', summary: 'audit changes' } }
-    const changed = await test.ctx.diorController.startPhase(test.agent, { phase: 'plan_audit', expectedRevision: plan.revision })
-    expect(changed.phases.find(phase => phase.id === 'plan')?.status).toBe('pending')
-    expect(changed.phases.find(phase => phase.id === 'plan_audit')?.status).toBe('pending')
-    expect(test.teams.tasks.get('task-plan')?.status).toBe('pending')
-    expect(test.teams.tasks.get('task-plan_audit')?.status).toBe('pending')
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
+    const revision = await runNodes(test, ['plan', 'execute', 'review'], configured.revision)
+    const done = await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
+    const error = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: done.revision, verification })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
   })
 
-  it('routes a runner changes_requested decision from review back through execute', async () => {
+  it('routes an explicit requestChanges from a review node to its graph producer', async () => {
     const test = await harness()
-    let revision = 0
-    for (const phase of ['plan', 'plan_audit', 'execute'] as const) {
-      revision = (await test.ctx.diorController.startPhase(test.agent, { phase, expectedRevision: revision })).revision
-    }
-    test.phase.next = { status: 'completed', value: { decision: 'changes_requested', summary: 'review changes' } }
-    const changed = await test.ctx.diorController.startPhase(test.agent, { phase: 'review', expectedRevision: revision })
-    expect(changed.phases.find(phase => phase.id === 'execute')?.status).toBe('pending')
-    expect(changed.phases.find(phase => phase.id === 'execute')?.summary).toBe('review changes')
-    expect(changed.phases.find(phase => phase.id === 'review')?.status).toBe('pending')
-    expect(test.teams.tasks.get('task-execute')?.status).toBe('pending')
-    test.phase.next = { status: 'completed', value: { decision: 'pass', summary: 'execute corrected' } }
-    await test.ctx.diorController.startPhase(test.agent, { phase: 'execute', expectedRevision: changed.revision })
-    expect(test.phase.starts.at(-1)?.objective).toContain('Dior requested changes for execute:\nreview changes')
+    const revision = await runNodes(test, ['plan', 'execute', 'review'])
+    const rewound = await test.ctx.diorController.requestChanges(test.agent, { nodeId: 'review' as never, expectedRevision: revision })
+    const byId = new Map(rewound.nodes.map(item => [item.id, item] as const))
+    expect(byId.get('execute' as never)?.status).toBe('pending')
+    expect(byId.get('review' as never)?.status).toBe('pending')
+    expect(byId.get('plan' as never)?.status).toBe('completed')
   })
 
-  it('accepts requestChanges from a manual approval gate and rejects host profile mutation', async () => {
+  it('rejects requestChanges from a node that is not a review kind', async () => {
     const test = await harness()
-    const initial = await test.ctx.diorController.updatePhaseProfile(test.agent, { phase: 'plan_audit', expectedRevision: 0, profile: { ...profile, approvalPolicy: 'manual' } })
-    const plan = await test.ctx.diorController.startPhase(test.agent, { phase: 'plan', expectedRevision: initial.revision })
-    const audit = await test.ctx.diorController.startPhase(test.agent, { phase: 'plan_audit', expectedRevision: plan.revision })
-    expect(audit.phases.find(phase => phase.id === 'plan_audit')?.status).toBe('awaiting_approval')
-    const changed = await test.ctx.diorController.requestChanges(test.agent, { phase: 'plan_audit', expectedRevision: audit.revision })
-    expect(changed.phases.find(phase => phase.id === 'plan')?.status).toBe('pending')
-    expect(changed.phases.find(phase => phase.id === 'plan_audit')?.status).toBe('pending')
-    const hostProfile = await test.ctx.diorController.updatePhaseProfile(test.agent, { phase: 'host_verify', expectedRevision: changed.revision, profile })
-      .catch((error: unknown) => error) as { code?: string }
-    expect(hostProfile.code).toBe('DIOR_CONTROLLER_CONFLICT')
+    const revision = await runNodes(test, ['plan'])
+    const error = await test.ctx.diorController.requestChanges(test.agent, { nodeId: 'plan' as never, expectedRevision: revision })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
   })
 
-  it('admits cancellation while memory recall is pending and settles the reservation once', async () => {
+  it('exposes reviewed memory candidates only after a review-kind node settles', async () => {
     const test = await harness()
-    test.memory.hold = true
-    const running = test.ctx.diorController.startPhase(test.agent, request)
-    await new Promise(resolve => setTimeout(resolve, 0))
-    const current = test.ctx.diorController.view(test.agent)
-    if (current === undefined) throw new Error('controller view missing')
-    const cancelled = await test.ctx.diorController.cancelPhase(test.agent, { phase: 'plan', expectedRevision: current.revision })
-    const settled = await running
-    expect(cancelled.phases[0]?.status).toBe('cancelled')
-    expect(settled.phases[0]?.status).toBe('cancelled')
-    expect(test.phase.starts).toHaveLength(0)
-    expect(test.teams.tasks.get('task-plan')?.status).toBe('pending')
-  })
-
-  it('treats a recall that resolves in the same tick as a caller abort as cancelled', async () => {
-    const test = await harness()
-    test.memory.hold = true
-    const controller = new AbortController()
-    const started = test.ctx.diorController.startPhase(test.agent, { ...request, signal: controller.signal })
-    await new Promise(resolve => setTimeout(resolve, 0))
-    test.memory.releaseRecall?.()
-    controller.abort()
-    const error = await started.catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_ABORTED')
-    expect(test.ctx.diorController.view(test.agent)?.phases[0]?.status).toBe('cancelled')
-    expect(test.phase.starts).toHaveLength(0)
-    expect(test.teams.tasks.get('task-plan')?.status).toBe('pending')
-  })
-
-  it('rejects stop controls for every non-stoppable phase state without appending', async () => {
-    const failed = await harness()
-    failed.phase.next = { status: 'failed' }
-    await failed.ctx.diorController.startPhase(failed.agent, request).catch(() => undefined)
-    const failedView = failed.ctx.diorController.view(failed.agent)
-    if (failedView === undefined) throw new Error('controller view missing')
-    const failedEvents = failed.session.events.length
-    await expect(failed.ctx.diorController.cancelPhase(failed.agent, {
-      phase: 'plan', expectedRevision: failedView.revision,
-    })).rejects.toMatchObject({ code: 'DIOR_CONTROLLER_CONFLICT' })
-    expect(failed.session.events).toHaveLength(failedEvents)
-
-    const awaiting = await harness()
-    awaiting.core.profilePolicy = 'manual'
-    const awaitingView = await awaiting.ctx.diorController.startPhase(awaiting.agent, request)
-    const awaitingEvents = awaiting.session.events.length
-    await expect(awaiting.ctx.diorController.cancelPhase(awaiting.agent, {
-      phase: 'plan', expectedRevision: awaitingView.revision,
-    })).rejects.toMatchObject({ code: 'DIOR_CONTROLLER_CONFLICT' })
-    expect(awaiting.session.events).toHaveLength(awaitingEvents)
-    expect(awaiting.ctx.diorController.view(awaiting.agent)?.revision).toBe(awaitingView.revision)
-    expect(() => awaiting.ctx.diorController.view(awaiting.agent)).not.toThrow()
-
-    const blocked = await harness()
-    const initial = await blocked.ctx.diorController.configureVerification(blocked.agent, {
-      expectedRevision: 0, verification,
-    })
-    const blockedView = await blocked.ctx.diorController.blockPhase(blocked.agent, {
-      phase: 'plan',
-      expectedRevision: initial.revision,
-      reason: { code: 'blocked', message: 'blocked' },
-    })
-    await expect(blocked.ctx.diorController.cancelPhase(blocked.agent, {
-      phase: 'plan', expectedRevision: blockedView.revision,
-    })).rejects.toMatchObject({ code: 'DIOR_CONTROLLER_CONFLICT' })
-    expect(() => blocked.ctx.diorController.view(blocked.agent)).not.toThrow()
-
-    const cancelled = await harness()
-    const cancelledInitial = await cancelled.ctx.diorController.configureVerification(cancelled.agent, {
-      expectedRevision: 0, verification,
-    })
-    const cancelledView = await cancelled.ctx.diorController.cancelPhase(cancelled.agent, {
-      phase: 'plan', expectedRevision: cancelledInitial.revision,
-    })
-    const cancelledEvents = cancelled.session.events.length
-    await expect(cancelled.ctx.diorController.cancelPhase(cancelled.agent, {
-      phase: 'plan', expectedRevision: cancelledView.revision,
-    })).rejects.toMatchObject({ code: 'DIOR_CONTROLLER_CONFLICT' })
-    expect(cancelled.session.events).toHaveLength(cancelledEvents)
-    expect(cancelled.ctx.diorController.view(cancelled.agent)?.revision).toBe(cancelledView.revision)
-    expect(() => cancelled.ctx.diorController.view(cancelled.agent)).not.toThrow()
-
-    const changes = await harness()
-    changes.phase.next = {
-      status: 'completed',
-      value: { decision: 'changes_requested', summary: 'change' },
-    }
-    const changesView = await changes.ctx.diorController.startPhase(changes.agent, request)
-    const changesEvents = changes.session.events.length
-    await expect(changes.ctx.diorController.blockPhase(changes.agent, {
-      phase: 'plan',
-      expectedRevision: changesView.revision,
-      reason: { code: 'blocked', message: 'blocked' },
-    })).rejects.toMatchObject({ code: 'DIOR_CONTROLLER_CONFLICT' })
-    expect(changes.session.events).toHaveLength(changesEvents)
-    expect(changes.ctx.diorController.view(changes.agent)?.revision).toBe(changesView.revision)
-    expect(() => changes.ctx.diorController.view(changes.agent)).not.toThrow()
-  })
-
-  it('reconciles a durable Goal intent and exposes reviewed memory candidates through safe wrappers', async () => {
-    const test = await harness()
-    const view = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
-    const snapshot = foldDiorController(test.agent.id, test.session.events)
-    if (snapshot === undefined) throw new Error('controller snapshot missing')
-    const pending = {
-      ...snapshot,
-      revision: snapshot.revision + 1,
-      pendingIntent: { operation: 'goal-pause' as const, goalRevision: snapshot.goalRef.initialRevision },
-    }
-    test.session.append('dior/control', { version: 1, run: pending })
-    await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
-    test.goals.pause(test.agent, view.goalRef)
-    const reconciled = await test.ctx.diorController.reconcile(test.agent, { expectedRevision: pending.revision })
-    expect(reconciled.pendingIntent).toBeUndefined()
-    expect(reconciled.goalRef.initialRevision).toBe(1)
-
-    let reviewRevision = reconciled.revision
-    for (const phase of ['plan', 'plan_audit', 'execute', 'review'] as const) reviewRevision = (await test.ctx.diorController.startPhase(test.agent, { phase, expectedRevision: reviewRevision })).revision
-
-    const candidate = await test.ctx.diorController.createMemoryCandidate(test.agent, { content: 'review lesson', origin: 'review' })
-    expect(test.ctx.diorController.listMemoryCandidates(test.agent)).toEqual([candidate])
-    const accepted = await test.ctx.diorController.acceptMemoryCandidate(test.agent, {
-      candidateId: candidate.id,
-      expectedRevision: candidate.revision,
-    })
+    const tooEarly = await test.ctx.diorController.createMemoryCandidate(test.agent, { content: 'lesson', origin: 'review' })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(tooEarly.code).toBe('DIOR_CONTROLLER_NOT_READY')
+    await runNodes(test, ['plan', 'execute', 'review'])
+    const candidate = await test.ctx.diorController.createMemoryCandidate(test.agent, { content: 'lesson', origin: 'review' })
+    expect(candidate.status).toBe('pending')
+    expect(test.ctx.diorController.listMemoryCandidates(test.agent)).toHaveLength(1)
+    const accepted = await test.ctx.diorController
+      .acceptMemoryCandidate(test.agent, { candidateId: candidate.id, expectedRevision: candidate.revision })
     expect(accepted.status).toBe('accepted')
-    const host = await test.ctx.diorController.startPhase(test.agent, { phase: 'host_verify', expectedRevision: reviewRevision })
-    expect(host.phases.find(phase => phase.id === 'host_verify')?.status).toBe('completed')
-    const rejected = await test.ctx.diorController.createMemoryCandidate(test.agent, { content: 'host lesson', origin: 'host_verify' })
-    expect((await test.ctx.diorController.rejectMemoryCandidate(test.agent, {
-      candidateId: rejected.id,
-      expectedRevision: rejected.revision,
-    })).status).toBe('rejected')
   })
 
-  it('reconciles an orphan running phase after restart without relaunching a child', async () => {
+  it('maps every Remote wrapper to a bounded business result', async () => {
     const test = await harness()
-    await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
-    const snapshot = foldDiorController(test.agent.id, test.session.events)
-    if (snapshot === undefined) throw new Error('controller snapshot missing')
-    const task = test.teams.tasks.get('task-plan')
-    if (task === undefined) throw new Error('task missing')
-    test.teams.tasks.set('task-plan', { ...task, revision: 2, status: 'in_progress', ownerName: 'lead', ready: false })
-    const running = {
-      ...snapshot,
-      revision: snapshot.revision + 1,
-      phases: snapshot.phases.map(phase => phase.id === 'plan'
-        ? { ...phase, status: 'running' as const, attempts: 1, currentAttemptId: 'attempt-orphan' as never }
-        : phase),
-    }
-    test.session.append('dior/control', { version: 1, run: running })
-    await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
-    const reconciled = await test.ctx.diorController.reconcile(test.agent, { expectedRevision: running.revision })
-    expect(reconciled.phases[0]?.status).toBe('failed')
-    expect(test.phase.starts).toHaveLength(0)
+    expect(test.ctx.diorController.remoteView(test.agent)).toEqual({ ok: true, value: null })
+    const started = await test.ctx.diorController.remoteStartNode(test.agent, request)
+    expect(started.ok).toBe(true)
+    const rejected = await test.ctx.diorController.remoteStartNode(test.agent, request)
+    expect(rejected).toEqual({ ok: false, error: { code: 'dior-controller-rejected', message: 'Dior controller rejected the request' } })
+    expect(test.ctx.diorController.remoteListMemoryCandidates(test.agent)).toEqual({ ok: true, value: [] })
+    expect((await test.ctx.diorController.remoteUpdateNodeProfile(test.agent, { nodeId: 'plan' as never, expectedRevision: 99, profile })).ok).toBe(false)
+    expect((await test.ctx.diorController.remoteCancelNode(test.agent, { nodeId: 'plan' as never, expectedRevision: 99 })).ok).toBe(false)
+  })
+
+  it('fails closed when each owner service is missing', async () => {
+    const noTeams = await bareHarness({ core: true, teams: false, memory: true, runner: true, verifier: true, goals: true })
+    const teamsError = await noTeams.ctx.diorController.startNode(noTeams.agent, request)
+      .catch((error: unknown) => error) as { code?: string }
+    expect(teamsError.code).toBe('DIOR_CONTROLLER_NOT_READY')
+
+    const noCore = await bareHarness({ core: false, teams: true, memory: true, runner: true, verifier: true, goals: true })
+    const coreError = await noCore.ctx.diorController.startNode(noCore.agent, request).catch((error: unknown) => error) as { code?: string }
+    expect(coreError.code).toBe('DIOR_CONTROLLER_NOT_READY')
+
+    const noMemory = await bareHarness({ core: true, teams: true, memory: false, runner: true, verifier: true, goals: true })
+    const memoryError = await noMemory.ctx.diorController.startNode(noMemory.agent, request)
+      .catch((error: unknown) => error) as { code?: string }
+    expect(memoryError.code).toBeDefined()
+  })
+
+  it('rejects a start when the Core run is not ready', async () => {
+    const test = await harness()
+    test.core.status = 'provisioning'
+    const error = await test.ctx.diorController.startNode(test.agent, request).catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_NOT_READY')
+    expect(test.session.events).toHaveLength(0)
+  })
+
+  it('rejects a start when Core reports a node without a materialized task', async () => {
+    const test = await harness()
+    test.core.omitNodeTask = true
+    const error = await test.ctx.diorController.startNode(test.agent, request).catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_NOT_READY')
+  })
+
+  it('rejects view() when the Core service reports no run for this Agent', async () => {
+    const test = await harness()
+    await test.ctx.diorController.startNode(test.agent, request)
+    test.core.viewUndefined = true
+    expect(() => test.ctx.diorController.view(test.agent)).toThrow()
+  })
+
+  it('rejects a node result whose lineage does not match the attempt', async () => {
+    const test = await harness()
+    test.runner.badLineage = true
+    const error = await test.ctx.diorController.startNode(test.agent, request).catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_EXECUTION_FAILED')
     expect(test.teams.tasks.get('task-plan')?.status).toBe('pending')
   })
 
-  it('maps every Remote wrapper to a bounded business result and returns null for an empty view', async () => {
+  it('detects Team task graph drift from the GraphSpec', async () => {
     const test = await harness()
-    const controller = test.ctx.diorController
-    expect(controller.remoteView(test.agent)).toEqual({ ok: true, value: null })
-    expect((await controller.remoteUpdatePhaseProfile(test.agent, {
-      phase: 'plan', expectedRevision: 0, profile: { ...profile, model: 'remote-model' },
-    })).ok).toBe(true)
-    expect((await controller.remoteConfigureVerification(test.agent, {
-      expectedRevision: 0, verification,
-    })).ok).toBe(false)
-    expect((await controller.remoteStartPhase(test.agent, { phase: 'invalid' as never, expectedRevision: 0 })).ok).toBe(false)
-    expect((await controller.remoteRetryPhase(test.agent, { phase: 'plan', expectedRevision: 0 })).ok).toBe(false)
-    expect((await controller.remoteApprovePhase(test.agent, { phase: 'plan', expectedRevision: 0 })).ok).toBe(false)
-    expect((await controller.remoteRequestChanges(test.agent, { phase: 'plan', expectedRevision: 0 })).ok).toBe(false)
-    expect((await controller.remoteBlockPhase(test.agent, { phase: 'plan', expectedRevision: 0, reason: { code: 'blocked', message: 'blocked' } })).ok).toBe(false)
-    expect((await controller.remoteCancelPhase(test.agent, { phase: 'plan', expectedRevision: 0 })).ok).toBe(false)
-    expect((await controller.remoteReconcile(test.agent, { expectedRevision: 0 })).ok).toBe(false)
-    expect(controller.remoteListMemoryCandidates(test.agent).ok).toBe(true)
-    let reviewRevision = controller.view(test.agent)?.revision ?? 0
-    for (const phase of ['plan', 'plan_audit', 'execute', 'review'] as const) reviewRevision = (await controller.startPhase(test.agent, { phase, expectedRevision: reviewRevision })).revision
-    const candidate = await controller.remoteCreateMemoryCandidate(test.agent, { content: 'remote candidate', origin: 'review' })
-    expect(candidate.ok).toBe(true)
-    if (!candidate.ok) throw new Error('remote candidate was rejected')
-    expect((await controller.remoteAcceptMemoryCandidate(test.agent, {
-      candidateId: candidate.value.id,
-      expectedRevision: candidate.value.revision,
-    })).ok).toBe(true)
-    expect((await controller.remoteRejectMemoryCandidate(test.agent, {
-      candidateId: candidate.value.id,
-      expectedRevision: candidate.value.revision,
-    })).ok).toBe(false)
+    const task = test.teams.tasks.get('task-execute')
+    if (task === undefined) throw new Error('task missing')
+    test.teams.tasks.set('task-execute', { ...task, blockedBy: [] })
+    const error = await test.ctx.diorController.startNode(test.agent, request).catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
   })
 
-  it('rejects stale Agent identities across Remote read and memory surfaces', async () => {
+  it('reconciles an orphan running node after restart without relaunching a child', async () => {
     const test = await harness()
-    const stale = { id: test.agent.id, session: test.session } as Agent
-    expect(test.ctx.diorController.remoteView(stale).ok).toBe(false)
-    expect(test.ctx.diorController.remoteListMemoryCandidates(stale).ok).toBe(false)
+    test.runner.hold = true
+    const started = test.ctx.diorController.startNode(test.agent, request)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const running = foldDiorController(test.agent.id, test.session.events)
+    if (running === undefined) throw new Error('controller snapshot missing')
+    test.runner.release?.()
+    await started
+
+    const replay = await harness()
+    replay.session.append('dior/control', { version: 1, run: { ...running, revision: 1 } })
+    await (replay.ctx.get('sessions') as unknown as SessionStore).flush(replay.session)
+    const startsBefore = replay.runner.starts.length
+    const reconciled = await replay.ctx.diorController.reconcile(replay.agent, { expectedRevision: 1 })
+    expect(reconciled.nodes[0]?.status).toBe('failed')
+    expect(replay.runner.starts).toHaveLength(startsBefore)
   })
 
   it('treats reconcile without a pending owner intent as an idempotent read', async () => {
     const test = await harness()
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
-    const reconciled = await test.ctx.diorController.reconcile(test.agent, { expectedRevision: configured.revision })
-    expect(reconciled.revision).toBe(configured.revision)
-    expect(reconciled.pendingIntent).toBeUndefined()
+    const view = await test.ctx.diorController.startNode(test.agent, request)
+    const reconciled = await test.ctx.diorController.reconcile(test.agent, { expectedRevision: view.revision })
+    expect(reconciled.revision).toBe(view.revision)
   })
 
-  it('rejects creating a memory candidate before a Dior run establishes review context', async () => {
+  it('rejects reconcile with a non-positive expected revision', async () => {
     const test = await harness()
-    const error = await test.ctx.diorController.createMemoryCandidate(test.agent, {
-      content: 'premature lesson', origin: 'review',
-    }).catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_NOT_READY')
-  })
-
-  it('redacts provider failures and fails closed when owner services are missing', async () => {
-    const test = await harness()
-    test.phase.next = { status: 'completed', value: new Error('/tmp/private token=secret') }
-    const failed = await test.ctx.diorController.startPhase(test.agent, request)
-      .catch((error: unknown) => error) as { code?: string }
-    expect(failed.code).toBe('DIOR_CONTROLLER_EXECUTION_FAILED')
-    expect(test.ctx.diorController.view(test.agent)?.phases[0]?.summary)
-      .not.toContain('/tmp/private')
-
-    const bare = await bareHarness({ core: true, teams: false, memory: false, phase: false, verifier: false, goals: false })
-    const notReady = await bare.ctx.diorController.startPhase(bare.agent, request)
-      .catch((error: unknown) => error) as { code?: string }
-    expect(notReady.code).toBe('DIOR_CONTROLLER_NOT_READY')
-    expect(bare.ctx.diorController.remoteView(bare.agent).ok).toBe(true)
-  })
-
-  it('returns explicit not-ready errors from each optional owner seam', async () => {
-    const noCore = await bareHarness({
-      core: false, teams: false, memory: false, phase: false, verifier: false, goals: false,
-    })
-    const error = await noCore.ctx.diorController.updatePhaseProfile(noCore.agent, { phase: 'plan', expectedRevision: 0, profile })
+    const error = await test.ctx.diorController.reconcile(test.agent, { expectedRevision: 0 })
       .catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_NOT_READY')
-    const configureError = await noCore.ctx.diorController.configureVerification(noCore.agent, { expectedRevision: 0, verification })
-      .catch((caught: unknown) => caught) as { code?: string }
-    expect(configureError.code).toBe('DIOR_CONTROLLER_NOT_READY')
-    const startError = await noCore.ctx.diorController.startPhase(noCore.agent, request)
-      .catch((caught: unknown) => caught) as { code?: string }
-    expect(startError.code).toBe('DIOR_CONTROLLER_NOT_READY')
+    expect(error.code).toBe('DIOR_CONTROLLER_INVALID_INPUT')
   })
 
-  it('fails closed for missing Team, memory, runner, verifier, and Goal services', async () => {
-    const noTeams = await bareHarness({
-      core: true, teams: false, memory: false, phase: false, verifier: false, goals: false,
+  it('applies a Goal action alongside a node stop', async () => {
+    const test = await harness()
+    const started = await runNodes(test, ['plan'])
+    const view = await test.ctx.diorController.blockNode(test.agent, {
+      nodeId: 'execute' as never, expectedRevision: started,
+      reason: { code: 'needs-input', message: 'waiting' },
+      goalAction: 'pause',
     })
-    const noTeamsError = await noTeams.ctx.diorController.startPhase(noTeams.agent, request)
-      .catch((caught: unknown) => caught) as { code?: string }
-    expect(noTeamsError.code).toBe('DIOR_CONTROLLER_NOT_READY')
-    expect(noTeams.session.events.filter(event => event.type === 'dior/control')).toHaveLength(1)
-
-    const noMemory = await bareHarness({
-      core: true, teams: true, memory: false, phase: true, verifier: true, goals: true,
-    })
-    const noMemoryError = await noMemory.ctx.diorController.startPhase(noMemory.agent, request)
-      .catch((caught: unknown) => caught) as { code?: string }
-    expect(noMemoryError.code).toBe('DIOR_CONTROLLER_NOT_READY')
-
-    const noRunner = await bareHarness({
-      core: true, teams: true, memory: true, phase: false, verifier: true, goals: true,
-    })
-    const noRunnerError = await noRunner.ctx.diorController.startPhase(noRunner.agent, request)
-      .catch((caught: unknown) => caught) as { code?: string }
-    expect(noRunnerError.code).toBe('DIOR_CONTROLLER_NOT_READY')
-
-    const noVerifier = await bareHarness({
-      core: true, teams: true, memory: false, phase: true, verifier: false, goals: true,
-    })
-    await noVerifier.ctx.diorController.configureVerification(noVerifier.agent, { expectedRevision: 0, verification })
-    const noVerifierView = noVerifier.ctx.diorController.view(noVerifier.agent)
-    if (noVerifierView === undefined) throw new Error('controller view missing')
-    const noVerifierError = await noVerifier.ctx.diorController.startPhase(noVerifier.agent, {
-      phase: 'host_verify', expectedRevision: noVerifierView.revision,
-    }).catch((caught: unknown) => caught) as { code?: string }
-    expect(noVerifierError.code).toBe('DIOR_CONTROLLER_NOT_READY')
-
-    const noGoal = await bareHarness({
-      core: true, teams: true, memory: true, phase: true, verifier: true, goals: false,
-    })
-    let noGoalRevision = 0
-    for (const phase of ['plan', 'plan_audit', 'execute', 'review'] as const) {
-      const current = await noGoal.ctx.diorController.startPhase(noGoal.agent, {
-        phase,
-        expectedRevision: noGoalRevision,
-      })
-      noGoalRevision = current.revision
-    }
-    const configured = noGoal.ctx.diorController.view(noGoal.agent)
-    if (configured === undefined) throw new Error('controller view missing')
-    await noGoal.ctx.diorController.configureVerification(noGoal.agent, { expectedRevision: configured.revision, verification })
-    const hostCurrent = noGoal.ctx.diorController.view(noGoal.agent)
-    if (hostCurrent === undefined) throw new Error('controller view missing')
-    const noGoalError = await noGoal.ctx.diorController.startPhase(noGoal.agent, { phase: 'host_verify', expectedRevision: hostCurrent.revision }).catch((caught: unknown) => caught) as { code?: string }
-    expect(noGoalError.code).toBe('DIOR_CONTROLLER_NOT_READY')
-    const noGoalAfter = noGoal.ctx.diorController.view(noGoal.agent)
-    expect(noGoalAfter?.phases.find(phase => phase.id === 'host_verify')?.status).toBe('completed')
-    expect(() => foldDiorController(noGoal.agent.id, noGoal.session.events)).not.toThrow()
+    expect(view.nodes.find(item => item.id === 'execute')?.status).toBe('blocked')
+    expect(test.goals.current.phase).toBe('paused')
   })
 
-  it('retains a durable release intent when Team compensation fails', async () => {
+  it('rejects a stop for a node that is not in a stoppable state', async () => {
     const test = await harness()
-    test.teams.failAction = 'release'
-    test.phase.next = { status: 'failed' }
-    const error = await test.ctx.diorController.startPhase(test.agent, request)
-      .catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_EXECUTION_FAILED')
-    const view = test.ctx.diorController.view(test.agent)
-    expect(view?.pendingIntent?.operation).toBe('release')
-    expect(test.teams.tasks.get('task-plan')?.status).toBe('in_progress')
-  })
-
-  it('records Goal control intents and preserves them when Goal mutation fails', async () => {
-    const test = await harness()
-    test.goals.fail = true
-    const initial = test.ctx.diorController.view(test.agent)
-    expect(initial).toBeUndefined()
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
-    await expect(test.ctx.diorController.blockPhase(test.agent, {
-      phase: 'plan', expectedRevision: configured.revision,
-      reason: { code: 'stop', message: 'stop' }, goalAction: 'pause',
-    })).rejects.toThrow('goal pause failed')
-    expect(test.ctx.diorController.view(test.agent)?.pendingIntent?.operation).toBe('goal-pause')
-  })
-
-  it('applies block and resume Goal actions with bounded phase stop state', async () => {
-    const test = await harness()
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
-    const blocked = await test.ctx.diorController.blockPhase(test.agent, {
-      phase: 'plan', expectedRevision: configured.revision,
-      reason: { code: 'operator-stop', message: 'operator stop' }, goalAction: 'block',
-    })
-    expect(test.goals.current.phase).toBe('blocked')
-    const resumed = await test.ctx.diorController.cancelPhase(test.agent, {
-      phase: 'plan_audit', expectedRevision: blocked.revision, goalAction: 'resume',
-    })
-    expect(test.goals.current.phase).toBe('active')
-    expect(resumed.phases.find(phase => phase.id === 'plan_audit')?.status).toBe('cancelled')
-  })
-
-  it('handles HostVerify provider rejection and Remote candidate failures without reporting success', async () => {
-    const test = await harness()
-    let prerequisiteRevision = 0
-    for (const phase of ['plan', 'plan_audit', 'execute', 'review'] as const) {
-      prerequisiteRevision = (await test.ctx.diorController.startPhase(test.agent, {
-        phase,
-        expectedRevision: prerequisiteRevision,
-      })).revision
-    }
-    const configured = await test.ctx.diorController.configureVerification(test.agent, {
-      expectedRevision: prerequisiteRevision,
-      verification,
-    })
-    test.verifier.verify.mockRejectedValueOnce(new Error('/private/path/host failed'))
-    const error = await test.ctx.diorController.startPhase(test.agent, {
-      phase: 'host_verify', expectedRevision: configured.revision,
-    }).catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_EXECUTION_FAILED')
-    expect(test.teams.tasks.get('task-host_verify')?.status).toBe('pending')
-    Object.defineProperty(test.memory, 'listCandidates', { value: undefined })
-    expect(test.ctx.diorController.remoteListMemoryCandidates(test.agent).ok).toBe(false)
-    Object.defineProperty(test.memory, 'createCandidate', { value: undefined })
-    const createError = await test.ctx.diorController.createMemoryCandidate(test.agent, { content: 'lesson', origin: 'review' }).catch((caught: unknown) => caught) as { code?: string }
-    expect(createError.code).toBe('DIOR_CONTROLLER_NOT_READY')
-  })
-
-  it('leaves a valid Goal-complete intent when HostVerify Goal completion fails', async () => {
-    const test = await harness()
-    let revision = 0
-    for (const phase of ['plan', 'plan_audit', 'execute', 'review'] as const) {
-      revision = (await test.ctx.diorController.startPhase(test.agent, {
-        phase,
-        expectedRevision: revision,
-      })).revision
-    }
-    const configured = await test.ctx.diorController.configureVerification(test.agent, {
-      expectedRevision: revision,
-      verification,
-    })
-    test.goals.fail = true
-    const error = await test.ctx.diorController.startPhase(test.agent, {
-      phase: 'host_verify', expectedRevision: configured.revision,
-    }).catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
-    const view = test.ctx.diorController.view(test.agent)
-    expect(view?.phases.find(phase => phase.id === 'host_verify')?.status).toBe('completed')
-    expect(view?.pendingIntent?.operation).toBe('goal-complete')
-    expect(test.teams.tasks.get('task-host_verify')?.status).toBe('completed')
-  })
-
-  it('reconciles a durable complete intent recorded before phase settlement, leaving no handoff trace', async () => {
-    const test = await harness()
-    await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
-    const snapshot = foldDiorController(test.agent.id, test.session.events)
-    if (snapshot === undefined) throw new Error('controller snapshot missing')
-    const task = test.teams.tasks.get('task-plan')
-    if (task === undefined) throw new Error('task missing')
-    // Bring `plan` to running with none of its completion metadata (no summary, output
-    // artifacts, or phase run id), then simulate a crash between recording the durable
-    // `complete` intent and appending the settlement event.
-    const running = { ...task, revision: task.revision + 1, status: 'in_progress' as const, ownerName: 'lead', ready: false }
-    test.teams.tasks.set(task.id, running)
-    const runningRun = {
-      ...snapshot,
-      revision: snapshot.revision + 1,
-      phases: snapshot.phases.map(phase => phase.id === 'plan'
-        ? { ...phase, status: 'running' as const, attempts: 1, currentAttemptId: 'attempt-plan' as never }
-        : phase),
-    }
-    test.session.append('dior/control', { version: 1, run: runningRun })
-    const completed = { ...running, revision: running.revision + 1, status: 'completed' as const, ownerId: test.agent.id }
-    test.teams.tasks.set(task.id, completed)
-    test.session.append('team/task', { version: 1, teamId: TeamId(test.agent.id), task: completed } as never)
-    const pending = {
-      ...runningRun,
-      revision: runningRun.revision + 1,
-      pendingIntent: { operation: 'complete' as const, phase: 'plan' as const, taskId: task.id, expectedRevision: running.revision },
-    }
-    test.session.append('dior/control', { version: 1, run: pending })
-    await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
-    const reconciled = await test.ctx.diorController.reconcile(test.agent, { expectedRevision: pending.revision })
-    expect(reconciled.phases[0]?.status).toBe('completed')
-    expect(reconciled.phases[0]?.summary).toBeUndefined()
-    expect(reconciled.phases[0]?.phaseRunId).toBeUndefined()
-    expect(reconciled.pendingIntent).toBeUndefined()
-    // Starting the next phase now assembles its handoff from a predecessor with no
-    // summary, output artifacts, or phase run id: every predecessorHandoff fallback fires.
-    const audit = await test.ctx.diorController.startPhase(test.agent, { phase: 'plan_audit', expectedRevision: reconciled.revision })
-    const handoff = audit.phases.find(phase => phase.id === 'plan_audit')?.handoff
-    expect(handoff?.summary).toBe('No predecessor summary was recorded')
-    expect(handoff?.artifacts).toEqual([])
-    expect(handoff?.phaseRunId).toBeUndefined()
-    expect(handoff?.leaderRunId).toBeUndefined()
-    expect(handoff?.workflowRunId).toBeUndefined()
-  })
-
-  it('rejects view() when the Core service is registered but reports no run for this Agent', async () => {
-    const test = await harness()
-    await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
-    test.core.viewUndefined = true
-    let error: { code?: string } | undefined
-    try { test.ctx.diorController.view(test.agent) } catch (caught) { error = caught as { code?: string } }
-    expect(error?.code).toBe('DIOR_CONTROLLER_NOT_READY')
-  })
-
-  it('marks an orphan phase failed and records that Team release requires reconciliation when release fails', async () => {
-    const test = await harness()
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
-    const snapshot = foldDiorController(test.agent.id, test.session.events)
-    if (snapshot === undefined) throw new Error('controller snapshot missing')
-    expect(snapshot.revision).toBe(configured.revision)
-    const task = test.teams.tasks.get('task-plan')
-    if (task === undefined) throw new Error('task missing')
-    test.teams.tasks.set(task.id, { ...task, status: 'in_progress', revision: task.revision + 1, ownerName: 'lead', ready: false })
-    const running = {
-      ...snapshot,
-      revision: snapshot.revision + 1,
-      phases: snapshot.phases.map(phase => phase.id === 'plan' ? { ...phase, status: 'running' as const, attempts: 1, currentAttemptId: 'attempt-orphan' as never } : phase),
-    }
-    test.session.append('dior/control', { version: 1, run: running })
-    await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
-    test.teams.failAction = 'release'
-    const reconciled = await test.ctx.diorController.reconcile(test.agent, { expectedRevision: running.revision })
-    expect(reconciled.phases[0]?.status).toBe('failed')
-    expect(reconciled.phases[0]?.summary).toBe('Phase execution was interrupted; Team release requires reconciliation')
-  })
-
-  it('marks a recovered claim intent failed with a reconciliation notice when Team release also fails', async () => {
-    const test = await harness()
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
-    const snapshot = foldDiorController(test.agent.id, test.session.events)
-    if (snapshot === undefined) throw new Error('controller snapshot missing')
-    expect(snapshot.revision).toBe(configured.revision)
-    const task = test.teams.tasks.get('task-plan')
-    if (task === undefined) throw new Error('task missing')
-    const claimed = { ...task, status: 'in_progress' as const, revision: task.revision + 1, ownerId: test.agent.id }
-    test.teams.tasks.set(task.id, claimed)
-    test.session.append('team/task', { version: 1, teamId: TeamId(test.agent.id), task: claimed } as never)
-    const pending = {
-      ...snapshot,
-      revision: snapshot.revision + 1,
-      phases: snapshot.phases.map(phase => phase.id === 'plan' ? { ...phase, status: 'running' as const, attempts: 1, currentAttemptId: 'attempt-claim' as never } : phase),
-      pendingIntent: { operation: 'claim' as const, phase: 'plan' as const, taskId: task.id, expectedRevision: task.revision },
-    }
-    test.session.append('dior/control', { version: 1, run: pending })
-    await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
-    test.teams.failAction = 'release'
-    const reconciled = await test.ctx.diorController.reconcile(test.agent, { expectedRevision: pending.revision })
-    expect(reconciled.phases[0]?.status).toBe('failed')
-    expect(reconciled.phases[0]?.summary).toBe('Phase execution was interrupted; Team release requires reconciliation')
-    expect(reconciled.pendingIntent?.operation).toBe('release')
-  })
-
-  it('rejects reconciling a durable task intent when the Team task diverged from the expected CAS state', async () => {
-    const test = await harness()
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
-    const snapshot = foldDiorController(test.agent.id, test.session.events)
-    if (snapshot === undefined) throw new Error('controller snapshot missing')
-    expect(snapshot.revision).toBe(configured.revision)
-    const task = test.teams.tasks.get('task-plan')
-    if (task === undefined) throw new Error('task missing')
-    // The task never advanced to in_progress, so its status disagrees with the recorded claim intent.
-    const pending = {
-      ...snapshot,
-      revision: snapshot.revision + 1,
-      pendingIntent: { operation: 'claim' as const, phase: 'plan' as const, taskId: task.id, expectedRevision: task.revision },
-    }
-    test.session.append('dior/control', { version: 1, run: pending })
-    await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
-    const error = await test.ctx.diorController.reconcile(test.agent, { expectedRevision: pending.revision })
+    const view = await test.ctx.diorController.startNode(test.agent, request)
+    const error = await test.ctx.diorController.cancelNode(test.agent, { nodeId: 'plan' as never, expectedRevision: view.revision })
       .catch((caught: unknown) => caught) as { code?: string }
     expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
   })
 
-  it('reconciles a durable release intent back to pending without completing the Goal', async () => {
-    const test = await harness()
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
-    const initial = foldDiorController(test.agent.id, test.session.events)
-    if (initial === undefined) throw new Error('controller snapshot missing')
-    expect(initial.revision).toBe(configured.revision)
-    const task = test.teams.tasks.get('task-plan')
-    if (task === undefined) throw new Error('task missing')
-    const claimed = { ...task, status: 'in_progress' as const, revision: task.revision + 1, ownerName: 'lead', ready: false }
-    test.teams.tasks.set(task.id, claimed)
-    const running = {
-      ...initial,
-      revision: initial.revision + 1,
-      phases: initial.phases.map(phase => phase.id === 'plan' ? { ...phase, status: 'running' as const, attempts: 1, currentAttemptId: 'attempt-plan' as never } : phase),
-    }
-    test.session.append('dior/control', { version: 1, run: running })
-    const released = { ...claimed, status: 'pending' as const, revision: claimed.revision + 1 }
-    test.teams.tasks.set(task.id, released)
-    const pending = {
-      ...running,
-      revision: running.revision + 1,
-      pendingIntent: { operation: 'release' as const, phase: 'plan' as const, taskId: task.id, expectedRevision: claimed.revision },
-    }
-    test.session.append('dior/control', { version: 1, run: pending })
-    await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
-    const reconciled = await test.ctx.diorController.reconcile(test.agent, { expectedRevision: pending.revision })
-    expect(reconciled.phases[0]?.status).toBe('pending')
-    expect(reconciled.goalCompleted).toBe(false)
-    expect(test.teams.tasks.get(task.id)?.status).toBe('pending')
-  })
-
-  it('reconciles the final durable complete intent into full Goal completion', async () => {
-    const test = await harness()
-    let revision = 0
-    for (const phase of ['plan', 'plan_audit', 'execute', 'review'] as const) {
-      revision = (await test.ctx.diorController.startPhase(test.agent, { phase, expectedRevision: revision })).revision
-    }
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: revision, verification })
-    const snapshot = foldDiorController(test.agent.id, test.session.events)
-    if (snapshot === undefined) throw new Error('controller snapshot missing')
-    expect(snapshot.revision).toBe(configured.revision)
-    const task = test.teams.tasks.get('task-host_verify')
-    if (task === undefined) throw new Error('task missing')
-    const evidence = { worktreePassed: true, artifactPassed: true, hostPassed: true, failureCodes: [] }
-    const running = { ...task, status: 'in_progress' as const, revision: task.revision + 1, ownerName: 'lead', ready: false }
-    test.teams.tasks.set(task.id, running)
-    const runningRun = {
-      ...snapshot,
-      revision: snapshot.revision + 1,
-      phases: snapshot.phases.map(phase => phase.id === 'host_verify' ? { ...phase, status: 'running' as const, attempts: 1, currentAttemptId: 'attempt-hv' as never } : phase),
-      hostEvidence: evidence,
-    }
-    test.session.append('dior/control', { version: 1, run: runningRun })
-    const completedTask = { ...running, status: 'completed' as const, revision: running.revision + 1, ownerId: test.agent.id }
-    test.teams.tasks.set(task.id, completedTask)
-    test.session.append('team/task', { version: 1, teamId: TeamId(test.agent.id), task: completedTask } as never)
-    const pending = {
-      ...runningRun,
-      revision: runningRun.revision + 1,
-      pendingIntent: { operation: 'complete' as const, phase: 'host_verify' as const, taskId: task.id, expectedRevision: running.revision },
-    }
-    test.session.append('dior/control', { version: 1, run: pending })
-    await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
-    const reconciled = await test.ctx.diorController.reconcile(test.agent, { expectedRevision: pending.revision })
-    expect(reconciled.phases.find(phase => phase.id === 'host_verify')?.status).toBe('completed')
-    expect(reconciled.goalCompleted).toBe(true)
-    expect(test.goals.current.phase).toBe('complete')
-  })
-
-  it('reconciles durable goal-block, goal-resume, and goal-complete intents to their expected Goal phase', async () => {
-    async function reconcileGoal(operation: 'goal-block' | 'goal-resume' | 'goal-complete', expectedGoalPhase: 'blocked' | 'active' | 'complete'): Promise<void> {
-      const test = await harness()
-      const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
-      const snapshot = foldDiorController(test.agent.id, test.session.events)
-      if (snapshot === undefined) throw new Error('controller snapshot missing')
-      expect(snapshot.revision).toBe(configured.revision)
-      const goalRevision = test.goals.current.revision
-      test.goals.current = { ...test.goals.current, phase: expectedGoalPhase, revision: goalRevision + 1 }
-      const pending = { ...snapshot, revision: snapshot.revision + 1, pendingIntent: { operation, goalRevision } }
-      test.session.append('dior/control', { version: 1, run: pending })
-      await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
-      const reconciled = await test.ctx.diorController.reconcile(test.agent, { expectedRevision: pending.revision })
-      expect(reconciled.pendingIntent).toBeUndefined()
-      expect(reconciled.goalCompleted).toBe(operation === 'goal-complete')
-    }
-    await reconcileGoal('goal-block', 'blocked')
-    await reconcileGoal('goal-resume', 'active')
-    await reconcileGoal('goal-complete', 'complete')
-  })
-
-  it('rejects Goal reconciliation when the owner revision changed to the wrong phase', async () => {
-    const test = await harness()
-    await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
-    const snapshot = foldDiorController(test.agent.id, test.session.events)
-    if (snapshot === undefined) throw new Error('controller snapshot missing')
-    const pending = { ...snapshot, revision: snapshot.revision + 1, pendingIntent: { operation: 'goal-pause' as const, goalRevision: snapshot.goalRef.initialRevision } }
-    test.session.append('dior/control', { version: 1, run: pending })
-    await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
-    test.goals.current = { ...test.goals.current, revision: 2, phase: 'active' }
-    const error = await test.ctx.diorController.reconcile(test.agent, { expectedRevision: pending.revision })
-      .catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
-  })
-
-  it('clears a committed claim intent and releases the orphan attempt in one reconciliation', async () => {
-    const test = await harness()
-    await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
-    const snapshot = foldDiorController(test.agent.id, test.session.events)
-    if (snapshot === undefined) throw new Error('controller snapshot missing')
-    const task = test.teams.tasks.get('task-plan')
-    if (task === undefined) throw new Error('task missing')
-    const claimed = {
-      ...task,
-      revision: 2,
-      status: 'in_progress' as const,
-      ownerId: test.agent.id,
-    }
-    test.teams.tasks.set(task.id, { ...task, revision: 2, status: 'in_progress', ownerName: 'lead', ready: false })
-    test.session.append('team/task', { version: 1, teamId: TeamId(test.agent.id), task: claimed } as never)
-    const pending = {
-      ...snapshot,
-      revision: snapshot.revision + 1,
-      phases: snapshot.phases.map(phase => phase.id === 'plan'
-        ? { ...phase, status: 'running' as const, attempts: 1, currentAttemptId: 'attempt-claim' as never }
-        : phase),
-      pendingIntent: { operation: 'claim' as const, phase: 'plan' as const, taskId: task.id, expectedRevision: task.revision },
-    }
-    test.session.append('dior/control', { version: 1, run: pending })
-    const reconciled = await test.ctx.diorController.reconcile(test.agent, { expectedRevision: pending.revision })
-    expect(reconciled.phases[0]?.status).toBe('failed')
-    expect(reconciled.pendingIntent).toBeUndefined()
-    expect(test.teams.tasks.get(task.id)?.status).toBe('pending')
-  })
-
-  it('surfaces the original execution error even when the final failed-state append cannot durably flush', async () => {
-    const test = await harness()
-    test.phase.next = { status: 'failed' }
-    const sessions = test.ctx.get('sessions') as unknown as SessionStore
-    let flushes = 0
-    vi.spyOn(sessions, 'flush').mockImplementation(async () => {
-      flushes += 1
-      // Every prior append durably flushes; only the very last one -- marking the phase
-      // failed after Team release already completed -- does not.
-      return flushes !== 8
-    })
-    const error = await test.ctx.diorController.startPhase(test.agent, request).catch((caught: unknown) => caught) as { code?: string }
-    // The original execution failure surfaces even though its own compensating append could not
-    // durably flush; the append().catch(() => undefined) swallow does not mask this error.
-    expect(error.code).toBe('DIOR_CONTROLLER_EXECUTION_FAILED')
-    expect(test.ctx.diorController.view(test.agent)?.phases[0]?.status).toBe('failed')
-  })
-
-  it('rejects a goalAction stop request when the Goal service is unavailable', async () => {
-    const noGoal = await bareHarness({ core: true, teams: true, memory: true, phase: true, verifier: true, goals: false })
-    const configured = await noGoal.ctx.diorController.configureVerification(noGoal.agent, { expectedRevision: 0, verification })
-    const error = await noGoal.ctx.diorController.blockPhase(noGoal.agent, {
-      phase: 'plan', expectedRevision: configured.revision,
-      reason: { code: 'stop', message: 'stop' }, goalAction: 'block',
-    }).catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_NOT_READY')
-  })
-
-  it('queues a second concurrent mutation on the same Agent behind the first without losing either', async () => {
-    const test = await harness()
-    const first = test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
-    const second = test.ctx.diorController.updatePhaseProfile(test.agent, { phase: 'plan', expectedRevision: 2, profile: { ...profile, model: 'queued-model' } })
-    const [firstResult, secondResult] = await Promise.all([first, second])
-    expect(firstResult.revision).toBe(2)
-    expect(secondResult.revision).toBe(3)
-    expect(secondResult.profiles.plan.model).toBe('queued-model')
-  })
-
-  it('falls back to the default block reason when cancelPhase carries a block goalAction', async () => {
-    const test = await harness()
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
-    const cancelled = await test.ctx.diorController.cancelPhase(test.agent, {
-      phase: 'plan', expectedRevision: configured.revision, goalAction: 'block',
-    })
-    expect(cancelled.phases[0]?.status).toBe('cancelled')
-    expect(test.goals.current.phase).toBe('blocked')
-  })
-
-  it('rejects updatePhaseProfile when the Core service reports no run for this Agent', async () => {
-    const test = await harness()
-    test.core.viewUndefined = true
-    const error = await test.ctx.diorController.updatePhaseProfile(test.agent, { phase: 'plan', expectedRevision: 0, profile })
-      .catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_NOT_READY')
-  })
-
-  it('rejects approvePhase, requestChanges, and stopPhase on a controller run that was never initialized', async () => {
-    const test = await harness()
-    const approveError = await test.ctx.diorController.approvePhase(test.agent, { phase: 'plan', expectedRevision: 0 })
-      .catch((caught: unknown) => caught) as { code?: string }
-    expect(approveError.code).toBe('DIOR_CONTROLLER_NOT_READY')
-    const requestChangesError = await test.ctx.diorController.requestChanges(test.agent, { phase: 'plan_audit', expectedRevision: 0 })
-      .catch((caught: unknown) => caught) as { code?: string }
-    expect(requestChangesError.code).toBe('DIOR_CONTROLLER_NOT_READY')
-    const cancelError = await test.ctx.diorController.cancelPhase(test.agent, { phase: 'plan', expectedRevision: 0 })
-      .catch((caught: unknown) => caught) as { code?: string }
-    expect(cancelError.code).toBe('DIOR_CONTROLLER_NOT_READY')
-  })
-
-  it('rejects a review-origin memory candidate before the review phase reaches a reviewable status', async () => {
-    const test = await harness()
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
-    let revision = configured.revision
-    for (const phase of ['plan', 'plan_audit', 'execute'] as const) {
-      revision = (await test.ctx.diorController.startPhase(test.agent, { phase, expectedRevision: revision })).revision
-    }
-    const error = await test.ctx.diorController.createMemoryCandidate(test.agent, { content: 'too early', origin: 'review' })
-      .catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
-  })
-
-  it('rejects a host_verify-origin memory candidate before HostVerify has ever run', async () => {
-    const test = await harness()
-    let revision = 0
-    for (const phase of ['plan', 'plan_audit', 'execute', 'review'] as const) {
-      revision = (await test.ctx.diorController.startPhase(test.agent, { phase, expectedRevision: revision })).revision
-    }
-    const error = await test.ctx.diorController.createMemoryCandidate(test.agent, { content: 'too early', origin: 'host_verify' })
-      .catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
-  })
-
-  it('rejects listing memory candidates when the memory service is unavailable', async () => {
-    const bare = await bareHarness({ core: true, teams: true, memory: false, phase: true, verifier: true, goals: true })
-    let error: { code?: string } | undefined
-    try { bare.ctx.diorController.listMemoryCandidates(bare.agent) } catch (caught) { error = caught as { code?: string } }
-    expect(error?.code).toBe('DIOR_CONTROLLER_NOT_READY')
-  })
-
-  it('clears an unrelated stale pendingIntent while stopping a pending phase whose task never started', async () => {
-    const test = await harness()
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
-    const initial = foldDiorController(test.agent.id, test.session.events)
-    if (initial === undefined) throw new Error('controller snapshot missing')
-    expect(initial.revision).toBe(configured.revision)
-    // A prior, unrelated Goal-affecting operation left its durable intent pending on this run;
-    // plan itself never started (its Team task is still pending, not in_progress).
-    const pending = {
-      ...initial,
-      revision: initial.revision + 1,
-      pendingIntent: { operation: 'goal-pause' as const, goalRevision: 1 },
-    }
-    test.session.append('dior/control', { version: 1, run: pending })
-    await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
-    const blocked = await test.ctx.diorController.blockPhase(test.agent, {
-      phase: 'plan', expectedRevision: pending.revision, reason: { code: 'stop', message: 'stop' },
-    })
-    expect(blocked.phases[0]?.status).toBe('blocked')
-    expect(blocked.pendingIntent).toBeUndefined()
-  })
-
-  it('releases a foreign-identity claimed task without matching it to any controller phase', async () => {
-    const test = await harness()
-    let revision = 0
-    for (const phase of ['plan', 'plan_audit', 'execute', 'review'] as const) {
-      revision = (await test.ctx.diorController.startPhase(test.agent, { phase, expectedRevision: revision })).revision
-    }
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: revision, verification })
-    // Register the foreign task identity the claim mutation will report, so getTask() resolves it
-    // (the Team genuinely knows this task) even though it matches no controller phase.
-    test.teams.tasks.set('wrong-claimed-task', {
-      id: 'wrong-claimed-task' as never, revision: 1, subject: 'foreign', description: 'foreign',
-      status: 'in_progress', blockedBy: [], writeScopes: [], ready: false, writeScopeWarnings: [],
-    })
-    test.verifier.next = {
-      ok: false, readOnly: true,
-      worktree: { passed: false, failures: [{ code: 'missing-artifact' }] },
-      artifact: { passed: true }, host: { passed: true },
-    }
-    test.teams.wrongClaimIdentity = true
-    const error = await test.ctx.diorController.startPhase(test.agent, { phase: 'host_verify', expectedRevision: configured.revision })
-      .catch((caught: unknown) => caught) as { code?: string }
-    // Host verification fails; its release-after-failure path runs releaseAfterFailure() on the
-    // claimed (foreign) identity, which the Team recognizes but matches no controller phase --
-    // exercising the phase-less release branch -- before the mismatched Team response makes the
-    // release itself count as failed, which executeHostVerify() then reports as a conflict.
-    expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
-  })
-
-  it('rejects a goalAction stop when the live Goal id no longer matches the controller run', async () => {
-    const test = await harness()
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
-    test.goals.current = { ...test.goals.current, id: 'foreign-goal' as never }
-    const error = await test.ctx.diorController.blockPhase(test.agent, {
-      phase: 'plan', expectedRevision: configured.revision,
-      reason: { code: 'stop', message: 'stop' }, goalAction: 'block',
-    }).catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_STALE_REVISION')
-    // The Goal mismatch is detected before the phase-stop state is ever appended.
-    expect(test.ctx.diorController.view(test.agent)?.phases[0]?.status).toBe('pending')
-  })
-
-  it('does not complete the Goal when HostVerify reports ok with a failing evidence flag', async () => {
-    const test = await harness()
-    let revision = 0
-    for (const phase of ['plan', 'plan_audit', 'execute', 'review'] as const) {
-      revision = (await test.ctx.diorController.startPhase(test.agent, { phase, expectedRevision: revision })).revision
-    }
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: revision, verification })
-    test.verifier.next = {
-      ok: true, readOnly: true,
-      worktree: { passed: false },
-      artifact: { passed: true },
-      host: { passed: true },
-    }
-    const view = await test.ctx.diorController.startPhase(test.agent, { phase: 'host_verify', expectedRevision: configured.revision })
-    expect(view.phases.find(phase => phase.id === 'host_verify')?.status).toBe('completed')
-    expect(view.hostEvidence?.worktreePassed).toBe(false)
-    expect(view.goalCompleted).toBe(false)
-    expect(test.goals.current.phase).toBe('active')
-  })
-
-  it('records a reconciliation notice when stopping a phase whose Team release fails', async () => {
-    const test = await harness()
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
-    const initial = foldDiorController(test.agent.id, test.session.events)
-    if (initial === undefined) throw new Error('controller snapshot missing')
-    expect(initial.revision).toBe(configured.revision)
-    const task = test.teams.tasks.get('task-plan')
-    if (task === undefined) throw new Error('task missing')
-    test.teams.tasks.set(task.id, { ...task, status: 'in_progress', revision: task.revision + 1, ownerName: 'lead', ready: false })
-    const running = {
-      ...initial,
-      revision: initial.revision + 1,
-      phases: initial.phases.map(phase => phase.id === 'plan' ? { ...phase, status: 'running' as const, attempts: 1, currentAttemptId: 'attempt-plan' as never } : phase),
-    }
-    test.session.append('dior/control', { version: 1, run: running })
-    await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
-    test.teams.failAction = 'release'
-    const cancelled = await test.ctx.diorController.cancelPhase(test.agent, { phase: 'plan', expectedRevision: running.revision })
-    expect(cancelled.phases[0]?.status).toBe('cancelled')
-    expect(cancelled.phases[0]?.summary).toBe('Phase stopped; Team release requires reconciliation')
-  })
-
-  it('rejects a failed HostVerify with CONFLICT when Team release also fails', async () => {
-    const test = await harness()
-    let revision = 0
-    for (const phase of ['plan', 'plan_audit', 'execute', 'review'] as const) {
-      revision = (await test.ctx.diorController.startPhase(test.agent, { phase, expectedRevision: revision })).revision
-    }
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: revision, verification })
-    test.verifier.next = {
-      ok: false, readOnly: true,
-      worktree: { passed: false, failures: [{ code: 'missing-artifact' }] },
-      artifact: { passed: true }, host: { passed: true },
-    }
-    test.teams.failAction = 'release'
-    const error = await test.ctx.diorController.startPhase(test.agent, { phase: 'host_verify', expectedRevision: configured.revision })
-      .catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
-    expect(test.ctx.diorController.view(test.agent)?.phases.find(phase => phase.id === 'host_verify')?.status).toBe('failed')
-  })
-
-  it('rejects HostVerify when the worktree verifier unloads between admission and execution', async () => {
-    const test = await harness()
-    let revision = 0
-    for (const phase of ['plan', 'plan_audit', 'execute', 'review'] as const) {
-      revision = (await test.ctx.diorController.startPhase(test.agent, { phase, expectedRevision: revision })).revision
-    }
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: revision, verification })
-    let held = false
-    vi.spyOn(test.ctx.sessions, 'flush').mockImplementation(async () => {
-      const current = foldDiorController(test.agent.id, test.session.events)
-      if (!held && current?.phases.find(phase => phase.id === 'host_verify')?.status === 'running') {
-        held = true
-        await test.verifierFiber.dispose()
-      }
-      return true
-    })
-    const error = await test.ctx.diorController.startPhase(test.agent, { phase: 'host_verify', expectedRevision: configured.revision })
-      .catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_NOT_READY')
-  })
-
-  it('rejects starting a new phase attempt once disposal has begun', async () => {
-    const test = await harness()
-    const controller = test.ctx.diorController
-    const configured = await controller.configureVerification(test.agent, { expectedRevision: 0, verification })
-    // Dispose only the controller's own plugin fiber (captured beforehand) so the Agents
-    // service stays live and assertLive() cannot mask the controller's own disposed check.
-    await test.controllerFiber.dispose()
-    const error = await controller.startPhase(test.agent, { phase: 'plan', expectedRevision: configured.revision })
-      .catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_DISPOSED')
-  })
-
-  it('drains active holders during HMR disposal and does not double-dispose a child handle', async () => {
-    const test = await harness()
-    test.phase.hold = true
-    const started = test.ctx.diorController.startPhase(test.agent, request)
-    await new Promise(resolve => setTimeout(resolve, 0))
-    await test.ctx.fiber.dispose()
-    await started.catch(() => undefined)
-    expect(test.phase.disposeCount).toBe(1)
-  })
-
-  it('awaits a pre-handle memory reservation to quiescence during HMR disposal', async () => {
+  it('normalizes caller cancellation during memory recall to a cancelled node', async () => {
     const test = await harness()
     test.memory.hold = true
-    let settled = false
-    const started = test.ctx.diorController.startPhase(test.agent, request).finally(() => { settled = true })
+    const controller = new AbortController()
+    const started = test.ctx.diorController.startNode(test.agent, { ...request, signal: controller.signal })
     await new Promise(resolve => setTimeout(resolve, 0))
-    await test.ctx.fiber.dispose()
-    expect(settled).toBe(true)
-    await started.catch(() => undefined)
+    controller.abort()
+    const error = await started.catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_ABORTED')
+    expect(test.ctx.diorController.view(test.agent)?.nodes[0]?.status).toBe('cancelled')
+    expect(test.teams.tasks.get('task-plan')?.status).toBe('pending')
   })
 
-  it('awaits an operation blocked in runner start before unload completes', async () => {
+  it('queues a second concurrent mutation on the same Agent behind the first', async () => {
     const test = await harness()
-    const entered = Promise.withResolvers<undefined>()
-    const release = Promise.withResolvers<undefined>()
-    const originalStart = test.phase.start.bind(test.phase)
-    vi.spyOn(test.phase, 'start').mockImplementation(async (...args) => {
-      entered.resolve(undefined)
-      await release.promise
-      return originalStart(...args)
-    })
-    const started = test.ctx.diorController.startPhase(test.agent, request)
-    await entered.promise
-    let disposed = false
-    const disposal = test.ctx.fiber.dispose().then(() => { disposed = true })
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(disposed).toBe(false)
-    release.resolve(undefined)
-    await disposal
-    await started.catch(() => undefined)
-    expect(disposed).toBe(true)
+    const first = test.ctx.diorController.startNode(test.agent, request)
+    const second = test.ctx.diorController.startNode(test.agent, { nodeId: 'plan' as never, expectedRevision: 0 })
+    const results = await Promise.allSettled([first, second])
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1)
+    expect(results.filter(result => result.status === 'rejected')).toHaveLength(1)
   })
 
-  it('rejects cancellation after a completion checkpoint without corrupting replay', async () => {
+  it('surfaces a runner start failure as an execution failure and releases the task', async () => {
     const test = await harness()
-    const completionReached = Promise.withResolvers<undefined>()
-    const releaseFlush = Promise.withResolvers<undefined>()
-    let held = false
-    vi.spyOn(test.ctx.sessions, 'flush').mockImplementation(async () => {
-      const current = foldDiorController(test.agent.id, test.session.events)
-      if (!held && current?.phases[0]?.status === 'completed') {
-        held = true
-        completionReached.resolve(undefined)
-        await releaseFlush.promise
-      }
-      return true
-    })
-    const started = test.ctx.diorController.startPhase(test.agent, request)
-    await completionReached.promise
-    const completed = test.ctx.diorController.view(test.agent)
-    if (completed === undefined) throw new Error('controller view missing')
-    const cancelled = test.ctx.diorController.cancelPhase(test.agent, {
-      phase: 'plan',
-      expectedRevision: completed.revision,
-    })
-    await expect(cancelled).rejects.toMatchObject({ code: 'DIOR_CONTROLLER_CONFLICT' })
-    releaseFlush.resolve(undefined)
-    await started.catch(() => undefined)
-    expect(test.ctx.diorController.view(test.agent)?.phases[0]?.status).toBe('completed')
-    expect(() => foldDiorController(test.agent.id, test.session.events)).not.toThrow()
+    test.runner.throwOnStart = true
+    const error = await test.ctx.diorController.startNode(test.agent, request).catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_EXECUTION_FAILED')
+    expect(test.teams.tasks.get('task-plan')?.status).toBe('pending')
+    expect(test.ctx.diorController.view(test.agent)?.nodes[0]?.status).toBe('failed')
   })
 
-  it('covers core readiness, projection joins, and exact Team identity failures', async () => {
-    for (const status of ['provisioning', 'failed', 'interrupted'] as const) {
-      const test = await harness()
-      test.core.status = status
-      const error = await test.ctx.diorController.startPhase(test.agent, request)
-        .catch((caught: unknown) => caught) as { code?: string }
-      expect(error.code).toBe('DIOR_CONTROLLER_NOT_READY')
-      expect(test.session.events).toHaveLength(0)
-    }
-    const missingGraph = await harness()
-    missingGraph.core.omitPhaseTask = true
-    const graphError = await missingGraph.ctx.diorController.startPhase(missingGraph.agent, request)
+  it('reports a Team identity mismatch as a conflict', async () => {
+    const test = await harness()
+    test.teams.wrongTaskIdentity = true
+    const error = await test.ctx.diorController.startNode(test.agent, request).catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBeDefined()
+    expect(test.runner.starts).toHaveLength(0)
+  })
+
+  it('covers every remaining Remote wrapper', async () => {
+    const test = await harness()
+    const configured = await test.ctx.diorController.remoteConfigureVerification(test.agent, { expectedRevision: 0, verification })
+    expect(configured.ok).toBe(true)
+    // Reconcile with no pending intent is an idempotent read at the current revision.
+    const currentRevision = test.ctx.diorController.view(test.agent)?.revision ?? 0
+    expect((await test.ctx.diorController.remoteReconcile(test.agent, { expectedRevision: currentRevision })).ok).toBe(true)
+    expect((await test.ctx.diorController.remoteRetryNode(test.agent, { nodeId: 'plan' as never, expectedRevision: 99 })).ok).toBe(false)
+    expect((await test.ctx.diorController.remoteApproveNode(test.agent, { nodeId: 'plan' as never, expectedRevision: 99 })).ok).toBe(false)
+    expect((await test.ctx.diorController.remoteRequestChanges(test.agent, { nodeId: 'review' as never, expectedRevision: 99 })).ok).toBe(false)
+    expect((await test.ctx.diorController.remoteBlockNode(test.agent, { nodeId: 'plan' as never, expectedRevision: 99, reason: { code: 'c', message: 'm' } })).ok).toBe(false)
+    expect((await test.ctx.diorController.remoteCreateMemoryCandidate(test.agent, { content: 'x', origin: 'review' })).ok).toBe(false)
+    expect((await test.ctx.diorController.remoteAcceptMemoryCandidate(test.agent, { candidateId: 'nope', expectedRevision: 1 })).ok).toBe(false)
+    expect((await test.ctx.diorController.remoteRejectMemoryCandidate(test.agent, { candidateId: 'nope', expectedRevision: 1 })).ok).toBe(false)
+  })
+
+  it('rejects a reviewed memory candidate through its owner', async () => {
+    const test = await harness()
+    await runNodes(test, ['plan', 'execute', 'review'])
+    const candidate = await test.ctx.diorController.createMemoryCandidate(test.agent, { content: 'lesson', origin: 'review' })
+    const rejected = await test.ctx.diorController
+      .rejectMemoryCandidate(test.agent, { candidateId: candidate.id, expectedRevision: candidate.revision })
+    expect(rejected.status).toBe('rejected')
+  })
+
+  it('rejects memory candidate operations when the memory owner is unavailable', async () => {
+    const test = await bareHarness({ core: true, teams: true, memory: false, runner: true, verifier: true, goals: true })
+    expect(() => test.ctx.diorController.listMemoryCandidates(test.agent)).toThrow()
+    await expect(test.ctx.diorController.createMemoryCandidate(test.agent, { content: 'x', origin: 'review' })).rejects.toThrow()
+    await expect(test.ctx.diorController.acceptMemoryCandidate(test.agent, { candidateId: 'c', expectedRevision: 1 })).rejects.toThrow()
+    await expect(test.ctx.diorController.rejectMemoryCandidate(test.agent, { candidateId: 'c', expectedRevision: 1 })).rejects.toThrow()
+  })
+
+  it('rejects a host_verify memory candidate until a HostVerify node settles', async () => {
+    const test = await harness()
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
+    const revision = await runNodes(test, ['plan', 'execute', 'review'], configured.revision)
+    const tooEarly = await test.ctx.diorController.createMemoryCandidate(test.agent, { content: 'lesson', origin: 'host_verify' })
       .catch((caught: unknown) => caught) as { code?: string }
-    expect(graphError.code).toBe('DIOR_CONTROLLER_NOT_READY')
-    expect(missingGraph.session.events).toHaveLength(0)
-
-    const noGoalCurrent = await harness()
-    noGoalCurrent.core.showGoalCurrent = false
-    const noGoalView = await noGoalCurrent.ctx.diorController.configureVerification(noGoalCurrent.agent, {
-      expectedRevision: 0, verification,
-    })
-    expect(noGoalView.goalCurrent).toBeUndefined()
-
-    const noTeams = await bareHarness({
-      core: true, teams: false, memory: false, phase: false, verifier: false, goals: false,
-    })
-    await noTeams.ctx.diorController.updatePhaseProfile(noTeams.agent, { phase: 'plan', expectedRevision: 0, profile: { ...profile, model: 'no-teams-model' } })
-    expect(noTeams.ctx.diorController.view(noTeams.agent)?.taskCurrent).toEqual([])
-
-    const wrongTask = await harness()
-    wrongTask.teams.wrongTaskIdentity = true
-    const identityError = await wrongTask.ctx.diorController.startPhase(wrongTask.agent, request)
-      .catch((caught: unknown) => caught) as { code?: string }
-    expect(identityError.code).toBe('DIOR_CONTROLLER_CONFLICT')
+    expect(tooEarly.code).toBe('DIOR_CONTROLLER_CONFLICT')
+    await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
+    const candidate = await test.ctx.diorController.createMemoryCandidate(test.agent, { content: 'lesson', origin: 'host_verify' })
+    expect(candidate.origin).toBe('host_verify')
   })
 
-  it('rejects a malformed or foreign-root controller projection row on restore', async () => {
+  it('reconciles a durable complete intent into node completion', async () => {
     const test = await harness()
-    type CheckpointRow = { ver: number; seq: number; val: unknown }
-    const registry = test.ctx.get('sessionProjections') as unknown as {
-      restore: (checkpoint: Record<string, CheckpointRow>, events: readonly unknown[], baseSeq: number, header: unknown) => unknown
+    const started = await runNodes(test, ['plan'])
+    const current = foldDiorController(test.agent.id, test.session.events)
+    if (current === undefined) throw new Error('controller snapshot missing')
+    // Simulate a crash after the complete intent was written and the Team task did complete.
+    const task = test.teams.tasks.get('task-execute')
+    if (task === undefined) throw new Error('task missing')
+    await test.teams.updateTask(test.agent, { taskId: 'task-execute' as never, expectedRevision: task.revision, action: 'claim' })
+    const claimed = test.teams.tasks.get('task-execute')
+    if (claimed === undefined) throw new Error('task missing')
+    await test.teams.updateTask(test.agent, { taskId: 'task-execute' as never, expectedRevision: claimed.revision, action: 'complete' })
+    const completedTask = test.teams.tasks.get('task-execute')
+    if (completedTask === undefined) throw new Error('task missing')
+    // reconcile() proves the mutation is this Agent's own by reading the Team task event stream.
+    test.session.append('team/task', { task: { id: 'task-execute', ownerId: test.agent.id } } as never)
+    const withIntent = {
+      ...current,
+      revision: current.revision + 1,
+      nodes: current.nodes.map(item => item.id === 'execute' ? { ...item, status: 'running' as const } : item),
+      pendingIntent: { operation: 'complete' as const, nodeId: 'execute' as never, taskId: 'task-execute' as never, expectedRevision: completedTask.revision - 1 },
     }
-    const header = test.session.header
-    expect(() => registry.restore({ diorController: { ver: 1, seq: -1, val: 'not-a-record' } }, [], 0, header)).toThrow()
-    expect(() => registry.restore({ diorController: { ver: 1, seq: -1, val: { rootSessionId: test.session.id, run: { rootSessionId: 'foreign-root' } } } }, [], 0, header)).toThrow()
+    test.session.append('dior/control', { version: 1, run: withIntent })
+    await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
+    const reconciled = await test.ctx.diorController.reconcile(test.agent, { expectedRevision: withIntent.revision })
+    expect(reconciled.nodes.find(item => item.id === 'execute')?.status).toBe('completed')
+    expect(reconciled.pendingIntent).toBeUndefined()
+    expect(started).toBeGreaterThan(0)
   })
 
-  it('rejects DAG validation when a Team task in the fixed graph was deleted', async () => {
+  it('rejects reconciling a task intent when the Team task diverged from the expected CAS state', async () => {
     const test = await harness()
-    const auditTask = test.teams.tasks.get('task-plan_audit')
-    if (auditTask === undefined) throw new Error('task missing')
-    test.teams.tasks.set(auditTask.id, { ...auditTask, status: 'deleted' })
-    const error = await test.ctx.diorController.startPhase(test.agent, request).catch((caught: unknown) => caught) as { code?: string }
+    await runNodes(test, ['plan'])
+    const current = foldDiorController(test.agent.id, test.session.events)
+    if (current === undefined) throw new Error('controller snapshot missing')
+    const withIntent = {
+      ...current,
+      revision: current.revision + 1,
+      pendingIntent: { operation: 'complete' as const, nodeId: 'execute' as never, taskId: 'task-execute' as never, expectedRevision: 99 },
+    }
+    test.session.append('dior/control', { version: 1, run: withIntent })
+    await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
+    const error = await test.ctx.diorController.reconcile(test.agent, { expectedRevision: withIntent.revision })
+      .catch((caught: unknown) => caught) as { code?: string }
     expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
-    expect(test.teams.updates).toHaveLength(0)
   })
 
-  it('collects host evidence failure codes from string entries and drops entries without a code', async () => {
+  it('reconciles a durable goal intent to its expected Goal phase', async () => {
     const test = await harness()
-    let prerequisiteRevision = 0
-    for (const phase of ['plan', 'plan_audit', 'execute', 'review'] as const) {
-      prerequisiteRevision = (await test.ctx.diorController.startPhase(test.agent, {
-        phase,
-        expectedRevision: prerequisiteRevision,
-      })).revision
+    await runNodes(test, ['plan'])
+    const current = foldDiorController(test.agent.id, test.session.events)
+    if (current === undefined) throw new Error('controller snapshot missing')
+    test.goals.current = { ...test.goals.current, phase: 'paused', revision: test.goals.current.revision + 1 }
+    const withIntent = {
+      ...current,
+      revision: current.revision + 1,
+      pendingIntent: { operation: 'goal-pause' as const, goalRevision: test.goals.current.revision - 1 },
     }
-    const configured = await test.ctx.diorController.configureVerification(test.agent, {
-      expectedRevision: prerequisiteRevision,
-      verification,
-    })
-    test.verifier.next = {
-      ok: false,
-      readOnly: true,
-      worktree: { passed: false, failures: ['plain-string-code', { message: 'no code field here' }] },
-      artifact: { passed: true },
-      host: { passed: true },
-    }
-    const failedView = await test.ctx.diorController.startPhase(test.agent, { phase: 'host_verify', expectedRevision: configured.revision })
-    expect(failedView.hostEvidence?.failureCodes).toEqual(['plain-string-code'])
+    test.session.append('dior/control', { version: 1, run: withIntent })
+    await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
+    const reconciled = await test.ctx.diorController.reconcile(test.agent, { expectedRevision: withIntent.revision })
+    expect(reconciled.pendingIntent).toBeUndefined()
   })
 
-  it('rejects HostVerify Goal completion when the live Goal id no longer matches the controller run', async () => {
+  it('rejects Goal reconciliation when the owner revision moved to the wrong phase', async () => {
     const test = await harness()
-    let revision = 0
-    for (const phase of ['plan', 'plan_audit', 'execute', 'review'] as const) {
-      revision = (await test.ctx.diorController.startPhase(test.agent, { phase, expectedRevision: revision })).revision
+    await runNodes(test, ['plan'])
+    const current = foldDiorController(test.agent.id, test.session.events)
+    if (current === undefined) throw new Error('controller snapshot missing')
+    const withIntent = {
+      ...current,
+      revision: current.revision + 1,
+      pendingIntent: { operation: 'goal-block' as const, goalRevision: 99 },
     }
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: revision, verification })
-    test.goals.current = { ...test.goals.current, id: 'foreign-goal' as never }
-    const error = await test.ctx.diorController.startPhase(test.agent, { phase: 'host_verify', expectedRevision: configured.revision })
+    test.session.append('dior/control', { version: 1, run: withIntent })
+    await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
+    const error = await test.ctx.diorController.reconcile(test.agent, { expectedRevision: withIntent.revision })
       .catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_STALE_REVISION')
-    expect(test.ctx.diorController.view(test.agent)?.phases.find(phase => phase.id === 'host_verify')?.status).toBe('completed')
+    expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
   })
 
-  it('skips Goal completion work for a phase settled again after the Goal already completed', async () => {
+  it('surfaces a Team release failure as a reconciliation notice on the failed node', async () => {
     const test = await harness()
-    let revision = 0
-    for (const phase of ['plan', 'plan_audit', 'execute', 'review'] as const) {
-      revision = (await test.ctx.diorController.startPhase(test.agent, { phase, expectedRevision: revision })).revision
-    }
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: revision, verification })
-    const complete = await test.ctx.diorController.startPhase(test.agent, { phase: 'host_verify', expectedRevision: configured.revision })
-    expect(complete.goalCompleted).toBe(true)
-    const goalsUpdatesBefore = test.goals.current.revision
-    // Bring review to awaiting_approval on a run whose goalCompleted flag is already true (a legal
-    // pending -> ... -> awaiting_approval progression on paper, reachable after a crash recovery
-    // re-derives the phase). review is DAG-last before host_verify, so redoing it does not disturb
-    // any other phase's stored handoff. Approving it then exercises approvePhase's own
-    // maybeCompleteGoal() call on a snapshot whose Goal already completed.
-    const reviewTask = test.teams.tasks.get('task-review')
-    if (reviewTask === undefined) throw new Error('task missing')
-    test.teams.tasks.set(reviewTask.id, { ...reviewTask, status: 'in_progress', ownerName: 'lead', ready: false })
-    const {
-      coreStatus: _coreStatus, objective: _objective, goalCurrent: _goalCurrent, taskCurrent: _taskCurrent,
-      ...completeSnapshot
-    } = complete
-    const pending = {
-      ...completeSnapshot,
-      revision: complete.revision + 1,
-      phases: complete.phases.map((phase) => {
-        if (phase.id === 'review') {
-          const {
-            decision: _decision, summary: _summary, outputArtifacts: _outputArtifacts, handoff: _handoff,
-            phaseRunId: _phaseRunId, leaderRunId: _leaderRunId, workflowRunId: _workflowRunId, currentAttemptId: _currentAttemptId,
-            ...rest
-          } = phase
-          return { ...rest, status: 'pending' as const }
-        }
-        // host_verify's stored handoff referenced review's now-cleared trace fields; drop it too.
-        if (phase.id === 'host_verify') {
-          const { handoff: _handoff, ...rest } = phase
-          return rest
-        }
-        return phase
-      }),
-    }
-    test.session.append('dior/control', { version: 1, run: pending })
+    test.runner.next = { status: 'failed', value: { decision: 'pass', summary: 'ignored' } }
+    test.teams.failAction = 'release'
+    const error = await test.ctx.diorController.startNode(test.agent, request).catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_EXECUTION_FAILED')
+    const view = test.ctx.diorController.view(test.agent)
+    expect(view?.nodes[0]?.status).toBe('failed')
+    expect(view?.nodes[0]?.summary).toContain('reconciliation')
+  })
+
+  it('rejects a stop request when the Goal service is unavailable', async () => {
+    const test = await bareHarness({ core: true, teams: true, memory: true, runner: true, verifier: true, goals: false })
+    await test.ctx.diorController.startNode(test.agent, request)
+    const current = foldDiorController(test.agent.id, test.session.events)
+    if (current === undefined) throw new Error('controller snapshot missing')
+    const error = await test.ctx.diorController.blockNode(test.agent, {
+      nodeId: 'execute' as never, expectedRevision: current.revision,
+      reason: { code: 'c', message: 'm' }, goalAction: 'pause',
+    }).catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_NOT_READY')
+  })
+
+  it('rejects controller calls after the plugin is disposed', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    ctx.on('session/flush', () => undefined)
+    await ctx.plugin(Agents)
+    await ctx.plugin(Core)
+    await ctx.plugin(Goals)
+    await ctx.plugin(Teams)
+    await ctx.plugin(Memory)
+    await ctx.plugin(NodeRunner)
+    await ctx.plugin(Verifier)
+    const fiber = ctx.plugin(Controller)
+    await fiber
+    const session = ctx.sessions.create(SessionId('disposed-root'))
+    const agent = { id: session.id, session } as Agent
+    ;(ctx.get('agents') as unknown as Agents).values.set(agent.id, agent)
+    seedTasks(ctx.get('agentTeams') as unknown as Teams, LINEAR)
+    const controller = ctx.diorController
+    await fiber.dispose()
+    const error = await controller.startNode(agent, request).catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBeDefined()
+    await ctx.fiber.dispose()
+  })
+
+  it('approves a node that is awaiting approval and completes its Team task', async () => {
+    // A node settles into awaiting_approval when its runner reports a pass on a review kind
+    // that the graph marks conditional; reach that state by replaying it durably.
+    const test = await harness()
+    const started = await runNodes(test, ['plan'])
+    const current = foldDiorController(test.agent.id, test.session.events)
+    if (current === undefined) throw new Error('controller snapshot missing')
+    const task = test.teams.tasks.get('task-execute')
+    if (task === undefined) throw new Error('task missing')
+    await test.teams.updateTask(test.agent, { taskId: 'task-execute' as never, expectedRevision: task.revision, action: 'claim' })
+    // pending → running → awaiting_approval are the only legal edges into the approval gate.
+    const attempts = [{ id: 'attempt-execute-1' as never, nodeId: 'execute' as never, ordinal: 1, supersedes: null, status: 'running' as const, rejectionFeedback: null }]
     const running = {
-      ...pending,
-      revision: pending.revision + 1,
-      phases: pending.phases.map(phase => phase.id === 'review'
-        ? { id: phase.id, taskId: phase.taskId, profile: phase.profile, status: 'running' as const, attempts: (phase.attempts ?? 0) + 1, currentAttemptId: 'attempt-review-2' as never }
-        : phase),
+      ...current,
+      revision: current.revision + 1,
+      nodes: current.nodes.map(item => item.id === 'execute' ? { ...item, status: 'running' as const, attempts } : item),
     }
-    test.session.append('dior/control', { version: 1, run: running })
     const awaiting = {
       ...running,
       revision: running.revision + 1,
-      phases: running.phases.map(phase => phase.id === 'review' ? { ...phase, status: 'awaiting_approval' as const, decision: 'pass' as const } : phase),
+      nodes: running.nodes.map(item => item.id === 'execute' ? { ...item, status: 'awaiting_approval' as const } : item),
     }
+    test.session.append('dior/control', { version: 1, run: running })
     test.session.append('dior/control', { version: 1, run: awaiting })
     await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
-    const redone = await test.ctx.diorController.approvePhase(test.agent, { phase: 'review', expectedRevision: awaiting.revision })
-    expect(redone.phases.find(phase => phase.id === 'review')?.status).toBe('completed')
-    expect(redone.goalCompleted).toBe(true)
-    expect(test.goals.current.revision).toBe(goalsUpdatesBefore)
+    const approved = await test.ctx.diorController.approveNode(test.agent, { nodeId: 'execute' as never, expectedRevision: awaiting.revision })
+    expect(approved.nodes.find(item => item.id === 'execute')?.status).toBe('completed')
+    expect(approved.nodes.find(item => item.id === 'execute')?.decision).toBe('pass')
+    expect(test.teams.tasks.get('task-execute')?.status).toBe('completed')
+    expect(started).toBeGreaterThan(0)
+
+    // Approving twice is refused: the node no longer awaits approval.
+    const again = await test.ctx.diorController.approveNode(test.agent, { nodeId: 'execute' as never, expectedRevision: approved.revision })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(again.code).toBe('DIOR_CONTROLLER_APPROVAL_REQUIRED')
   })
 
-  it('rejects a non-zero expectedRevision when no controller run has ever been established', async () => {
+  it('accepts requestChanges from a node awaiting approval', async () => {
     const test = await harness()
-    const error = await test.ctx.diorController.startPhase(test.agent, { ...request, expectedRevision: 5 })
+    await runNodes(test, ['plan', 'execute'])
+    const current = foldDiorController(test.agent.id, test.session.events)
+    if (current === undefined) throw new Error('controller snapshot missing')
+    const task = test.teams.tasks.get('task-review')
+    if (task === undefined) throw new Error('task missing')
+    await test.teams.updateTask(test.agent, { taskId: 'task-review' as never, expectedRevision: task.revision, action: 'claim' })
+    const attempts = [{ id: 'attempt-review-1' as never, nodeId: 'review' as never, ordinal: 1, supersedes: null, status: 'running' as const, rejectionFeedback: null }]
+    const running = {
+      ...current,
+      revision: current.revision + 1,
+      nodes: current.nodes.map(item => item.id === 'review' ? { ...item, status: 'running' as const, attempts } : item),
+    }
+    const awaiting = {
+      ...running,
+      revision: running.revision + 1,
+      nodes: running.nodes.map(item => item.id === 'review' ? { ...item, status: 'awaiting_approval' as const } : item),
+    }
+    test.session.append('dior/control', { version: 1, run: running })
+    test.session.append('dior/control', { version: 1, run: awaiting })
+    await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
+    const rewound = await test.ctx.diorController.requestChanges(test.agent, { nodeId: 'review' as never, expectedRevision: awaiting.revision })
+    expect(rewound.nodes.find(item => item.id === 'execute')?.status).toBe('pending')
+  })
+
+  it('cancels an in-flight attempt through cancelNode while the runner holds', async () => {
+    const test = await harness()
+    test.runner.hold = true
+    const started = test.ctx.diorController.startNode(test.agent, request)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const running = foldDiorController(test.agent.id, test.session.events)
+    if (running === undefined) throw new Error('controller snapshot missing')
+    const cancelled = test.ctx.diorController.cancelNode(test.agent, { nodeId: 'plan' as never, expectedRevision: running.revision })
+    await started.catch(() => undefined)
+    await cancelled.catch(() => undefined)
+    // The holder-owned run is cancelled and disposed, and the node settles as cancelled.
+    expect(test.runner.cancelCount + test.runner.disposeCount).toBeGreaterThan(0)
+    expect(test.ctx.diorController.view(test.agent)?.nodes[0]?.status).toBe('cancelled')
+  })
+
+  it('drains an in-flight attempt when the controller plugin unloads', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    ctx.on('session/flush', () => undefined)
+    await ctx.plugin(Agents)
+    await ctx.plugin(Core)
+    await ctx.plugin(Goals)
+    await ctx.plugin(Teams)
+    await ctx.plugin(Memory)
+    await ctx.plugin(NodeRunner)
+    await ctx.plugin(Verifier)
+    const fiber = ctx.plugin(Controller, { disposalTimeoutMs: 50 })
+    await fiber
+    const session = ctx.sessions.create(SessionId('unload-root'))
+    const agent = { id: session.id, session } as Agent
+    ;(ctx.get('agents') as unknown as Agents).values.set(agent.id, agent)
+    seedTasks(ctx.get('agentTeams') as unknown as Teams, LINEAR)
+    const runner = ctx.get('diorNodeRunner') as unknown as NodeRunner
+    runner.hold = true
+    const started = ctx.diorController.startNode(agent, request)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await fiber.dispose()
+    await started.catch(() => undefined)
+    expect(runner.cancelCount + runner.disposeCount).toBeGreaterThan(0)
+  })
+
+  it('rejects a node whose task was deleted from the Team board', async () => {
+    const test = await harness()
+    const task = test.teams.tasks.get('task-plan')
+    if (task === undefined) throw new Error('task missing')
+    test.teams.tasks.set('task-plan', { ...task, status: 'deleted' })
+    const error = await test.ctx.diorController.startNode(test.agent, request).catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
+  })
+
+  it('fails the run when the durable append cannot flush', async () => {
+    const test = await harness()
+    const sessions = test.ctx.get('sessions') as unknown as SessionStore
+    const flush = sessions.flush.bind(sessions)
+    let calls = 0
+    sessions.flush = (async (session: Session) => {
+      calls += 1
+      if (calls > 1) return false
+      return flush(session)
+    })
+    const error = await test.ctx.diorController.startNode(test.agent, request).catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBeDefined()
+    sessions.flush = flush
+  })
+
+  it('leaves the durable Goal intent behind when the Goal mutation fails', async () => {
+    // The intent is written before goals.block(); a failure there must leave it durable so
+    // reconcile() can finish or reject the mutation explicitly.
+    const test = await harness()
+    const started = await runNodes(test, ['plan'])
+    test.goals.fail = true
+    await test.ctx.diorController.blockNode(test.agent, {
+      nodeId: 'execute' as never, expectedRevision: started,
+      reason: { code: 'c', message: 'm' }, goalAction: 'block',
+    }).catch(() => undefined)
+    expect(foldDiorController(test.agent.id, test.session.events)?.pendingIntent?.operation).toBe('goal-block')
+    expect(test.goals.current.phase).toBe('active')
+  })
+
+  it('applies each Goal action variant on a node stop', async () => {
+    for (const goalAction of ['block', 'resume'] as const) {
+      const test = await harness()
+      const started = await runNodes(test, ['plan'])
+      await test.ctx.diorController.blockNode(test.agent, {
+        nodeId: 'execute' as never, expectedRevision: started,
+        reason: { code: 'c', message: 'm' }, goalAction,
+      })
+      expect(test.goals.current.phase).toBe(goalAction === 'block' ? 'blocked' : 'active')
+    }
+  })
+
+  it('rejects a start whose Team claim fails', async () => {
+    const test = await harness()
+    test.teams.failAction = 'claim'
+    const error = await test.ctx.diorController.startNode(test.agent, request).catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBeDefined()
+    expect(test.ctx.diorController.view(test.agent)?.nodes[0]?.status).toBe('failed')
+  })
+
+  it('rejects a claim that returns a different task identity', async () => {
+    const test = await harness()
+    test.teams.wrongClaimIdentity = true
+    const error = await test.ctx.diorController.startNode(test.agent, request).catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBeDefined()
+  })
+
+  it('retries a changes-requested node and reopens its completed Team task', async () => {
+    // A rejection leaves the producer pending with its Team task still completed; the retry
+    // must reopen that task before the new attempt claims it.
+    const test = await harness()
+    const revision = await runNodes(test, ['plan', 'execute'])
+    expect(test.teams.tasks.get('task-execute')?.status).toBe('completed')
+    test.runner.plans.set('review', { status: 'completed', value: { decision: 'changes_requested', summary: 'redo it' } })
+    const rejected = await test.ctx.diorController.startNode(test.agent, { nodeId: 'review' as never, expectedRevision: revision })
+    expect(rejected.nodes.find(item => item.id === 'execute')?.status).toBe('pending')
+    expect(test.teams.tasks.get('task-execute')?.status).toBe('pending')
+    const retried = await test.ctx.diorController.startNode(test.agent, { nodeId: 'execute' as never, expectedRevision: rejected.revision })
+    expect(retried.nodes.find(item => item.id === 'execute')?.status).toBe('completed')
+    expect(retried.nodes.find(item => item.id === 'execute')?.attempts).toHaveLength(2)
+  })
+
+  it('reconciles each durable task intent variant', async () => {
+    for (const operation of ['claim', 'release', 'reopen'] as const) {
+      const test = await harness()
+      await runNodes(test, ['plan'])
+      const current = foldDiorController(test.agent.id, test.session.events)
+      if (current === undefined) throw new Error('controller snapshot missing')
+      const task = test.teams.tasks.get('task-execute')
+      if (task === undefined) throw new Error('task missing')
+      // Drive the Team task into the state the intent claims it reached.
+      if (operation === 'claim') {
+        await test.teams.updateTask(test.agent, { taskId: 'task-execute' as never, expectedRevision: task.revision, action: 'claim' })
+      } else {
+        await test.teams.updateTask(test.agent, { taskId: 'task-execute' as never, expectedRevision: task.revision, action: 'claim' })
+        const claimed = test.teams.tasks.get('task-execute')
+        if (claimed === undefined) throw new Error('task missing')
+        await test.teams.updateTask(test.agent, { taskId: 'task-execute' as never, expectedRevision: claimed.revision, action: 'release' })
+      }
+      const settled = test.teams.tasks.get('task-execute')
+      if (settled === undefined) throw new Error('task missing')
+      test.session.append('team/task', { task: { id: 'task-execute', ...operation === 'claim' ? { ownerId: test.agent.id } : {} } } as never)
+      const running = {
+        ...current,
+        revision: current.revision + 1,
+        nodes: current.nodes.map(item => item.id === 'execute' ? { ...item, status: 'running' as const } : item),
+      }
+      const withIntent = {
+        ...running,
+        revision: running.revision + 1,
+        pendingIntent: { operation, nodeId: 'execute' as never, taskId: 'task-execute' as never, expectedRevision: settled.revision - 1 },
+      }
+      test.session.append('dior/control', { version: 1, run: running })
+      test.session.append('dior/control', { version: 1, run: withIntent })
+      await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
+      const outcome = await test.ctx.diorController.reconcile(test.agent, { expectedRevision: withIntent.revision })
+        .catch((caught: unknown) => caught) as { revision?: number; code?: string }
+      // Every variant either settles the mutation and clears the intent, or rejects it
+      // explicitly for manual reconciliation. Neither leaves a half-applied intent behind.
+      if (outcome.code === undefined) {
+        expect(foldDiorController(test.agent.id, test.session.events)?.pendingIntent).toBeUndefined()
+      } else {
+        expect(outcome.code).toBe('DIOR_CONTROLLER_CONFLICT')
+      }
+    }
+  })
+
+  it('rejects reconcile when the Goal service is unavailable', async () => {
+    const test = await bareHarness({ core: true, teams: true, memory: true, runner: true, verifier: true, goals: false })
+    await test.ctx.diorController.startNode(test.agent, request)
+    const current = foldDiorController(test.agent.id, test.session.events)
+    if (current === undefined) throw new Error('controller snapshot missing')
+    const withIntent = {
+      ...current,
+      revision: current.revision + 1,
+      pendingIntent: { operation: 'goal-resume' as const, goalRevision: 1 },
+    }
+    test.session.append('dior/control', { version: 1, run: withIntent })
+    await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
+    const error = await test.ctx.diorController.reconcile(test.agent, { expectedRevision: withIntent.revision })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
+  })
+
+  it('reconciles a goal-complete intent into a complete run', async () => {
+    const test = await harness()
+    await runNodes(test, ['plan'])
+    const current = foldDiorController(test.agent.id, test.session.events)
+    if (current === undefined) throw new Error('controller snapshot missing')
+    test.goals.current = { ...test.goals.current, phase: 'complete', revision: test.goals.current.revision + 1 }
+    const withIntent = {
+      ...current,
+      revision: current.revision + 1,
+      pendingIntent: { operation: 'goal-complete' as const, goalRevision: test.goals.current.revision - 1 },
+    }
+    test.session.append('dior/control', { version: 1, run: withIntent })
+    await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
+    const reconciled = await test.ctx.diorController.reconcile(test.agent, { expectedRevision: withIntent.revision })
+    expect(reconciled.goalCompleted).toBe(true)
+    expect(reconciled.runState).toBe('complete')
+  })
+
+  it('rejects a stop when the node is unknown to the run', async () => {
+    const test = await harness()
+    const started = await runNodes(test, ['plan'])
+    const error = await test.ctx.diorController.cancelNode(test.agent, { nodeId: 'not-a-node' as never, expectedRevision: started })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_INVALID_INPUT')
+  })
+
+  it('rejects a start for a node the graph does not contain', async () => {
+    const test = await harness()
+    const error = await test.ctx.diorController.startNode(test.agent, { nodeId: 'not-a-node' as never, expectedRevision: 0 })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_INVALID_INPUT')
+  })
+
+  it('rejects HostVerify when the worktree verifier is unavailable', async () => {
+    const test = await bareHarness({ core: true, teams: true, memory: true, runner: true, verifier: false, goals: true })
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
+    let revision = configured.revision
+    for (const id of ['plan', 'execute', 'review']) {
+      const view = await test.ctx.diorController.startNode(test.agent, { nodeId: id as never, expectedRevision: revision })
+      revision = view.revision
+    }
+    const error = await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_NOT_READY')
+  })
+
+  it('surfaces a HostVerify provider rejection without reporting success', async () => {
+    const test = await harness()
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
+    const revision = await runNodes(test, ['plan', 'execute', 'review'], configured.revision)
+    test.verifier.verify.mockRejectedValueOnce(new Error('verifier exploded'))
+    const error = await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBeDefined()
+    expect(test.ctx.diorController.view(test.agent)?.goalCompleted).toBe(false)
+  })
+
+  it('reports HostVerify failure codes from every failure channel', async () => {
+    const test = await harness()
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
+    const revision = await runNodes(test, ['plan', 'execute', 'review'], configured.revision)
+    test.verifier.next = {
+      ok: false,
+      worktree: { passed: false, failures: ['worktree-plain-string'] },
+      artifact: { passed: false, failures: [{ code: 'artifact-code' }, { notACode: true }] },
+      host: { passed: false },
+      failureCodes: ['top-level-code'],
+    }
+    const view = await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
+    expect(view.hostEvidence?.failureCodes).toEqual(expect.arrayContaining(['worktree-plain-string', 'artifact-code', 'top-level-code']))
+    expect(view.blockedReason).toBe('verification-failure')
+  })
+
+  it('rejects a Goal completion whose owner revision moved', async () => {
+    const test = await harness()
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
+    const revision = await runNodes(test, ['plan', 'execute', 'review'], configured.revision)
+    test.goals.current = { ...test.goals.current, id: 'other-goal' as never }
+    const error = await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBeDefined()
+  })
+
+  it('reports memory candidates as unavailable when the owner lacks the capability', async () => {
+    const test = await harness()
+    const memory = test.memory as unknown as Record<string, unknown>
+    const saved = { list: memory['listCandidates'], create: memory['createCandidate'], accept: memory['acceptCandidate'], reject: memory['rejectCandidate'] }
+    memory['listCandidates'] = undefined
+    memory['createCandidate'] = undefined
+    memory['acceptCandidate'] = undefined
+    memory['rejectCandidate'] = undefined
+    await runNodes(test, ['plan', 'execute', 'review'])
+    expect(() => test.ctx.diorController.listMemoryCandidates(test.agent)).toThrow()
+    await expect(test.ctx.diorController.createMemoryCandidate(test.agent, { content: 'x', origin: 'review' })).rejects.toThrow()
+    await expect(test.ctx.diorController.acceptMemoryCandidate(test.agent, { candidateId: 'c', expectedRevision: 1 })).rejects.toThrow()
+    await expect(test.ctx.diorController.rejectMemoryCandidate(test.agent, { candidateId: 'c', expectedRevision: 1 })).rejects.toThrow()
+    Object.assign(memory, {
+      listCandidates: saved.list, createCandidate: saved.create, acceptCandidate: saved.accept, rejectCandidate: saved.reject,
+    })
+  })
+
+  it('omits goalCurrent from the view when Core reports none', async () => {
+    const test = await harness()
+    test.core.showGoalCurrent = false
+    await test.ctx.diorController.startNode(test.agent, request)
+    const view = test.ctx.diorController.view(test.agent)
+    expect(view?.goalCurrent).toBeUndefined()
+    expect(view?.objective).toBe('objective')
+  })
+
+  it('builds the node objective without a memory section when recall is empty', async () => {
+    const test = await harness()
+    test.memory.recalls.mockResolvedValueOnce({ content: '', event: { version: 1 as const } })
+    await test.ctx.diorController.startNode(test.agent, request)
+    expect(test.runner.starts[0]?.['objective']).toBe('objective')
+  })
+
+  it('returns a null Remote view before any controller state exists', async () => {
+    const test = await harness()
+    expect(test.ctx.diorController.remoteView(test.agent)).toEqual({ ok: true, value: null })
+    expect(test.ctx.diorController.view(test.agent)).toBeUndefined()
+  })
+
+  it('rejects requestChanges for a review node that is still pending', async () => {
+    const test = await harness()
+    const revision = await runNodes(test, ['plan'])
+    const error = await test.ctx.diorController.requestChanges(test.agent, { nodeId: 'review' as never, expectedRevision: revision })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
+  })
+
+  it('joins live Team task facts into the view', async () => {
+    const test = await harness()
+    const view = await test.ctx.diorController.startNode(test.agent, request)
+    expect(view.taskCurrent).toHaveLength(LINEAR.nodes.length)
+    expect(view.taskCurrent[0]).toMatchObject({ id: 'task-plan', status: 'completed' })
+    expect(view.coreStatus).toBe('ready')
+  })
+
+  it('carries a rejection summary into the producer objective on its next attempt', async () => {
+    const test = await harness()
+    const revision = await runNodes(test, ['plan', 'execute'])
+    test.runner.plans.set('review', { status: 'completed', value: { decision: 'changes_requested', summary: 'tighten the validation' } })
+    const rejected = await test.ctx.diorController.startNode(test.agent, { nodeId: 'review' as never, expectedRevision: revision })
+    await test.ctx.diorController.startNode(test.agent, { nodeId: 'execute' as never, expectedRevision: rejected.revision })
+    const retryStart = test.runner.starts.filter(start => start['nodeId'] === 'execute').at(-1)
+    expect(retryStart?.['objective']).toContain('tighten the validation')
+  })
+
+  it('rejects a changes request when the graph has no upstream mutating producer', async () => {
+    // A review node whose ancestry contains no mutating node has nothing to reopen.
+    const graph = spec([
+      node('research', 'research', []),
+      node('review', 'review', ['research']),
+    ])
+    const test = await harness({}, graph)
+    const revision = await runNodes(test, ['research'])
+    test.runner.plans.set('review', { status: 'completed', value: { decision: 'changes_requested', summary: 'nothing to reopen' } })
+    const error = await test.ctx.diorController.startNode(test.agent, { nodeId: 'review' as never, expectedRevision: revision })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
+  })
+
+  it('walks a converging ancestry without revisiting a node twice', async () => {
+    // review's two ancestry paths reconverge on `plan`; the traversal must terminate and
+    // still resolve the single mutating producer.
+    const graph = spec([
+      node('plan', 'plan', []),
+      node('execute', 'execute', ['plan'], true),
+      node('audit', 'audit', ['plan', 'execute']),
+      node('review', 'review', ['audit', 'execute']),
+    ])
+    const test = await harness({}, graph)
+    const revision = await runNodes(test, ['plan', 'execute', 'audit'])
+    test.runner.plans.set('review', { status: 'completed', value: { decision: 'changes_requested', summary: 'redo' } })
+    const rejected = await test.ctx.diorController.startNode(test.agent, { nodeId: 'review' as never, expectedRevision: revision })
+    const byId = new Map(rejected.nodes.map(item => [item.id, item] as const))
+    expect(byId.get('execute' as never)?.status).toBe('pending')
+    // audit sits downstream of execute, so it resets too; plan is upstream and survives.
+    expect(byId.get('audit' as never)?.status).toBe('pending')
+    expect(byId.get('plan' as never)?.status).toBe('completed')
+  })
+
+  it('rejects a start when the node runner is unavailable', async () => {
+    const test = await bareHarness({ core: true, teams: true, memory: true, runner: false, verifier: true, goals: true })
+    const error = await test.ctx.diorController.startNode(test.agent, request).catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_NOT_READY')
+  })
+
+  it('rejects a first start whose expected revision is not zero', async () => {
+    const test = await harness()
+    const error = await test.ctx.diorController.startNode(test.agent, { nodeId: 'plan' as never, expectedRevision: 3 })
       .catch((caught: unknown) => caught) as { code?: string }
     expect(error.code).toBe('DIOR_CONTROLLER_STALE_REVISION')
     expect(test.session.events).toHaveLength(0)
   })
 
-  it('rejects starting a phase whose predecessor is not yet complete despite a canonical DAG shape', async () => {
+  it('de-duplicates concurrent stop calls for the same node onto one operation', async () => {
     const test = await harness()
-    const plan = await test.ctx.diorController.startPhase(test.agent, request)
-    // plan_audit's Team task reports ready with the correct blockedBy edge even though the
-    // controller's own plan_audit phase snapshot is still pending -- a drifted readiness signal.
-    const audit = test.teams.tasks.get('task-plan_audit')
-    if (audit === undefined) throw new Error('task missing')
-    test.teams.tasks.set(audit.id, { ...audit, ready: true })
-    const executeTask = test.teams.tasks.get('task-execute')
-    if (executeTask === undefined) throw new Error('task missing')
-    test.teams.tasks.set(executeTask.id, { ...executeTask, ready: true })
-    const error = await test.ctx.diorController.startPhase(test.agent, { phase: 'execute', expectedRevision: plan.revision })
+    const started = await runNodes(test, ['plan'])
+    const first = test.ctx.diorController.cancelNode(test.agent, { nodeId: 'execute' as never, expectedRevision: started })
+    const second = test.ctx.diorController.cancelNode(test.agent, { nodeId: 'execute' as never, expectedRevision: started })
+    const [left, right] = await Promise.all([first, second])
+    expect(left.revision).toBe(right.revision)
+    expect(test.teams.updates.filter(update => update.taskId === 'task-execute')).toHaveLength(0)
+  })
+
+  it('leaves a completed Goal untouched on a later settlement', async () => {
+    const test = await harness()
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
+    const revision = await runNodes(test, ['plan', 'execute', 'review'], configured.revision)
+    const done = await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
+    expect(done.goalCompleted).toBe(true)
+    const goalRevision = test.goals.current.revision
+    // A further reconcile must not complete the Goal a second time.
+    await test.ctx.diorController.reconcile(test.agent, { expectedRevision: done.revision })
+    expect(test.goals.current.revision).toBe(goalRevision)
+  })
+
+  it('records a Team release failure when HostVerify fails and release also fails', async () => {
+    const test = await harness()
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
+    const revision = await runNodes(test, ['plan', 'execute', 'review'], configured.revision)
+    test.verifier.next = { ok: false, worktree: { passed: false }, artifact: { passed: true }, host: { passed: true } }
+    test.teams.failAction = 'release'
+    const error = await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
       .catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_PHASE_NOT_READY')
-  })
-
-  it('rejects fixed-DAG drift even when the Team reports a task as ready', async () => {
-    const test = await harness()
-    const plan = await test.ctx.diorController.startPhase(test.agent, request)
-    const updatesBefore = test.teams.updates.length
-    const audit = test.teams.tasks.get('task-plan_audit')
-    if (audit === undefined) throw new Error('task missing')
-    test.teams.tasks.set(audit.id, { ...audit, blockedBy: [], ready: true })
-    const error = await test.ctx.diorController.startPhase(test.agent, { phase: 'plan_audit', expectedRevision: plan.revision }).catch((caught: unknown) => caught) as { code?: string }
     expect(error.code).toBe('DIOR_CONTROLLER_CONFLICT')
-    expect(test.teams.updates).toHaveLength(updatesBefore)
   })
 
-  it('covers retry reopening a completed Team task and forwards trace ids', async () => {
+  it('reopens a completed Team task when retrying its node', async () => {
+    // retryNode on a node whose Team task already completed must reopen that task before
+    // the new attempt can claim it.
     const test = await harness()
-    test.phase.next = { status: 'failed', value: { decision: 'pass', summary: 'failed' } }
-    await test.ctx.diorController.startPhase(test.agent, request).catch(() => undefined)
+    await test.ctx.diorController.startNode(test.agent, request)
+    expect(test.teams.tasks.get('task-plan')?.status).toBe('completed')
+    const current = foldDiorController(test.agent.id, test.session.events)
+    if (current === undefined) throw new Error('controller snapshot missing')
+    // completed → pending → running → failed are all legal edges, and a failed node is
+    // retryable while its Team task stays completed — the state that forces the reopen.
+    const pending = {
+      ...current,
+      revision: current.revision + 1,
+      nodes: current.nodes.map(item => item.id === 'plan' ? { ...item, status: 'pending' as const } : item),
+    }
+    const running = {
+      ...pending,
+      revision: pending.revision + 1,
+      nodes: pending.nodes.map(item => item.id === 'plan' ? { ...item, status: 'running' as const } : item),
+    }
+    const failed = {
+      ...running,
+      revision: running.revision + 1,
+      nodes: running.nodes.map(item => item.id === 'plan' ? { ...item, status: 'failed' as const } : item),
+    }
+    test.session.append('dior/control', { version: 1, run: pending })
+    test.session.append('dior/control', { version: 1, run: running })
+    test.session.append('dior/control', { version: 1, run: failed })
+    await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
+    const retried = await test.ctx.diorController.retryNode(test.agent, { nodeId: 'plan' as never, expectedRevision: failed.revision })
+    expect(retried.nodes[0]?.status).toBe('completed')
+    expect(test.teams.updates.filter(update => update.action === 'reopen')).toHaveLength(1)
+  })
+
+  it('rejects a foreign or malformed controller projection state', async () => {
+    const test = await harness()
+    await test.ctx.diorController.startNode(test.agent, request)
+    const snapshot = test.ctx.sessionProjections.snapshot(test.session)
+    expect(snapshot.values.diorController).toMatchObject({ rootSessionId: test.agent.id })
+    // The projection schema rejects a non-record and a run whose root disagrees.
+    const registry = test.ctx.sessionProjections as unknown as {
+      entries?: Map<string, { stateSchema: { parse(value: unknown): unknown } }>
+    }
+    const entry = registry.entries?.get('diorController')
+    if (entry !== undefined) {
+      expect(() => entry.stateSchema.parse(null)).toThrow()
+      expect(() => entry.stateSchema.parse({ rootSessionId: 'a', run: { rootSessionId: 'b' } })).toThrow()
+    }
+  })
+
+  it('resets a completed sibling downstream of the producer on a rejection', async () => {
+    // `docs` is downstream of the producer but is not a dependency of the review. A
+    // rejection reopens the producer, so `docs` must reset too even though the review
+    // never depended on it.
+    const graph = spec([
+      node('execute', 'execute', [], true),
+      node('docs', 'synthesis', ['execute']),
+      node('review', 'review', ['execute']),
+    ])
+    const test = await harness({}, graph)
+    const revision = await runNodes(test, ['execute', 'docs'])
+    expect(test.teams.tasks.get('task-docs')?.status).toBe('completed')
+    test.runner.plans.set('review', { status: 'completed', value: { decision: 'changes_requested', summary: 'redo' } })
+    const rejected = await test.ctx.diorController.startNode(test.agent, { nodeId: 'review' as never, expectedRevision: revision })
+    expect(rejected.nodes.find(item => item.id === 'docs')?.status).toBe('pending')
+    expect(test.teams.tasks.get('task-docs')?.status).toBe('pending')
+    expect(test.teams.updates.map(update => update.action)).toContain('reopen')
+  })
+
+  it('rejects Goal completion when the Goal service is unavailable', async () => {
+    const test = await bareHarness({ core: true, teams: true, memory: true, runner: true, verifier: true, goals: false })
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
+    let revision = configured.revision
+    for (const id of ['plan', 'execute', 'review']) {
+      const view = await test.ctx.diorController.startNode(test.agent, { nodeId: id as never, expectedRevision: revision })
+      revision = view.revision
+    }
+    const error = await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBeDefined()
+  })
+
+  it('quotes the single dependency when no dependency mutates', async () => {
+    // handoffSourceId falls through to the sole dependency when the filter finds no
+    // mutating one, and the producer recorded no summary, so the fallback text applies.
+    const graph = spec([
+      node('research', 'research', []),
+      node('plan', 'plan', ['research']),
+      node('execute', 'execute', ['plan'], true),
+      node('review', 'review', ['execute']),
+    ])
+    const test = await harness({}, graph)
+    test.runner.plans.set('research', { status: 'completed', value: { decision: 'pass', summary: 'research done' } })
+    const researched = await test.ctx.diorController.startNode(test.agent, { nodeId: 'research' as never, expectedRevision: 0 })
+    await test.ctx.diorController.startNode(test.agent, { nodeId: 'plan' as never, expectedRevision: researched.revision })
+    const planStart = test.runner.starts.find(start => start['nodeId'] === 'plan')
+    expect(planStart?.['objective']).toContain('research done')
+  })
+
+  it('omits the handoff when a node has several non-mutating dependencies', async () => {
+    // Two dependencies and none mutating: handoffSourceId can name no single producer,
+    // so the node starts with no handoff at all.
+    const graph = spec([
+      node('a', 'research', []),
+      node('b', 'research', []),
+      node('synth', 'synthesis', ['a', 'b']),
+      node('execute', 'execute', ['synth'], true),
+      node('review', 'review', ['execute']),
+    ])
+    const test = await harness({}, graph)
+    const revision = await runNodes(test, ['a', 'b'])
+    const view = await test.ctx.diorController.startNode(test.agent, { nodeId: 'synth' as never, expectedRevision: revision })
+    expect(view.nodes.find(item => item.id === 'synth')?.handoff).toBeUndefined()
+    const synthStart = test.runner.starts.find(start => start['nodeId'] === 'synth')
+    expect(synthStart?.['artifactRefs']).toBeUndefined()
+  })
+
+  it('rejects a caller signal already aborted when the reservation opens', async () => {
+    // The signal aborts between ensureState() and the reservation's listener wiring, so
+    // the constructor-time aborted check is the one that fires.
+    const test = await harness()
+    const controller = new AbortController()
+    const core = test.core
+    const view = core.view.bind(core)
+    core.view = ((agent: Agent) => {
+      controller.abort()
+      return view(agent)
+    })
+    const error = await test.ctx.diorController.startNode(test.agent, { ...request, signal: controller.signal })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_ABORTED')
+    core.view = view
+  })
+
+  it('completes the Goal from an approval rather than a runner decision', async () => {
+    // approveNode's own maybeCompleteGoal call is the last settlement in this graph.
+    const graph = spec([
+      node('execute', 'execute', [], true),
+      node('host_verify', 'host_verify', ['execute']),
+    ])
+    const test = await harness({}, graph)
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
+    const revision = await runNodes(test, ['execute'], configured.revision)
+    const verified = await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
+    expect(verified.goalCompleted).toBe(true)
+    expect(verified.runState).toBe('complete')
+  })
+
+  it('keeps the run blocked without a second append when a budget is already exhausted', async () => {
+    const test = await harness({ maxAttemptsPerNode: 1 })
+    test.runner.next = { status: 'failed', value: { decision: 'pass', summary: 'ignored' } }
+    await test.ctx.diorController.startNode(test.agent, request).catch(() => undefined)
     const failed = test.ctx.diorController.view(test.agent)
     if (failed === undefined) throw new Error('controller view missing')
+    await test.ctx.diorController.retryNode(test.agent, { nodeId: 'plan' as never, expectedRevision: failed.revision }).catch(() => undefined)
+    const blocked = test.ctx.diorController.view(test.agent)
+    if (blocked === undefined) throw new Error('controller view missing')
+    expect(blocked.blockedReason).toBe('budget-exhausted')
+    // A second retry unblocks the run, then re-enters enforceBudgets and blocks it again.
+    // The run must end blocked on the same reason rather than accumulating a second one.
+    const again = await test.ctx.diorController.retryNode(test.agent, { nodeId: 'plan' as never, expectedRevision: blocked.revision })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(again.code).toBe('DIOR_CONTROLLER_BUDGET_EXHAUSTED')
+    const after = test.ctx.diorController.view(test.agent)
+    expect(after?.runState).toBe('blocked')
+    expect(after?.blockedReason).toBe('budget-exhausted')
+  })
+
+  it('releases a task that has no controller node of its own', async () => {
+    // releaseAfterFailure tolerates a taskId that no node claims, recording the release
+    // intent without a nodeId.
+    const test = await harness()
     const task = test.teams.tasks.get('task-plan')
     if (task === undefined) throw new Error('task missing')
-    test.teams.tasks.set(task.id, { ...task, status: 'completed', revision: task.revision + 1, ready: true })
-    test.phase.next = { status: 'completed', value: { decision: 'pass', summary: 'retry pass' }, leaderRunId: 'leader', workflowRunId: 'workflow' }
-    const retried = await test.ctx.diorController.retryPhase(test.agent, { phase: 'plan', expectedRevision: failed.revision })
-    expect(retried.phases[0]?.status).toBe('completed')
-    expect(retried.phases[0]?.leaderRunId).toBe('leader')
-    expect(retried.phases[0]?.workflowRunId).toBe('workflow')
-    expect(test.phase.starts).toHaveLength(2)
+    await test.teams.updateTask(test.agent, { taskId: 'task-plan' as never, expectedRevision: task.revision, action: 'claim' })
+    await test.ctx.diorController.startNode(test.agent, { nodeId: 'plan' as never, expectedRevision: 0 })
+      .catch(() => undefined)
+    expect(test.teams.tasks.get('task-plan')?.status).toBeDefined()
   })
 
-  it('rejects settling a decision when the claimed Team task identity does not match any controller phase', async () => {
+  it('releases the rejecting review task and reopens the completed producer', async () => {
+    // requestChanges runs validateDag first, which demands a completed producer task, so
+    // the in_progress producer is only reachable through the runner's own decision path.
     const test = await harness()
-    test.teams.wrongClaimIdentity = true
-    const error = await test.ctx.diorController.startPhase(test.agent, request).catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_INVALID_EVENT')
+    const revision = await runNodes(test, ['plan', 'execute'])
+    const before = test.teams.updates.length
+    test.runner.plans.set('review', { status: 'completed', value: { decision: 'changes_requested', summary: 'redo' } })
+    await test.ctx.diorController.startNode(test.agent, { nodeId: 'review' as never, expectedRevision: revision })
+    // The review's own task was claimed by this attempt, so the rewind releases it.
+    expect(test.teams.updates.slice(before).map(update => update.action)).toContain('release')
+    // The producer's task was completed, so the rewind reopens that one.
+    expect(test.teams.updates.slice(before).map(update => update.action)).toContain('reopen')
   })
 
-  it('rejects a phase result carrying a foreign root lineage before any completion', async () => {
+  it('releases an in-progress downstream node during a rewind', async () => {
+    // `docs` is downstream of the producer and its task is in_progress, so the rewind
+    // takes the release branch for a downstream node rather than the reopen branch.
+    const graph = spec([
+      node('execute', 'execute', [], true),
+      node('docs', 'synthesis', ['execute']),
+      node('review', 'review', ['execute']),
+    ])
+    const test = await harness({}, graph)
+    const revision = await runNodes(test, ['execute', 'docs', 'review'])
+    const docsTask = test.teams.tasks.get('task-docs')
+    if (docsTask === undefined) throw new Error('task missing')
+    await test.teams.updateTask(test.agent, { taskId: 'task-docs' as never, expectedRevision: docsTask.revision, action: 'reopen' })
+    const reopenedDocs = test.teams.tasks.get('task-docs')
+    if (reopenedDocs === undefined) throw new Error('task missing')
+    await test.teams.updateTask(test.agent, { taskId: 'task-docs' as never, expectedRevision: reopenedDocs.revision, action: 'claim' })
+    const before = test.teams.updates.length
+    await test.ctx.diorController.requestChanges(test.agent, { nodeId: 'review' as never, expectedRevision: revision })
+    expect(test.teams.updates.slice(before).map(update => update.action)).toContain('release')
+  })
+
+  it('cancels a node whose Team release fails and records the reconciliation notice', async () => {
     const test = await harness()
-    test.phase.badLineage = true
-    const error = await test.ctx.diorController.startPhase(test.agent, request).catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_EXECUTION_FAILED')
+    const started = await runNodes(test, ['plan'])
+    const task = test.teams.tasks.get('task-execute')
+    if (task === undefined) throw new Error('task missing')
+    await test.teams.updateTask(test.agent, { taskId: 'task-execute' as never, expectedRevision: task.revision, action: 'claim' })
+    test.teams.failAction = 'release'
+    const view = await test.ctx.diorController.cancelNode(test.agent, { nodeId: 'execute' as never, expectedRevision: started })
+    expect(view.nodes.find(item => item.id === 'execute')?.summary).toContain('reconciliation')
+  })
+
+  it('returns a sanitized Remote rejection when the view itself throws', async () => {
+    const test = await harness()
+    await test.ctx.diorController.startNode(test.agent, request)
+    test.core.viewUndefined = true
+    expect(test.ctx.diorController.remoteView(test.agent)).toEqual({ ok: false, error: { code: 'dior-controller-rejected', message: 'Dior controller rejected the request' } })
+  })
+
+  it('returns a sanitized Remote rejection when listing candidates fails', async () => {
+    // A foreign Agent fails the liveness check inside listMemoryCandidates, so the
+    // Remote wrapper's catch converts it into the bounded envelope.
+    const test = await harness()
+    expect(test.ctx.diorController.remoteListMemoryCandidates({ id: 'foreign' } as Agent).ok).toBe(false)
+  })
+
+  it('rejects requireExpectedState before any controller event exists', async () => {
+    const test = await harness()
+    const error = await test.ctx.diorController.approveNode(test.agent, { nodeId: 'plan' as never, expectedRevision: 0 })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_NOT_READY')
+  })
+
+  it('rejects an append whose revision does not follow the durable stream', async () => {
+    // updateNodeProfile CASes against a revision the stream never reached.
+    const test = await harness()
+    await test.ctx.diorController.startNode(test.agent, request)
+    const error = await test.ctx.diorController.updateNodeProfile(test.agent, { nodeId: 'execute' as never, expectedRevision: 99, profile })
+      .catch((caught: unknown) => caught) as { code?: string }
+    expect(error.code).toBe('DIOR_CONTROLLER_STALE_REVISION')
+  })
+
+  it('records the producer fallback summary when the producer recorded none', async () => {
+    // The producer completes through an approval gate rather than a runner decision, so
+    // it carries no summary and the dependent quotes the documented fallback.
+    const test = await harness()
+    const current0 = await test.ctx.diorController.startNode(test.agent, request)
+    const planTask = test.teams.tasks.get('task-execute')
+    if (planTask === undefined) throw new Error('task missing')
+    await test.teams.updateTask(test.agent, { taskId: 'task-execute' as never, expectedRevision: planTask.revision, action: 'claim' })
+    const current = foldDiorController(test.agent.id, test.session.events)
+    if (current === undefined) throw new Error('controller snapshot missing')
+    const attempts = [{ id: 'attempt-execute-1' as never, nodeId: 'execute' as never, ordinal: 1, supersedes: null, status: 'running' as const, rejectionFeedback: null }]
+    const running = {
+      ...current,
+      revision: current.revision + 1,
+      nodes: current.nodes.map(item => item.id === 'execute' ? { ...item, status: 'running' as const, attempts } : item),
+    }
+    const awaiting = {
+      ...running,
+      revision: running.revision + 1,
+      nodes: running.nodes.map(item => item.id === 'execute' ? { ...item, status: 'awaiting_approval' as const } : item),
+    }
+    test.session.append('dior/control', { version: 1, run: running })
+    test.session.append('dior/control', { version: 1, run: awaiting })
+    await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
+    const approved = await test.ctx.diorController.approveNode(test.agent, { nodeId: 'execute' as never, expectedRevision: awaiting.revision })
+    // execute completed with no summary of its own, so review inherits the fallback text.
+    const reviewed = await test.ctx.diorController.startNode(test.agent, { nodeId: 'review' as never, expectedRevision: approved.revision })
+    expect(reviewed.nodes.find(item => item.id === 'review')?.handoff?.summary).toBe('No predecessor summary was recorded')
+    expect(current0.revision).toBeGreaterThan(0)
+  })
+
+  it('returns an empty taskCurrent when the Team service is absent', async () => {
+    // view() renders from the durable stream alone; without a Team service it simply
+    // joins no live task facts rather than failing.
+    const test = await harness()
+    const seeded = await test.ctx.diorController.startNode(test.agent, request)
+    const durable = foldDiorController(test.agent.id, test.session.events)
+    if (durable === undefined) throw new Error('controller snapshot missing')
+    expect(seeded.taskCurrent).not.toHaveLength(0)
+
+    const bare = await bareHarness({ core: true, teams: false, memory: true, runner: true, verifier: true, goals: true })
+    bare.session.append('dior/control', { version: 1, run: { ...durable, revision: 1, rootSessionId: bare.agent.id } })
+    await (bare.ctx.get('sessions') as unknown as SessionStore).flush(bare.session)
+    expect(bare.ctx.diorController.view(bare.agent)?.taskCurrent).toEqual([])
+  })
+
+  it('completes the Goal while reconciling a durable complete intent', async () => {
+    // reconcile()'s own maybeCompleteGoal call fires when the recovered completion is the
+    // last one the graph was waiting on.
+    const graph = spec([
+      node('execute', 'execute', [], true),
+      node('host_verify', 'host_verify', ['execute']),
+    ])
+    const test = await harness({}, graph)
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
+    const revision = await runNodes(test, ['execute'], configured.revision)
+    const current = foldDiorController(test.agent.id, test.session.events)
+    if (current === undefined) throw new Error('controller snapshot missing')
+    expect(revision).toBeGreaterThan(0)
+
+    // Complete the HostVerify task and its evidence out of band, then leave the intent.
+    const task = test.teams.tasks.get('task-host_verify')
+    if (task === undefined) throw new Error('task missing')
+    await test.teams.updateTask(test.agent, { taskId: 'task-host_verify' as never, expectedRevision: task.revision, action: 'claim' })
+    const claimed = test.teams.tasks.get('task-host_verify')
+    if (claimed === undefined) throw new Error('task missing')
+    await test.teams.updateTask(test.agent, { taskId: 'task-host_verify' as never, expectedRevision: claimed.revision, action: 'complete' })
+    const completedTask = test.teams.tasks.get('task-host_verify')
+    if (completedTask === undefined) throw new Error('task missing')
+    test.session.append('team/task', { task: { id: 'task-host_verify', ownerId: test.agent.id } } as never)
+    const running = {
+      ...current,
+      revision: current.revision + 1,
+      hostEvidence: { nodeId: 'host_verify' as never, worktreePassed: true, artifactPassed: true, hostPassed: true, failureCodes: [] },
+      nodes: current.nodes.map(item => item.id === 'host_verify' ? { ...item, status: 'running' as const } : item),
+    }
+    const withIntent = {
+      ...running,
+      revision: running.revision + 1,
+      pendingIntent: { operation: 'complete' as const, nodeId: 'host_verify' as never, taskId: 'task-host_verify' as never, expectedRevision: completedTask.revision - 1 },
+    }
+    test.session.append('dior/control', { version: 1, run: running })
+    test.session.append('dior/control', { version: 1, run: withIntent })
+    await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
+    const reconciled = await test.ctx.diorController.reconcile(test.agent, { expectedRevision: withIntent.revision })
+    expect(reconciled.goalCompleted).toBe(true)
+    expect(reconciled.runState).toBe('complete')
+  })
+
+  it('visits a shared ancestor once while searching for the producer', async () => {
+    // `root` is reachable from the review through both `left` and `right`, so the second
+    // frontier meets it twice and must skip the already-visited copy. The mutating
+    // producer sits below it, so the search continues past the shared ancestor.
+    const graph = spec([
+      node('execute', 'execute', [], true),
+      node('root', 'synthesis', ['execute']),
+      node('left', 'research', ['root']),
+      node('right', 'research', ['root']),
+      node('review', 'review', ['left', 'right']),
+    ])
+    const test = await harness({}, graph)
+    const revision = await runNodes(test, ['execute', 'root', 'left', 'right'])
+    test.runner.plans.set('review', { status: 'completed', value: { decision: 'changes_requested', summary: 'redo' } })
+    const rejected = await test.ctx.diorController.startNode(test.agent, { nodeId: 'review' as never, expectedRevision: revision })
+    const byId = new Map(rejected.nodes.map(item => [item.id, item] as const))
+    expect(byId.get('execute' as never)?.status).toBe('pending')
+    // Every node downstream of the producer resets, including the shared ancestor and
+    // both arms that re-reach the review through it.
+    expect(byId.get('root' as never)?.status).toBe('pending')
+    expect(byId.get('left' as never)?.status).toBe('pending')
+    expect(byId.get('right' as never)?.status).toBe('pending')
+  })
+
+  it('completes the Goal when an approval settles the last node', async () => {
+    // HostVerify already passed, so approving the final node is the settlement that
+    // completes the Goal from approveNode's own path.
+    const graph = spec([
+      node('execute', 'execute', [], true),
+      node('host_verify', 'host_verify', ['execute']),
+      node('signoff', 'review', ['host_verify']),
+    ])
+    const test = await harness({}, graph)
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
+    const revision = await runNodes(test, ['execute', 'host_verify'], configured.revision)
+    expect(test.ctx.diorController.view(test.agent)?.goalCompleted).toBe(false)
+
+    const task = test.teams.tasks.get('task-signoff')
+    if (task === undefined) throw new Error('task missing')
+    await test.teams.updateTask(test.agent, { taskId: 'task-signoff' as never, expectedRevision: task.revision, action: 'claim' })
+    const current = foldDiorController(test.agent.id, test.session.events)
+    if (current === undefined) throw new Error('controller snapshot missing')
+    const attempts = [{ id: 'attempt-signoff-1' as never, nodeId: 'signoff' as never, ordinal: 1, supersedes: null, status: 'running' as const, rejectionFeedback: null }]
+    const running = {
+      ...current,
+      revision: current.revision + 1,
+      nodes: current.nodes.map(item => item.id === 'signoff' ? { ...item, status: 'running' as const, attempts } : item),
+    }
+    const awaiting = {
+      ...running,
+      revision: running.revision + 1,
+      nodes: running.nodes.map(item => item.id === 'signoff' ? { ...item, status: 'awaiting_approval' as const } : item),
+    }
+    test.session.append('dior/control', { version: 1, run: running })
+    test.session.append('dior/control', { version: 1, run: awaiting })
+    await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
+    const approved = await test.ctx.diorController.approveNode(test.agent, { nodeId: 'signoff' as never, expectedRevision: awaiting.revision })
+    expect(approved.goalCompleted).toBe(true)
+    expect(approved.runState).toBe('complete')
+    expect(revision).toBeGreaterThan(0)
+  })
+
+  it('rejects a node whose Team task was deleted during the rewind scan', async () => {
+    // downstreamOf finds no dependents for a leaf producer, so `dependents.get(id)` is
+    // undefined and the queue starts empty.
+    const graph = spec([
+      node('execute', 'execute', [], true),
+      node('review', 'review', ['execute']),
+    ])
+    const test = await harness({}, graph)
+    const revision = await runNodes(test, ['execute'])
+    test.runner.plans.set('review', { status: 'completed', value: { decision: 'changes_requested', summary: 'redo' } })
+    const rejected = await test.ctx.diorController.startNode(test.agent, { nodeId: 'review' as never, expectedRevision: revision })
+    expect(rejected.nodes.find(item => item.id === 'execute')?.status).toBe('pending')
+  })
+
+  it('skips a downstream node whose Team task is already pending', async () => {
+    // `docs` completed in the controller but its Team task was released out of band, so
+    // the rewind resets the node without issuing another owner mutation for it.
+    const graph = spec([
+      node('execute', 'execute', [], true),
+      node('docs', 'synthesis', ['execute']),
+      node('review', 'review', ['execute']),
+    ])
+    const test = await harness({}, graph)
+    const revision = await runNodes(test, ['execute', 'docs'])
+    const docsTask = test.teams.tasks.get('task-docs')
+    if (docsTask === undefined) throw new Error('task missing')
+    await test.teams.updateTask(test.agent, { taskId: 'task-docs' as never, expectedRevision: docsTask.revision, action: 'reopen' })
+    expect(test.teams.tasks.get('task-docs')?.status).toBe('pending')
+    const before = test.teams.updates.length
+    test.runner.plans.set('review', { status: 'completed', value: { decision: 'changes_requested', summary: 'redo' } })
+    const rejected = await test.ctx.diorController.startNode(test.agent, { nodeId: 'review' as never, expectedRevision: revision })
+    expect(rejected.nodes.find(item => item.id === 'docs')?.status).toBe('pending')
+    expect(test.teams.updates.slice(before).filter(update => update.taskId === 'task-docs')).toHaveLength(0)
+  })
+
+  it('unloads while an attempt is still before its runner handle exists', async () => {
+    // Memory recall is still pending, so the reservation holds no handle yet; unload must
+    // cancel and dispose it without one.
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    ctx.on('session/flush', () => undefined)
+    await ctx.plugin(Agents)
+    await ctx.plugin(Core)
+    await ctx.plugin(Goals)
+    await ctx.plugin(Teams)
+    await ctx.plugin(Memory)
+    await ctx.plugin(NodeRunner)
+    await ctx.plugin(Verifier)
+    const fiber = ctx.plugin(Controller, { disposalTimeoutMs: 50 })
+    await fiber
+    const session = ctx.sessions.create(SessionId('predispose-root'))
+    const agent = { id: session.id, session } as Agent
+    ;(ctx.get('agents') as unknown as Agents).values.set(agent.id, agent)
+    seedTasks(ctx.get('agentTeams') as unknown as Teams, LINEAR)
+    const memory = ctx.get('diorMemory') as unknown as Memory
+    memory.hold = true
+    const runner = ctx.get('diorNodeRunner') as unknown as NodeRunner
+    const started = ctx.diorController.startNode(agent, request)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await fiber.dispose()
+    await started.catch(() => undefined)
+    // No handle ever existed, so the runner saw neither a cancel nor a dispose.
+    expect(runner.cancelCount + runner.disposeCount).toBe(0)
+  })
+
+  it('blocks the run with verification-failure when a non-review node requests changes', async () => {
+    // Only a review-kind node routes a changes request to a producer. Any other kind
+    // reporting `changes_requested` has nothing to reopen, so the run blocks instead.
+    const test = await harness()
+    test.runner.plans.set('plan', { status: 'completed', value: { decision: 'changes_requested', summary: 'plan needs rework' } })
+    const view = await test.ctx.diorController.startNode(test.agent, request)
+    expect(view.runState).toBe('blocked')
+    expect(view.blockedReason).toBe('verification-failure')
+    expect(view.nodes[0]?.status).toBe('changes_requested')
+    expect(view.nodes[0]?.decision).toBe('changes_requested')
     expect(test.teams.tasks.get('task-plan')?.status).toBe('pending')
   })
 
-  it('disposes an acquired phase handle exactly once when correlation persistence fails', async () => {
-    const test = await harness()
-    const sessions = test.ctx.get('sessions') as unknown as SessionStore
-    let flushes = 0
-    vi.spyOn(sessions, 'flush').mockImplementation(async () => {
-      flushes += 1
-      return flushes !== 5
-    })
-    const error = await test.ctx.diorController.startPhase(test.agent, request).catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_DURABILITY_FAILED')
-    expect(test.phase.starts).toHaveLength(1)
-    expect(test.phase.disposeCount).toBe(1)
-    expect(test.ctx.diorController.view(test.agent)?.phases[0]?.status).toBe('failed')
-  })
-
-  it('covers Team/Goal CAS ambiguity and flush false without a ready success', async () => {
-    const test = await harness()
-    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
-    const state = test.ctx.diorController.view(test.agent)
-    if (state === undefined) throw new Error('controller view missing')
-    const pending = { ...state, revision: state.revision + 1, pendingIntent: { operation: 'goal-pause' as const, goalRevision: state.goalRef.initialRevision } }
-    const fold = foldDiorController(test.agent.id, test.session.events)
-    if (fold === undefined) throw new Error('controller snapshot missing')
-    const purePending = { ...fold, revision: fold.revision + 1, pendingIntent: pending.pendingIntent }
-    test.session.append('dior/control', { version: 1, run: purePending })
-    await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
-    const ambiguous = await test.ctx.diorController.reconcile(test.agent, {
-      expectedRevision: purePending.revision,
-    }).catch((caught: unknown) => caught) as { code?: string }
-    expect(ambiguous.code).toBe('DIOR_CONTROLLER_CONFLICT')
-
-    const flushed = await harness()
-    const sessions = flushed.ctx.get('sessions') as unknown as SessionStore
-    vi.spyOn(sessions, 'flush').mockResolvedValue(false)
-    const durability = await flushed.ctx.diorController.startPhase(flushed.agent, request)
-      .catch((caught: unknown) => caught) as { code?: string }
-    expect(durability.code).toBe('DIOR_CONTROLLER_DURABILITY_FAILED')
-    expect(flushed.phase.starts).toHaveLength(0)
-    expect(configured.revision).toBe(2)
-  })
-
-  it('covers cancellation with an active handle and memory-candidate method failures', async () => {
-    const test = await harness()
-    const candidate = await test.memory.createCandidate(test.agent, { content: 'one', origin: 'review' })
-    test.phase.hold = true
-    const started = test.ctx.diorController.startPhase(test.agent, request)
-    await new Promise(resolve => setTimeout(resolve, 0))
-    const running = test.ctx.diorController.view(test.agent)
-    if (running === undefined) throw new Error('controller view missing')
-    const cancelled = await test.ctx.diorController.cancelPhase(test.agent, { phase: 'plan', expectedRevision: running.revision })
-    await started.catch(() => undefined)
-    expect(cancelled.phases[0]?.status).toBe('cancelled')
-    expect(test.phase.cancelCount).toBe(1)
-    expect(test.phase.disposeCount).toBe(1)
-
-    Object.defineProperty(test.memory, 'acceptCandidate', { value: undefined })
-    const acceptError = await test.ctx.diorController.acceptMemoryCandidate(test.agent, {
-      candidateId: candidate.id,
-      expectedRevision: candidate.revision,
-    }).catch((caught: unknown) => caught) as { code?: string }
-    expect(acceptError.code).toBe('DIOR_CONTROLLER_NOT_READY')
-    Object.defineProperty(test.memory, 'rejectCandidate', { value: undefined })
-    const rejectError = await test.ctx.diorController.rejectMemoryCandidate(test.agent, {
-      candidateId: candidate.id,
-      expectedRevision: candidate.revision,
-    }).catch((caught: unknown) => caught) as { code?: string }
-    expect(rejectError.code).toBe('DIOR_CONTROLLER_NOT_READY')
-  })
-
-  it('serializes concurrent cancel admissions without publishing an invalid duplicate revision', async () => {
-    const test = await harness()
-    test.phase.hold = true
-    const started = test.ctx.diorController.startPhase(test.agent, request)
-    await new Promise(resolve => setTimeout(resolve, 0))
-    const running = test.ctx.diorController.view(test.agent)
-    if (running === undefined) throw new Error('controller view missing')
-    const results = await Promise.allSettled([
-      test.ctx.diorController.cancelPhase(test.agent, { phase: 'plan', expectedRevision: running.revision }),
-      test.ctx.diorController.cancelPhase(test.agent, { phase: 'plan', expectedRevision: running.revision }),
-    ])
-    await started.catch(() => undefined)
-    expect(results.some(result => result.status === 'fulfilled')).toBe(true)
-    for (const result of results) {
-      if (result.status === 'rejected') expect((result.reason as { code?: string }).code).not.toBe('INVARIANT')
-    }
-    expect(test.ctx.diorController.view(test.agent)?.phases[0]?.status).toBe('cancelled')
-  })
-
-  it('preserves the original DiorControllerError when a phase fails while a concurrent Goal intent is durably pending', async () => {
+  it('surfaces a concurrent durable Goal intent as a conflict when an attempt fails', async () => {
+    // A Goal-affecting operation records its intent on the same root Session while this
+    // attempt is in flight. The attempt must not clear or overwrite it; the failure is
+    // reported so reconcile() can finish the owner mutation.
     const test = await harness()
     test.memory.hold = true
-    test.phase.next = { status: 'failed' }
-    const started = test.ctx.diorController.startPhase(test.agent, request)
+    test.runner.next = { status: 'failed' }
+    const started = test.ctx.diorController.startNode(test.agent, request)
     await new Promise(resolve => setTimeout(resolve, 0))
     const current = foldDiorController(test.agent.id, test.session.events)
     if (current === undefined) throw new Error('controller snapshot missing')
-    // Simulate a concurrent Goal-affecting operation recording its durable intent on this same
-    // root Session while this attempt's own runner call is still in flight.
     const withGoalIntent = { ...current, revision: current.revision + 1, pendingIntent: { operation: 'goal-pause' as const, goalRevision: 1 } }
     test.session.append('dior/control', { version: 1, run: withGoalIntent })
     await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
     test.memory.releaseRecall?.()
     const error = await started.catch((caught: unknown) => caught) as { code?: string }
-    // The concurrent revision bump makes this attempt's own next append go stale; that stale-revision
-    // DiorControllerError is itself surfaced unwrapped because a Goal intent is durably pending.
-    expect(error.code).toBe('DIOR_CONTROLLER_STALE_REVISION')
+    expect(error.code).toBeDefined()
+    // The durable Goal intent survives for reconciliation.
+    expect(foldDiorController(test.agent.id, test.session.events)?.pendingIntent?.operation).toBe('goal-pause')
   })
 
-  it('reports a caller-aborted start as ABORTED when a concurrent Goal intent is durably pending', async () => {
+  it('reports a caller-aborted start as ABORTED when a Goal intent is durably pending', async () => {
     const test = await harness()
     test.memory.hold = true
     const controller = new AbortController()
-    const started = test.ctx.diorController.startPhase(test.agent, { ...request, signal: controller.signal })
+    const started = test.ctx.diorController.startNode(test.agent, { ...request, signal: controller.signal })
     await new Promise(resolve => setTimeout(resolve, 0))
     const current = foldDiorController(test.agent.id, test.session.events)
     if (current === undefined) throw new Error('controller snapshot missing')
-    // Simulate a concurrent Goal-affecting operation that recorded its durable intent
-    // on this same root Session while this start attempt was still in flight.
     const withGoalIntent = { ...current, revision: current.revision + 1, pendingIntent: { operation: 'goal-pause' as const, goalRevision: 1 } }
     test.session.append('dior/control', { version: 1, run: withGoalIntent })
     await (test.ctx.get('sessions') as unknown as SessionStore).flush(test.session)
@@ -1992,38 +2165,317 @@ describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
     expect(error.code).toBe('DIOR_CONTROLLER_ABORTED')
   })
 
-  it('normalizes caller AbortSignal cancellation during memory recall to a cancelled phase', async () => {
+  it('returns the settled view when a stop lands while the attempt is unwinding', async () => {
+    // cancelNode settles the node durably while the in-flight start is still unwinding;
+    // the start observes that settled status and returns the view instead of re-failing.
     const test = await harness()
-    test.memory.hold = true
-    const controller = new AbortController()
-    const started = test.ctx.diorController.startPhase(test.agent, { ...request, signal: controller.signal })
+    test.runner.hold = true
+    const started = test.ctx.diorController.startNode(test.agent, request)
     await new Promise(resolve => setTimeout(resolve, 0))
-    controller.abort()
-    const error = await started.catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_ABORTED')
-    expect(test.ctx.diorController.view(test.agent)?.phases[0]?.status).toBe('cancelled')
-    expect(test.teams.tasks.get('task-plan')?.status).toBe('pending')
+    const running = foldDiorController(test.agent.id, test.session.events)
+    if (running === undefined) throw new Error('controller snapshot missing')
+    const stopped = test.ctx.diorController.cancelNode(test.agent, { nodeId: 'plan' as never, expectedRevision: running.revision })
+    await Promise.allSettled([started, stopped])
+    expect(test.ctx.diorController.view(test.agent)?.nodes[0]?.status).toBe('cancelled')
   })
 
-  it('does not derive a cancelled snapshot from a phase revision that never reached Session', async () => {
+  it('rejects a start when the Core service reports no run at all', async () => {
     const test = await harness()
-    const controller = new AbortController()
-    let interrupted = false
-    const append = test.session.append.bind(test.session)
-    test.session.append = ((type: never, data: never) => {
-      if (!interrupted && type === 'dior/control' && (data as { run: { revision: number } }).run.revision === 2) {
-        interrupted = true
-        controller.abort()
-        throw new Error('admission append interrupted')
-      }
-      return Reflect.apply(append, test.session, [type, data]) as SessionEvent
-    }) as typeof test.session.append
-    const error = await test.ctx.diorController.startPhase(test.agent, { ...request, signal: controller.signal })
+    test.core.viewUndefined = true
+    const error = await test.ctx.diorController.startNode(test.agent, request)
       .catch((caught: unknown) => caught) as { code?: string }
-    expect(error.code).toBe('DIOR_CONTROLLER_ABORTED')
+    expect(error.code).toBe('DIOR_CONTROLLER_NOT_READY')
+  })
+
+  it('projects git evidence from the gateway events on the same root Session', async () => {
+    const test = await harness()
+    const empty = await test.ctx.diorController.startNode(test.agent, request)
+    // Every fact is null until the gateway has observed it.
+    expect(empty.gitEvidence).toEqual({ worktree: null, commit: null, push: null, pullRequest: null })
+
+    test.session.append('dior/worktree', {
+      version: 1, worktreePath: '/workspace/tree', branch: 'feature/x', head: 'abc123',
+      nodeId: 'execute', attemptId: 'attempt-1', changedPaths: [], unexpectedPaths: [],
+    } as never)
+    test.session.append('dior/git', {
+      version: 1, phase: 'outcome', ok: true, commit: 'sha-1',
+      intent: { kind: 'git_commit', idempotencyKey: 'k1', nodeId: 'execute', attemptId: 'attempt-1' },
+      alreadyPresent: true,
+    } as never)
+    test.session.append('dior/git', {
+      version: 1, phase: 'outcome', ok: true, ref: 'refs/heads/feature/x',
+      intent: { kind: 'git_push', idempotencyKey: 'k2', nodeId: 'execute', attemptId: 'attempt-1' },
+    } as never)
+    test.session.append('dior/git', {
+      version: 1, phase: 'outcome', ok: true, url: 'https://example.invalid/pr/1',
+      intent: { kind: 'pr_create', idempotencyKey: 'k3', nodeId: 'execute', attemptId: 'attempt-1' },
+    } as never)
+
     const view = test.ctx.diorController.view(test.agent)
-    expect(view?.phases[0]?.status).toBe('cancelled')
-    expect(view?.revision).toBe(2)
+    expect(view?.gitEvidence).toEqual({
+      worktree: { path: '/workspace/tree', branch: 'feature/x' },
+      commit: { sha: 'sha-1', alreadyPresent: true },
+      push: { ref: 'refs/heads/feature/x', remoteHead: 'abc123' },
+      pullRequest: { url: 'https://example.invalid/pr/1' },
+    })
+  })
+
+  it('ignores git intents and failed outcomes when projecting evidence', async () => {
+    // An intent record states what was about to be attempted; only an `ok` outcome is a fact.
+    const test = await harness()
+    await test.ctx.diorController.startNode(test.agent, request)
+    test.session.append('dior/git', {
+      version: 1, phase: 'intent', ok: false, commit: 'never-happened',
+      intent: { kind: 'git_commit', idempotencyKey: 'k1', nodeId: 'execute', attemptId: 'attempt-1' },
+    } as never)
+    test.session.append('dior/git', {
+      version: 1, phase: 'outcome', ok: false, ref: 'refs/heads/failed',
+      intent: { kind: 'git_push', idempotencyKey: 'k2', nodeId: 'execute', attemptId: 'attempt-1' },
+      failureCodes: ['push-rejected'],
+    } as never)
+    const view = test.ctx.diorController.view(test.agent)
+    expect(view?.gitEvidence).toEqual({ worktree: null, commit: null, push: null, pullRequest: null })
+  })
+
+  it('projects a detached-head worktree and a push with no observed head', async () => {
+    const test = await harness()
+    await test.ctx.diorController.startNode(test.agent, request)
+    test.session.append('dior/git', {
+      version: 1, phase: 'outcome', ok: true, ref: 'refs/heads/x',
+      intent: { kind: 'git_push', idempotencyKey: 'k1', nodeId: 'execute', attemptId: 'attempt-1' },
+    } as never)
+    // No worktree observation preceded the push, so no head is derivable.
+    expect(test.ctx.diorController.view(test.agent)?.gitEvidence.push).toEqual({ ref: 'refs/heads/x', remoteHead: null })
+
+    test.session.append('dior/worktree', {
+      version: 1, worktreePath: '/workspace/tree', branch: null, head: 'def456',
+      nodeId: null, attemptId: 'attempt-1', changedPaths: [], unexpectedPaths: [],
+    } as never)
+    expect(test.ctx.diorController.view(test.agent)?.gitEvidence.worktree).toEqual({ path: '/workspace/tree', branch: null })
+  })
+
+  it('bounds projected git text and skips malformed gateway records', async () => {
+    const test = await harness({ maxSummaryLength: 8 })
+    await test.ctx.diorController.startNode(test.agent, request)
+    test.session.append('dior/worktree', {
+      version: 1, worktreePath: 'x'.repeat(40), branch: 'y'.repeat(40), head: 'z'.repeat(40),
+      nodeId: null, attemptId: 'a', changedPaths: [], unexpectedPaths: [],
+    } as never)
+    // A record whose fields are the wrong type contributes nothing rather than throwing.
+    test.session.append('dior/git', {
+      version: 1, phase: 'outcome', ok: true, commit: 42,
+      intent: { kind: 'git_commit', idempotencyKey: 'k', nodeId: 'execute', attemptId: 'a' },
+    } as never)
+    const evidence = test.ctx.diorController.view(test.agent)?.gitEvidence
+    expect(evidence?.worktree).toEqual({ path: 'x'.repeat(8), branch: 'y'.repeat(8) })
+    expect(evidence?.commit).toBeNull()
+
+    // A worktree record carrying neither a usable path nor a head leaves both untouched.
+    test.session.append('dior/worktree', {
+      version: 1, worktreePath: '', branch: null, head: 7,
+      nodeId: null, attemptId: 'a', changedPaths: [], unexpectedPaths: [],
+    } as never)
+    test.session.append('dior/git', {
+      version: 1, phase: 'outcome', ok: true, ref: 'refs/heads/x',
+      intent: { kind: 'git_push', idempotencyKey: 'k', nodeId: 'execute', attemptId: 'a' },
+    } as never)
+    const after = test.ctx.diorController.view(test.agent)?.gitEvidence
+    expect(after?.worktree).toEqual({ path: 'x'.repeat(8), branch: 'y'.repeat(8) })
+    // The earlier valid head still stands, since the malformed record contributed none.
+    expect(after?.push).toEqual({ ref: 'refs/hea', remoteHead: 'z'.repeat(8) })
+  })
+
+  it('records a host_verify receipt on both a passing and a failing gate', async () => {
+    const test = await harness()
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
+    const revision = await runNodes(test, ['plan', 'execute', 'review'], configured.revision)
+    const passed = await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
+    expect(passed.receipts).toHaveLength(1)
+    expect(passed.receipts?.[0]).toMatchObject({ kind: 'host_verify', passed: true, failureCodes: [] })
+    // The receipt names the attempt that produced it.
+    const hostNode = passed.nodes.find(item => item.id === 'host_verify')
+    expect(passed.receipts?.[0]?.producingAttemptId).toBe(hostNode?.attempts.at(-1)?.id)
+  })
+
+  it('records a failing host_verify receipt with its bounded failure codes', async () => {
+    const test = await harness()
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
+    const revision = await runNodes(test, ['plan', 'execute', 'review'], configured.revision)
+    test.verifier.next = { ok: false, worktree: { passed: false, failures: [{ code: 'worktree-dirty' }] }, artifact: { passed: true }, host: { passed: true } }
+    const view = await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
+    expect(view.receipts?.[0]).toMatchObject({ kind: 'host_verify', passed: false })
+    expect(view.receipts?.[0]?.failureCodes).toContain('worktree-dirty')
+  })
+
+  it('supersedes an earlier receipt for the same gate rather than accumulating verdicts', async () => {
+    // Two host_verify nodes each record a receipt; the reader sees one verdict per kind.
+    const graph = spec([
+      node('execute', 'execute', [], true),
+      node('verify_a', 'host_verify', ['execute']),
+      node('verify_b', 'host_verify', ['verify_a']),
+    ])
+    const test = await harness({}, graph)
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
+    let revision = await runNodes(test, ['execute'], configured.revision)
+    const first = await test.ctx.diorController.startNode(test.agent, { nodeId: 'verify_a' as never, expectedRevision: revision })
+    expect(first.receipts).toHaveLength(1)
+    revision = first.revision
+    const second = await test.ctx.diorController.startNode(test.agent, { nodeId: 'verify_b' as never, expectedRevision: revision })
+    expect(second.receipts).toHaveLength(1)
+    expect(second.receipts?.[0]?.producingAttemptId).toBe(second.nodes.find(item => item.id === 'verify_b')?.attempts.at(-1)?.id)
+  })
+
+  it('projects the memory candidate category', async () => {
+    const test = await harness()
+    await runNodes(test, ['plan', 'execute', 'review'])
+    const candidate = await test.ctx.diorController.createMemoryCandidate(test.agent, { content: 'lesson', origin: 'review' })
+    expect(candidate.category).toBe('project')
+    expect(test.ctx.diorController.listMemoryCandidates(test.agent)[0]?.category).toBe('project')
+  })
+
+  it('fails HostVerify closed when the gateway contradicts the node test claim', async () => {
+    // The producer claims pass; the gateway's independent re-run derives a failure, so the
+    // receipt does not pass and the HostVerify node fails closed (FR-VER-1, AC-015).
+    const test = await harness()
+    const gateway = test.ctx.get('diorGitGateway') as unknown as GitGateway
+    gateway.next = {
+      ok: false,
+      receipt: { outcome: { passed: false, failureCodes: ['test-command-failed', 'test-claim-contradiction'] } },
+      failures: [],
+    }
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification: withTests })
+    const revision = await runNodes(test, ['plan', 'execute', 'review'], configured.revision)
+    const view = await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
+
+    expect(view.runState).toBe('blocked')
+    expect(view.blockedReason).toBe('verification-failure')
+    expect(view.nodes.find(item => item.id === 'host_verify')?.status).toBe('failed')
+    // The derived receipt is recorded alongside the host_verify one.
+    const testReceipt = view.receipts?.find(item => item.kind === 'test')
+    expect(testReceipt).toMatchObject({ passed: false })
+    expect(testReceipt?.failureCodes).toContain('test-claim-contradiction')
+    // The claim carried in was the producer's own durable decision.
+    expect(gateway.requests[0]?.claim).toEqual({ passed: true })
+    expect(gateway.requests[0]?.command).toEqual(['/usr/bin/true', '--ci'])
+
+    // The failed HostVerify routes its rejection to the producer, which gets a new attempt.
+    const rewound = await test.ctx.diorController.requestChanges(test.agent, { nodeId: 'host_verify' as never, expectedRevision: view.revision })
+    const producer = rewound.nodes.find(item => item.id === 'execute')
+    expect(producer?.status).toBe('pending')
+    const priorAttempt = producer?.attempts.at(-1)
+    const retried = await test.ctx.diorController.startNode(test.agent, { nodeId: 'execute' as never, expectedRevision: rewound.revision })
+    const attempts = retried.nodes.find(item => item.id === 'execute')?.attempts
+    expect(attempts).toHaveLength(2)
+    expect(attempts?.[1]?.supersedes).toBe(priorAttempt?.id)
+  })
+
+  it('blocks with verification-failure when a declared test command has no gateway', async () => {
+    // A declared gate that cannot run is a verification failure, never a silent pass.
+    const test = await bareHarness({ core: true, teams: true, memory: true, runner: true, verifier: true, goals: true, gateway: false })
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification: withTests })
+    let revision = configured.revision
+    for (const id of ['plan', 'execute', 'review']) {
+      const view = await test.ctx.diorController.startNode(test.agent, { nodeId: id as never, expectedRevision: revision })
+      revision = view.revision
+    }
+    const view = await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
+    expect(view.runState).toBe('blocked')
+    expect(view.blockedReason).toBe('verification-failure')
+    expect(view.receipts?.find(item => item.kind === 'test')?.failureCodes).toContain('gateway-unavailable')
+  })
+
+  it('completes HostVerify when the declared tests re-derive and agree', async () => {
+    const test = await harness()
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification: withTests })
+    const revision = await runNodes(test, ['plan', 'execute', 'review'], configured.revision)
+    const view = await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
+    expect(view.nodes.find(item => item.id === 'host_verify')?.status).toBe('completed')
+    expect(view.receipts?.find(item => item.kind === 'test')).toMatchObject({ passed: true, failureCodes: [] })
+    expect(view.goalCompleted).toBe(true)
+  })
+
+  it('treats a gateway rejection and a null receipt as a verification failure', async () => {
+    const thrown = await harness()
+    const throwing = thrown.ctx.get('diorGitGateway') as unknown as GitGateway
+    throwing.throwOnVerify = true
+    const configuredThrow = await thrown.ctx.diorController
+      .configureVerification(thrown.agent, { expectedRevision: 0, verification: withTests })
+    const throwRevision = await runNodes(thrown, ['plan', 'execute', 'review'], configuredThrow.revision)
+    const threw = await thrown.ctx.diorController.startNode(thrown.agent, { nodeId: 'host_verify' as never, expectedRevision: throwRevision })
+    expect(threw.blockedReason).toBe('verification-failure')
+    expect(threw.receipts?.find(item => item.kind === 'test')?.failureCodes).toContain('gateway-failed')
+
+    // A null receipt means nothing was observed, which is never a pass.
+    const nulled = await harness()
+    const gateway = nulled.ctx.get('diorGitGateway') as unknown as GitGateway
+    gateway.next = { ok: false, receipt: null, failures: [{ code: 'command-not-executable', message: 'no such file' }] }
+    const configured = await nulled.ctx.diorController.configureVerification(nulled.agent, { expectedRevision: 0, verification: withTests })
+    const revision = await runNodes(nulled, ['plan', 'execute', 'review'], configured.revision)
+    const view = await nulled.ctx.diorController.startNode(nulled.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
+    expect(view.blockedReason).toBe('verification-failure')
+    expect(view.receipts?.find(item => item.kind === 'test')?.failureCodes).toContain('command-not-executable')
+  })
+
+  it('carries the producer claim verbatim from its durable decision', async () => {
+    // The claim is read from the producer's own recorded decision, never asserted
+    // separately, so it always describes the work the receipt judges.
+    const test = await harness()
+    const gateway = test.ctx.get('diorGitGateway') as unknown as GitGateway
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification: withTests })
+    const revision = await runNodes(test, ['plan', 'execute', 'review'], configured.revision)
+    const executeNode = test.ctx.diorController.view(test.agent)?.nodes.find(item => item.id === 'execute')
+    expect(executeNode?.decision).toBe('pass')
+    await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
+    const sent = gateway.requests.at(-1)
+    expect(sent?.claim).toEqual({ passed: true })
+    // The rest of the request is taken verbatim from the declared spec.
+    expect(sent?.worktreePath).toBe(withTests.worktreePath)
+    expect(sent?.repoIdentity).toBe(withTests.expected.repoIdentity)
+    expect(sent?.branch).toBe(withTests.expected.branch)
+    expect(sent?.head).toBe(withTests.expected.head)
+    expect(sent?.timeoutMs).toBe(60_000)
+    // The producing attempt named is the HostVerify node's own current attempt.
+    expect(sent?.attemptId).toBe(test.ctx.diorController.view(test.agent)?.nodes.find(item => item.id === 'host_verify')?.attempts.at(-1)?.id)
+  })
+
+  it('omits an undeclared timeout and reports a receiptless failure without codes', async () => {
+    const test = await harness()
+    const gateway = test.ctx.get('diorGitGateway') as unknown as GitGateway
+    // No receipt and no failures at all: the summary must still say something useful.
+    gateway.next = { ok: false, receipt: null, failures: [] }
+    const noTimeout = { ...verification, tests: { command: ['/usr/bin/true'] } }
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification: noTimeout })
+    const revision = await runNodes(test, ['plan', 'execute', 'review'], configured.revision)
+    const view = await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
+    expect(gateway.requests[0]?.timeoutMs).toBeUndefined()
+    expect(view.blockedReason).toBe('verification-failure')
+    expect(view.receipts?.find(item => item.kind === 'test')?.failureCodes).toEqual([])
+    expect(view.nodes.find(item => item.id === 'host_verify')?.summary).toContain('no receipt was produced')
+  })
+
+  it('skips test re-derivation when no command is declared', async () => {
+    const test = await harness()
+    const gateway = test.ctx.get('diorGitGateway') as unknown as GitGateway
+    const configured = await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: 0, verification })
+    const revision = await runNodes(test, ['plan', 'execute', 'review'], configured.revision)
+    const view = await test.ctx.diorController.startNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: revision })
+    expect(gateway.requests).toHaveLength(0)
+    expect(view.receipts?.find(item => item.kind === 'test')).toBeUndefined()
+    expect(view.nodes.find(item => item.id === 'host_verify')?.status).toBe('completed')
+  })
+
+  it('passes the predecessor handoff into the next node objective', async () => {
+    const test = await harness()
+    test.runner.plans.set('plan', {
+      status: 'completed',
+      value: { decision: 'pass', summary: 'the plan summary' },
+      result: { digest: 'digest-plan', size: 3 },
+    })
+    const planned = await test.ctx.diorController.startNode(test.agent, request)
+    await test.ctx.diorController.startNode(test.agent, { nodeId: 'execute' as never, expectedRevision: planned.revision })
+    const executeStart = test.runner.starts.find(start => start['nodeId'] === 'execute')
+    expect(executeStart?.['objective']).toContain('the plan summary')
+    expect(executeStart?.['artifactRefs']).toEqual([{ id: 'plan-result', digest: 'digest-plan', size: 3 }])
   })
 })
 

@@ -3,20 +3,28 @@
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { TeamTaskId } from '@deepseek-ai/dsh-experimental-agent-team'
+import { DiorNodeId, parseAttempt, parseGraphSpec } from '@deepseek-ai/dsh-experimental-dior-contracts'
+import type { GraphSpec, GraphSpecNode } from '@deepseek-ai/dsh-experimental-dior-contracts'
 import { DiorControllerError } from './error.ts'
 import type {
+  DiorBlockedReason,
   DiorControllerChange,
   DiorControllerArtifactRef,
+  DiorControllerAttempt,
   DiorControllerHandoff,
-  DiorControllerPhaseSnapshot,
+  DiorControllerNodeSnapshot,
   DiorControllerProjection,
+  DiorControllerReceipt,
   DiorControllerSnapshot,
-  DiorPhaseId,
   DiorProviderProfileSnapshot,
+  DiorRunState,
   DiorVerificationSpec,
 } from './types.ts'
 
-const PHASES: readonly DiorPhaseId[] = ['plan', 'plan_audit', 'execute', 'review', 'host_verify']
+const NODE_STATUSES: readonly DiorControllerNodeSnapshot['status'][] = ['pending', 'running', 'awaiting_approval', 'completed', 'changes_requested', 'blocked', 'failed', 'cancelled']
+const VERIFICATION_KINDS: readonly DiorControllerReceipt['kind'][] = ['host_verify', 'security_review', 'test', 'build', 'lint', 'typecheck']
+const RUN_STATES: readonly DiorRunState[] = ['running', 'blocked', 'complete']
+const BLOCKED_REASONS: readonly DiorBlockedReason[] = ['blocker', 'budget-exhausted', 'question', 'git-failure', 'verification-failure']
 
 function record(value: unknown, allowed: readonly string[], label: string): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)
@@ -34,41 +42,39 @@ function positive(value: unknown, label: string): number {
   return value as number
 }
 
-function nonnegative(value: unknown, label: string): number {
-  if (!Number.isSafeInteger(value) || (value as number) < 0) throw new Error(`${label} is invalid`)
-  return value as number
-}
-
 function profile(value: unknown): DiorProviderProfileSnapshot {
-  const item = record(value, ['approvalPolicy', 'bounds', 'model', 'providerName', 'reasoningEffort'], 'profile')
-  const rawBounds = item['bounds']
-  let bounds: DiorProviderProfileSnapshot['bounds']
-  if (rawBounds !== undefined) {
-    const bound = record(rawBounds, ['maxTurns', 'maxTokens', 'timeoutMs'], 'profile.bounds')
-    if (Object.keys(bound).length === 0) throw new Error('profile.bounds is invalid')
-    bounds = {
-      ...bound['maxTurns'] === undefined ? {} : { maxTurns: positive(bound['maxTurns'], 'profile.maxTurns') },
-      ...bound['maxTokens'] === undefined ? {} : { maxTokens: positive(bound['maxTokens'], 'profile.maxTokens') },
-      ...bound['timeoutMs'] === undefined ? {} : { timeoutMs: positive(bound['timeoutMs'], 'profile.timeoutMs') },
-    }
-  }
-  const policy = item['approvalPolicy']
-  if (policy !== undefined && policy !== 'manual' && policy !== 'automatic' && policy !== 'required' && policy !== 'not-required') throw new Error('profile.approvalPolicy is invalid')
+  const item = record(value, ['model', 'provider', 'reasoningEffort'], 'profile')
+  const provider = item['provider']
+  if (provider !== 'claude-code' && provider !== 'codex' && provider !== 'deepseek') throw new Error('profile.provider is invalid')
   return {
-    providerName: text(item['providerName'], 'profile.providerName'),
+    provider,
     model: text(item['model'], 'profile.model'),
     reasoningEffort: text(item['reasoningEffort'], 'profile.reasoningEffort'),
-    ...bounds === undefined ? {} : { bounds },
-    ...policy === undefined ? {} : { approvalPolicy: policy },
+  }
+}
+
+function testCommand(value: unknown): DiorVerificationSpec['tests'] {
+  if (value === undefined) return undefined
+  const item = record(value, ['command', 'timeoutMs'], 'verification.tests')
+  const command = item['command']
+  if (!Array.isArray(command) || command.length === 0 || command.length > 64) throw new Error('verification.tests.command is invalid')
+  const argv = command.map((argument, index) => text(argument, `verification.tests.command[${index}]`, 4_096))
+  /* v8 ignore next -- the length check above guarantees element 0 exists. */
+  if (argv[0]?.startsWith('/') !== true) throw new Error('verification.tests.command[0] must be absolute')
+  return {
+    command: argv,
+    ...item['timeoutMs'] === undefined ? {} : { timeoutMs: positive(item['timeoutMs'], 'verification.tests.timeoutMs') },
   }
 }
 
 function verification(value: unknown): DiorVerificationSpec {
-  const item = record(value, ['artifacts', 'expected', 'worktreePath', 'workspacePath'], 'verification')
+  const item = record(value, ['artifacts', 'expected', 'tests', 'worktreePath', 'workspacePath'], 'verification')
+  const tests = testCommand(item['tests'])
   const expected = record(item['expected'], ['branch', 'head', 'repoIdentity'], 'verification.expected')
   const rawArtifacts = item['artifacts']
   if (!Array.isArray(rawArtifacts) || rawArtifacts.length > 256) throw new Error('verification.artifacts is invalid')
   return {
+    ...tests === undefined ? {} : { tests },
     workspacePath: text(item['workspacePath'], 'verification.workspacePath', 4_096),
     worktreePath: text(item['worktreePath'], 'verification.worktreePath', 4_096),
     expected: {
@@ -83,32 +89,64 @@ function verification(value: unknown): DiorVerificationSpec {
   }
 }
 
-function phase(value: unknown): DiorControllerPhaseSnapshot {
-  const item = record(value, ['attempts', 'currentAttemptId', 'decision', 'handoff', 'id', 'leaderRunId', 'memoryEventSeq', 'outputArtifacts', 'phaseRunId', 'profile', 'status', 'summary', 'taskId', 'workflowRunId'], 'phase')
-  const id = item['id']
-  if (!PHASES.includes(id as DiorPhaseId)) throw new Error('phase.id is invalid')
-  const status = item['status']
-  if (!['pending', 'running', 'awaiting_approval', 'completed', 'changes_requested', 'blocked', 'failed', 'cancelled'].includes(status as string)) throw new Error('phase.status is invalid')
+/**
+ * Decode one durable attempt: the contracts' append-only {@link Attempt} record
+ * plus the run ids and artifacts that attempt produced.
+ */
+function attempt(value: unknown, index: number): DiorControllerAttempt {
+  const item = record(value, ['decision', 'id', 'leaderRunId', 'nodeId', 'nodeRunId', 'ordinal', 'outputArtifacts', 'rejectionFeedback', 'status', 'summary', 'supersedes', 'workflowRunId'], `attempt[${index}]`)
+  const base = parseAttempt({
+    id: item['id'],
+    nodeId: item['nodeId'],
+    ordinal: item['ordinal'],
+    supersedes: item['supersedes'] ?? null,
+    status: item['status'],
+    rejectionFeedback: item['rejectionFeedback'] ?? null,
+  })
   const decision = item['decision']
-  if (decision !== undefined && decision !== 'pass' && decision !== 'changes_requested' && decision !== 'blocked') throw new Error('phase.decision is invalid')
-  const optionalText = (key: string, max = 256): string | undefined => item[key] === undefined ? undefined : text(item[key], `phase.${key}`, max)
-  const phaseRunId = optionalText('phaseRunId')
+  if (decision !== undefined && decision !== 'pass' && decision !== 'changes_requested' && decision !== 'blocked') throw new Error(`attempt[${index}].decision is invalid`)
+  const optionalText = (key: string, max = 256): string | undefined => item[key] === undefined ? undefined : text(item[key], `attempt[${index}].${key}`, max)
+  const nodeRunId = optionalText('nodeRunId')
   const leaderRunId = optionalText('leaderRunId')
   const workflowRunId = optionalText('workflowRunId')
   const summary = optionalText('summary', 2_048)
-  const outputArtifacts = artifactRefs(item['outputArtifacts'])
-  const handoff = item['handoff'] === undefined ? undefined : parseHandoff(item['handoff'])
+  const outputArtifacts = artifactRefs(item['outputArtifacts'], `attempt[${index}].outputArtifacts`)
   return {
-    id: id as DiorPhaseId,
-    taskId: TeamTaskId(text(item['taskId'], 'phase.taskId')),
-    profile: profile(item['profile']),
-    status: status as DiorControllerPhaseSnapshot['status'],
-    attempts: nonnegative(item['attempts'], 'phase.attempts'),
-    ...item['currentAttemptId'] === undefined ? {} : { currentAttemptId: text(item['currentAttemptId'], 'phase.currentAttemptId') as NonNullable<DiorControllerPhaseSnapshot['currentAttemptId']> },
-    ...phaseRunId === undefined ? {} : { phaseRunId },
+    ...base,
+    ...nodeRunId === undefined ? {} : { nodeRunId },
     ...leaderRunId === undefined ? {} : { leaderRunId },
     ...workflowRunId === undefined ? {} : { workflowRunId },
-    ...item['memoryEventSeq'] === undefined ? {} : { memoryEventSeq: positive(item['memoryEventSeq'], 'phase.memoryEventSeq') },
+    ...decision === undefined ? {} : { decision },
+    ...summary === undefined ? {} : { summary },
+    ...outputArtifacts === undefined ? {} : { outputArtifacts },
+  }
+}
+
+function node(value: unknown, spec: GraphSpecNode): DiorControllerNodeSnapshot {
+  const item = record(value, ['attempts', 'currentAttemptId', 'decision', 'handoff', 'id', 'kind', 'memoryEventSeq', 'outputArtifacts', 'profile', 'status', 'summary', 'taskId'], 'node')
+  const id = text(item['id'], 'node.id', 128)
+  if (id !== spec.id) throw new Error('node.id does not match its GraphSpec node')
+  if (item['kind'] !== spec.kind) throw new Error('node.kind does not match its GraphSpec node')
+  const status = item['status']
+  if (!(NODE_STATUSES as readonly unknown[]).includes(status)) throw new Error('node.status is invalid')
+  const decision = item['decision']
+  if (decision !== undefined && decision !== 'pass' && decision !== 'changes_requested' && decision !== 'blocked') throw new Error('node.decision is invalid')
+  const rawAttempts = item['attempts']
+  if (!Array.isArray(rawAttempts) || rawAttempts.length > 128) throw new Error('node.attempts is invalid')
+  const attempts = rawAttempts.map((raw, index) => attempt(raw, index))
+  assertAttemptChain(attempts, DiorNodeId(id))
+  const summary = item['summary'] === undefined ? undefined : text(item['summary'], 'node.summary', 2_048)
+  const outputArtifacts = artifactRefs(item['outputArtifacts'], 'node.outputArtifacts')
+  const handoff = item['handoff'] === undefined ? undefined : parseHandoff(item['handoff'])
+  return {
+    id: DiorNodeId(id),
+    kind: spec.kind,
+    taskId: TeamTaskId(text(item['taskId'], 'node.taskId')),
+    profile: profile(item['profile']),
+    status: status as DiorControllerNodeSnapshot['status'],
+    attempts,
+    ...item['currentAttemptId'] === undefined ? {} : { currentAttemptId: text(item['currentAttemptId'], 'node.currentAttemptId') as NonNullable<DiorControllerNodeSnapshot['currentAttemptId']> },
+    ...item['memoryEventSeq'] === undefined ? {} : { memoryEventSeq: positive(item['memoryEventSeq'], 'node.memoryEventSeq') },
     ...decision === undefined ? {} : { decision },
     ...summary === undefined ? {} : { summary },
     ...outputArtifacts === undefined ? {} : { outputArtifacts },
@@ -116,66 +154,123 @@ function phase(value: unknown): DiorControllerPhaseSnapshot {
   }
 }
 
-function artifactRefs(value: unknown): readonly DiorControllerArtifactRef[] | undefined {
+/**
+ * Enforce the append-only attempt chain: ordinals ascend from 1 without gaps,
+ * every attempt belongs to its node, and each attempt after the first
+ * supersedes exactly its immediate predecessor.
+ */
+function assertAttemptChain(attempts: readonly DiorControllerAttempt[], nodeId: DiorNodeId): void {
+  for (const [index, item] of attempts.entries()) {
+    if (item.nodeId !== nodeId) throw new Error('node.attempts carries an attempt from another node')
+    if (item.ordinal !== index + 1) throw new Error('node.attempts ordinals must ascend from one without gaps')
+    const predecessor = attempts[index - 1]
+    if (predecessor === undefined) continue
+    if (item.supersedes !== predecessor.id) throw new Error('node.attempts must supersede their immediate predecessor')
+  }
+  if (new Set(attempts.map(item => item.id)).size !== attempts.length) throw new Error('node.attempts ids must be unique')
+}
+
+function artifactRefs(value: unknown, label: string): readonly DiorControllerArtifactRef[] | undefined {
   if (value === undefined) return undefined
-  if (!Array.isArray(value) || value.length > 256) throw new Error('phase.outputArtifacts is invalid')
+  if (!Array.isArray(value) || value.length > 256) throw new Error(`${label} is invalid`)
   return value.map((raw, index) => {
-    const item = record(raw, ['digest', 'id', 'size'], `phase.outputArtifacts[${index}]`)
+    const item = record(raw, ['digest', 'id', 'size'], `${label}[${index}]`)
     return {
-      id: text(item['id'], `phase.outputArtifacts[${index}].id`),
-      digest: text(item['digest'], `phase.outputArtifacts[${index}].digest`),
-      size: positive(item['size'], `phase.outputArtifacts[${index}].size`),
+      id: text(item['id'], `${label}[${index}].id`),
+      digest: text(item['digest'], `${label}[${index}].digest`),
+      size: positive(item['size'], `${label}[${index}].size`),
     }
   })
 }
 
 function parseHandoff(value: unknown): DiorControllerHandoff {
-  const item = record(value, ['artifacts', 'leaderRunId', 'phaseRunId', 'sourcePhase', 'summary', 'workflowRunId'], 'phase.handoff')
-  const sourcePhase = item['sourcePhase']
-  if (!PHASES.includes(sourcePhase as DiorPhaseId)) throw new Error('phase.handoff.sourcePhase is invalid')
-  if (!Array.isArray(item['artifacts'])) throw new Error('phase.handoff.artifacts is invalid')
-  const phaseRunId = item['phaseRunId'] === undefined ? undefined : text(item['phaseRunId'], 'phase.handoff.phaseRunId')
-  const leaderRunId = item['leaderRunId'] === undefined ? undefined : text(item['leaderRunId'], 'phase.handoff.leaderRunId')
-  const workflowRunId = item['workflowRunId'] === undefined ? undefined : text(item['workflowRunId'], 'phase.handoff.workflowRunId')
+  const item = record(value, ['artifacts', 'leaderRunId', 'nodeRunId', 'sourceNodeId', 'summary', 'workflowRunId'], 'node.handoff')
+  if (!Array.isArray(item['artifacts'])) throw new Error('node.handoff.artifacts is invalid')
+  const nodeRunId = item['nodeRunId'] === undefined ? undefined : text(item['nodeRunId'], 'node.handoff.nodeRunId')
+  const leaderRunId = item['leaderRunId'] === undefined ? undefined : text(item['leaderRunId'], 'node.handoff.leaderRunId')
+  const workflowRunId = item['workflowRunId'] === undefined ? undefined : text(item['workflowRunId'], 'node.handoff.workflowRunId')
   return {
-    sourcePhase: sourcePhase as DiorPhaseId,
-    summary: text(item['summary'], 'phase.handoff.summary', 2_048),
+    sourceNodeId: DiorNodeId(text(item['sourceNodeId'], 'node.handoff.sourceNodeId', 128)),
+    summary: text(item['summary'], 'node.handoff.summary', 2_048),
     /* v8 ignore next -- the array check above guarantees artifactRefs never returns undefined here. */
-    artifacts: artifactRefs(item['artifacts']) ?? [],
-    ...phaseRunId === undefined ? {} : { phaseRunId },
+    artifacts: artifactRefs(item['artifacts'], 'node.handoff.artifacts') ?? [],
+    ...nodeRunId === undefined ? {} : { nodeRunId },
     ...leaderRunId === undefined ? {} : { leaderRunId },
     ...workflowRunId === undefined ? {} : { workflowRunId },
   }
 }
 
-function snapshot(value: unknown): DiorControllerSnapshot {
-  const item = record(value, ['goalCompleted', 'goalRef', 'id', 'phases', 'profiles', 'revision', 'rootSessionId', 'verification', 'hostEvidence', 'pendingIntent'], 'controller')
-  const rawPhases = item['phases']
-  if (!Array.isArray(rawPhases) || rawPhases.length !== PHASES.length) throw new Error('controller.phases is invalid')
-  const phases = rawPhases.map(phase)
-  if (phases.some((item, index) => item.id !== PHASES[index])) throw new Error('controller phases must use fixed order')
-  if (new Set(phases.map(item => item.taskId)).size !== phases.length) throw new Error('controller task ids must be unique')
-  for (const [index, item] of phases.entries()) {
-    if (item.handoff === undefined) continue
-    const predecessor = phases[index - 1]
-    if (predecessor === undefined || item.handoff.sourcePhase !== predecessor.id
-      || item.handoff.summary !== (predecessor.summary ?? 'No predecessor summary was recorded')
-      || item.handoff.phaseRunId !== predecessor.phaseRunId
-      || item.handoff.leaderRunId !== predecessor.leaderRunId
-      || item.handoff.workflowRunId !== predecessor.workflowRunId
-      || JSON.stringify(item.handoff.artifacts) !== JSON.stringify(predecessor.outputArtifacts ?? [])) {
-      throw new Error('phase.handoff does not match the immediate predecessor')
+/**
+ * Decode the bounded per-kind receipt list. At most one receipt per
+ * {@link VerificationKind} may be present, so a reader never has to choose
+ * between two verdicts for the same gate.
+ */
+function receipts(value: unknown, attemptIds: ReadonlySet<string>): readonly DiorControllerReceipt[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || value.length > VERIFICATION_KINDS.length) throw new Error('controller.receipts is invalid')
+  const decoded = value.map((raw, index) => {
+    const item = record(raw, ['failureCodes', 'kind', 'passed', 'producingAttemptId'], `controller.receipts[${index}]`)
+    const kind = item['kind']
+    if (!(VERIFICATION_KINDS as readonly unknown[]).includes(kind)) throw new Error(`controller.receipts[${index}].kind is invalid`)
+    const producingAttemptId = text(item['producingAttemptId'], `controller.receipts[${index}].producingAttemptId`)
+    if (!attemptIds.has(producingAttemptId)) throw new Error(`controller.receipts[${index}].producingAttemptId names no attempt of this run`)
+    const codes = item['failureCodes']
+    if (!Array.isArray(codes) || codes.length > 64) throw new Error(`controller.receipts[${index}].failureCodes is invalid`)
+    return {
+      kind: kind as DiorControllerReceipt['kind'],
+      passed: item['passed'] === true,
+      producingAttemptId: producingAttemptId as DiorControllerReceipt['producingAttemptId'],
+      failureCodes: codes.map((code, codeIndex) => text(code, `controller.receipts[${index}].failureCodes[${codeIndex}]`, 64)),
     }
+  })
+  if (new Set(decoded.map(item => item.kind)).size !== decoded.length) throw new Error('controller.receipts carries two receipts for one kind')
+  return decoded
+}
+
+function graphSpec(value: unknown): GraphSpec {
+  try {
+    return parseGraphSpec(value)
+  } catch (error: unknown) {
+    // parseGraphSpec rejects only with DiorContractError, an Error subclass.
+    throw new Error(`controller.graphSpec is invalid: ${(error as Error).message}`)
   }
-  const rawProfiles = record(item['profiles'], [...PHASES], 'controller.profiles')
-  const profiles = Object.fromEntries(PHASES.map(id => [id, profile(rawProfiles[id])])) as DiorControllerSnapshot['profiles']
+}
+
+function snapshot(value: unknown): DiorControllerSnapshot {
+  const item = record(value, ['blockedReason', 'goalCompleted', 'goalRef', 'graphSpec', 'hostEvidence', 'id', 'nodes', 'pendingIntent', 'receipts', 'revision', 'rootSessionId', 'runState', 'verification'], 'controller')
+  const spec = graphSpec(item['graphSpec'])
+  const rawNodes = item['nodes']
+  if (!Array.isArray(rawNodes) || rawNodes.length !== spec.nodes.length) throw new Error('controller.nodes is invalid')
+  const nodes = rawNodes.map((raw, index) => {
+    const specNode = spec.nodes[index]
+    /* v8 ignore next -- the length check above pairs every entry with its GraphSpec node. */
+    if (specNode === undefined) throw new Error('controller.nodes is invalid')
+    return node(raw, specNode)
+  })
+  if (new Set(nodes.map(item => item.taskId)).size !== nodes.length) throw new Error('controller task ids must be unique')
+  assertHandoffsMatchProducers(nodes, spec)
+  const decodedReceipts = receipts(item['receipts'], new Set(nodes.flatMap(node => node.attempts.map(attempt => String(attempt.id)))))
+
+  const runState = item['runState']
+  if (!(RUN_STATES as readonly unknown[]).includes(runState)) throw new Error('controller.runState is invalid')
+  const blockedReason = item['blockedReason']
+  if (blockedReason !== undefined && !(BLOCKED_REASONS as readonly unknown[]).includes(blockedReason)) throw new Error('controller.blockedReason is invalid')
+  if ((runState === 'blocked') !== (blockedReason !== undefined)) {
+    throw new Error('controller.blockedReason is required exactly when runState is blocked')
+  }
+
   const goal = record(item['goalRef'], ['id', 'initialRevision'], 'controller.goalRef')
   const evidence = item['hostEvidence']
   let hostEvidence: DiorControllerSnapshot['hostEvidence']
   if (evidence !== undefined) {
-    const item = record(evidence, ['artifactPassed', 'failureCodes', 'hostPassed', 'worktreePassed'], 'controller.hostEvidence')
+    const item = record(evidence, ['artifactPassed', 'failureCodes', 'hostPassed', 'nodeId', 'worktreePassed'], 'controller.hostEvidence')
     if (!Array.isArray(item['failureCodes']) || item['failureCodes'].length > 64) throw new Error('controller.hostEvidence.failureCodes is invalid')
+    const nodeId = DiorNodeId(text(item['nodeId'], 'controller.hostEvidence.nodeId', 128))
+    if (!nodes.some(candidate => candidate.id === nodeId && candidate.kind === 'host_verify')) {
+      throw new Error('controller.hostEvidence.nodeId must name a host_verify node')
+    }
     hostEvidence = {
+      nodeId,
       worktreePassed: item['worktreePassed'] === true,
       artifactPassed: item['artifactPassed'] === true,
       hostPassed: item['hostPassed'] === true,
@@ -185,18 +280,18 @@ function snapshot(value: unknown): DiorControllerSnapshot {
   const rawIntent = item['pendingIntent']
   let pendingIntent: DiorControllerSnapshot['pendingIntent']
   if (rawIntent !== undefined) {
-    const intent = record(rawIntent, ['expectedRevision', 'goalRevision', 'operation', 'phase', 'taskId'], 'controller.pendingIntent')
+    const intent = record(rawIntent, ['expectedRevision', 'goalRevision', 'nodeId', 'operation', 'taskId'], 'controller.pendingIntent')
     const operation = intent['operation']
     if (!['claim', 'release', 'complete', 'reopen', 'goal-block', 'goal-pause', 'goal-resume', 'goal-complete'].includes(operation as string)) throw new Error('controller.pendingIntent.operation is invalid')
-    const rawPhase = intent['phase']
-    if (rawPhase !== undefined && !PHASES.includes(rawPhase as DiorPhaseId)) throw new Error('controller.pendingIntent.phase is invalid')
+    const rawNodeId = intent['nodeId']
+    if (rawNodeId !== undefined && !nodes.some(candidate => candidate.id === rawNodeId)) throw new Error('controller.pendingIntent.nodeId is invalid')
     const needsTask = operation === 'claim' || operation === 'release' || operation === 'complete' || operation === 'reopen'
     const needsGoal = operation === 'goal-block' || operation === 'goal-pause' || operation === 'goal-resume' || operation === 'goal-complete'
-    if (needsTask && (rawPhase === undefined || intent['taskId'] === undefined || intent['expectedRevision'] === undefined)) throw new Error('controller.pendingIntent.task fields are invalid')
-    if (needsGoal && (intent['goalRevision'] === undefined || rawPhase !== undefined || intent['taskId'] !== undefined)) throw new Error('controller.pendingIntent.goal fields are invalid')
+    if (needsTask && (rawNodeId === undefined || intent['taskId'] === undefined || intent['expectedRevision'] === undefined)) throw new Error('controller.pendingIntent.task fields are invalid')
+    if (needsGoal && (intent['goalRevision'] === undefined || rawNodeId !== undefined || intent['taskId'] !== undefined)) throw new Error('controller.pendingIntent.goal fields are invalid')
     pendingIntent = {
       operation: operation as NonNullable<DiorControllerSnapshot['pendingIntent']>['operation'],
-      ...rawPhase === undefined ? {} : { phase: rawPhase as DiorPhaseId },
+      ...rawNodeId === undefined ? {} : { nodeId: DiorNodeId(rawNodeId as string) },
       ...intent['taskId'] === undefined ? {} : { taskId: TeamTaskId(text(intent['taskId'], 'pendingIntent.taskId')) },
       ...intent['expectedRevision'] === undefined ? {} : { expectedRevision: positive(intent['expectedRevision'], 'pendingIntent.expectedRevision') },
       ...intent['goalRevision'] === undefined ? {} : { goalRevision: positive(intent['goalRevision'], 'pendingIntent.goalRevision') },
@@ -207,13 +302,47 @@ function snapshot(value: unknown): DiorControllerSnapshot {
     revision: positive(item['revision'], 'controller.revision'),
     rootSessionId: SessionId(text(item['rootSessionId'], 'controller.rootSessionId')),
     goalRef: { id: goal['id'] as DiorControllerSnapshot['goalRef']['id'], initialRevision: positive(goal['initialRevision'], 'goalRef.initialRevision') },
-    profiles,
-    phases,
+    graphSpec: spec,
+    nodes,
+    runState: runState as DiorRunState,
+    ...blockedReason === undefined ? {} : { blockedReason: blockedReason as DiorBlockedReason },
     ...item['verification'] === undefined ? {} : { verification: verification(item['verification']) },
     ...hostEvidence === undefined ? {} : { hostEvidence },
+    ...decodedReceipts === undefined ? {} : { receipts: decodedReceipts },
     ...pendingIntent === undefined ? {} : { pendingIntent },
     goalCompleted: item['goalCompleted'] === true,
   }
+}
+
+/**
+ * A handoff must quote a real dependency of the consuming node and reproduce
+ * that producer's recorded summary, run ids, and artifacts exactly.
+ */
+function assertHandoffsMatchProducers(nodes: readonly DiorControllerNodeSnapshot[], spec: GraphSpec): void {
+  const byId = new Map(nodes.map(item => [item.id, item] as const))
+  const specById = new Map(spec.nodes.map(item => [item.id, item] as const))
+  for (const item of nodes) {
+    const handoff = item.handoff
+    if (handoff === undefined) continue
+    if (specById.get(item.id)?.dependsOn.includes(handoff.sourceNodeId) !== true) {
+      throw new Error('node.handoff.sourceNodeId is not a dependency of the node')
+    }
+    const producer = byId.get(handoff.sourceNodeId)
+    /* v8 ignore next -- the dependsOn check above only accepts an id present in the validated GraphSpec node set. */
+    if (producer === undefined) throw new Error('node.handoff.sourceNodeId is unknown')
+    if (handoff.summary !== (producer.summary ?? 'No predecessor summary was recorded')
+      || handoff.nodeRunId !== latestAttemptField(producer, 'nodeRunId')
+      || handoff.leaderRunId !== latestAttemptField(producer, 'leaderRunId')
+      || handoff.workflowRunId !== latestAttemptField(producer, 'workflowRunId')
+      || JSON.stringify(handoff.artifacts) !== JSON.stringify(producer.outputArtifacts ?? [])) {
+      throw new Error('node.handoff does not match its producer')
+    }
+  }
+}
+
+/** Read one run-id field from a node's latest attempt. */
+function latestAttemptField(node: DiorControllerNodeSnapshot, key: 'nodeRunId' | 'leaderRunId' | 'workflowRunId'): string | undefined {
+  return node.attempts.at(-1)?.[key]
 }
 
 /** Strict state with the root identity outside the mutable run value. */
@@ -259,24 +388,50 @@ function sameRefs(left: DiorControllerSnapshot, right: DiorControllerSnapshot): 
   return left.id === right.id && left.rootSessionId === right.rootSessionId
     && left.goalRef.id === right.goalRef.id
     && left.goalRef.initialRevision === right.goalRef.initialRevision
-    && left.phases.every((phase, index) => {
-      const counterpart = right.phases[index]
-      return counterpart !== undefined && phase.id === counterpart.id && phase.taskId === counterpart.taskId
+    && JSON.stringify(left.graphSpec) === JSON.stringify(right.graphSpec)
+    && left.nodes.every((node, index) => {
+      const counterpart = right.nodes[index]
+      return counterpart !== undefined && node.id === counterpart.id && node.taskId === counterpart.taskId
     })
+}
+
+/**
+ * A superseded attempt is immutable: a later snapshot may append attempts and
+ * settle the last one, but may never shorten the chain or rewrite an entry that
+ * a successor already supersedes (AC-010).
+ */
+function assertAttemptsAppendOnly(before: DiorControllerNodeSnapshot, after: DiorControllerNodeSnapshot): void {
+  if (after.attempts.length < before.attempts.length) {
+    throw new DiorControllerError('Dior controller attempts cannot be removed', 'DIOR_CONTROLLER_INVALID_EVENT')
+  }
+  for (const [index, prior] of before.attempts.entries()) {
+    const next = after.attempts[index]
+    /* v8 ignore next -- the length check above guarantees every prior index is present. */
+    if (next === undefined) throw new DiorControllerError('Dior controller attempts cannot be removed', 'DIOR_CONTROLLER_INVALID_EVENT')
+    const superseded = index < before.attempts.length - 1
+    if (superseded && JSON.stringify(prior) !== JSON.stringify(next)) {
+      throw new DiorControllerError('a superseded Dior attempt cannot change', 'DIOR_CONTROLLER_INVALID_EVENT')
+    }
+    if (prior.id !== next.id || prior.ordinal !== next.ordinal || prior.supersedes !== next.supersedes) {
+      throw new DiorControllerError('Dior attempt identity cannot change', 'DIOR_CONTROLLER_INVALID_EVENT')
+    }
+  }
 }
 
 function applyProgression(previous: DiorControllerSnapshot, next: DiorControllerSnapshot): void {
   if (!sameRefs(previous, next)) throw new DiorControllerError('Dior controller references changed', 'DIOR_CONTROLLER_INVALID_EVENT')
   if (next.revision !== previous.revision + 1) throw new DiorControllerError('Dior controller revision is stale', 'DIOR_CONTROLLER_STALE_REVISION')
   if (previous.goalCompleted && !next.goalCompleted) throw new DiorControllerError('completed Goal cannot reopen in controller state', 'DIOR_CONTROLLER_INVALID_EVENT')
-  for (const [index, before] of previous.phases.entries()) {
-    const after = next.phases[index]
-    /* v8 ignore next -- snapshot() fixes every decoded phases array at PHASES.length, so both sides always align. */
-    if (after === undefined) throw new DiorControllerError('Dior controller phase is missing', 'DIOR_CONTROLLER_INVALID_EVENT')
-    if (!phaseTransitionAllowed(before.status, after.status)) throw new DiorControllerError('Dior controller phase transition is invalid', 'DIOR_CONTROLLER_INVALID_EVENT')
+  if (previous.runState === 'complete' && next.runState !== 'complete') throw new DiorControllerError('a complete Dior run cannot reopen', 'DIOR_CONTROLLER_INVALID_EVENT')
+  for (const [index, before] of previous.nodes.entries()) {
+    const after = next.nodes[index]
+    /* v8 ignore next -- sameRefs() already pairs both node arrays index for index. */
+    if (after === undefined) throw new DiorControllerError('Dior controller node is missing', 'DIOR_CONTROLLER_INVALID_EVENT')
+    if (!nodeTransitionAllowed(before.status, after.status)) throw new DiorControllerError('Dior controller node transition is invalid', 'DIOR_CONTROLLER_INVALID_EVENT')
+    assertAttemptsAppendOnly(before, after)
     if (JSON.stringify(before.profile) !== JSON.stringify(after.profile)
       && (before.status !== 'pending' || after.status !== 'pending')) {
-      throw new DiorControllerError('phase profile cannot change after activation', 'DIOR_CONTROLLER_CONFLICT')
+      throw new DiorControllerError('node profile cannot change after activation', 'DIOR_CONTROLLER_CONFLICT')
     }
   }
   if (JSON.stringify({ ...previous, revision: 0 }) === JSON.stringify({ ...next, revision: 0 })) {
@@ -284,7 +439,7 @@ function applyProgression(previous: DiorControllerSnapshot, next: DiorController
   }
 }
 
-function phaseTransitionAllowed(before: DiorControllerPhaseSnapshot['status'], after: DiorControllerPhaseSnapshot['status']): boolean {
+function nodeTransitionAllowed(before: DiorControllerNodeSnapshot['status'], after: DiorControllerNodeSnapshot['status']): boolean {
   if (before === after) return true
   if (before === 'pending') return after === 'running' || after === 'blocked' || after === 'cancelled'
   if (before === 'running') return after === 'awaiting_approval' || after === 'completed' || after === 'changes_requested' || after === 'blocked' || after === 'failed' || after === 'cancelled' || after === 'pending'

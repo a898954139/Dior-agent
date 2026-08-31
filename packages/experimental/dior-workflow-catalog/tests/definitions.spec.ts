@@ -172,6 +172,6 @@ describe('materialization determinism', () => {
   it('rejects a substituted catalog that omits a role a node names', () => {
     expect(() => materializeWorkflow('new-feature', 'incomplete catalog', {
       [PROFILE_IDS.reasoning]: { provider: 'deepseek', model: 'fixture', reasoningEffort: 'high' },
-    })).toThrowError(/unknown profile/u)
+    })).toThrow(/unknown profile/u)
   })
 })

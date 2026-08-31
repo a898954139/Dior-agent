@@ -5,7 +5,7 @@ import {
   Button, IconCheckOutline16, IconCloseOutline16,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import type { DiorControllerMemoryCandidate } from './controller-contract.ts'
+import type { DiorControllerMemoryCandidate, DiorMemoryCandidateCategory } from './controller-contract.ts'
 import type { DiorAgentKey } from './locales.ts'
 import css from './DiorMemoryCandidates.module.css'
 
@@ -31,6 +31,29 @@ const STATUS_LABELS: Record<DiorControllerMemoryCandidate['status'], DiorAgentKe
   rejected: 'candidate.status.rejected',
 }
 
+const CATEGORY_LABELS: Record<DiorMemoryCandidateCategory, DiorAgentKey> = {
+  user: 'candidate.category.user',
+  project: 'candidate.category.project',
+  'skill-domain': 'candidate.category.skill-domain',
+}
+
+/**
+ * Label one candidate's category.
+ *
+ * `CATEGORY_LABELS` is keyed by the closed {@link DiorMemoryCandidateCategory}
+ * union, so a category the map does not cover is a compile error rather than a
+ * silently unlabelled candidate.
+ * @param candidate - candidate snapshot as projected by the controller.
+ * @param t - bound Dior-agent translator.
+ * @returns the translated category label.
+ */
+function categoryLabel(
+  candidate: DiorControllerMemoryCandidate,
+  t: DiorMemoryCandidatesProps['t'],
+): string {
+  return t(CATEGORY_LABELS[candidate.category])
+}
+
 /** Render pending candidates with per-candidate CAS revisions and no file access. */
 export function DiorMemoryCandidates({ candidates, pendingId, onAction, t }: DiorMemoryCandidatesProps): ReactNode {
   const pending = candidates.filter(candidate => candidate.status === 'pending')
@@ -47,6 +70,9 @@ export function DiorMemoryCandidates({ candidates, pendingId, onAction, t }: Dio
                 <div className={css.meta}>
                   <span>{t('candidate.file', { file: candidate.file })}</span>
                   <span>{t('candidate.origin', { origin: t(ORIGIN_LABELS[candidate.origin]) })}</span>
+                  <span data-testid={`dior-candidate-category-${candidate.id}`}>
+                    {t('candidate.category', { category: categoryLabel(candidate, t) })}
+                  </span>
                   <span>{t('candidate.revision', { revision: candidate.revision })}</span>
                 </div>
                 <div className={css.actions}>

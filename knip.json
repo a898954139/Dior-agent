@@ -779,7 +779,7 @@
         "@deepseek-ai/dsh-experimental-dior-worktree-verifier",
         "@deepseek-ai/dsh-experimental-dior-agent",
         "@deepseek-ai/dsh-experimental-dior-agent-presets",
-        "@deepseek-ai/dsh-experimental-dior-phase-runner",
+        "@deepseek-ai/dsh-experimental-dior-node-runner",
         "@deepseek-ai/dsh-experimental-dior-controller",
         "@deepseek-ai/dsh-experimental-command-dior-agent"
       ]
@@ -809,6 +809,11 @@
         "tests/**/*.spec.ts"
       ]
     },
+    "packages/experimental/dior-git-gateway": {
+      "entry": [
+        "tests/**/*.spec.ts"
+      ]
+    },
     "packages/experimental/dior-workflow-catalog": {
       "entry": [
         "tests/**/*.spec.ts"
@@ -828,7 +833,7 @@
         "zod"
       ]
     },
-    "packages/experimental/dior-phase-runner": {
+    "packages/experimental/dior-node-runner": {
       "ignoreDependencies": [
         "zod"
       ]

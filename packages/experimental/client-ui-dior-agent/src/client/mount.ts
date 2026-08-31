@@ -2,7 +2,7 @@
 
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
-import type {} from '@deepseek-ai/dsh-api-session-controller/client'
+import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -42,12 +42,30 @@ function normalizeView(
   return normalized.ok ? { ok: true, value: normalized.value ?? undefined } : normalized
 }
 
+/**
+ * Read `ctx.sessions` as the browser Session Controller face.
+ *
+ * Both `dsh-session` (Host) and `dsh-api-session-controller/client` (browser)
+ * declaration-merge `ctx.sessions` under the same key with different services.
+ * This package's Client program reaches the Host declaration through the Dior
+ * Host packages it imports types from, so the property's static type is the
+ * Host `SessionStore` even though the browser only ever provides `ISessions`.
+ * Naming the browser face here keeps every use below checked against the
+ * service that actually answers at runtime.
+ * @param ctx - browser client context that owns the Session Controller.
+ * @returns the injected browser sessions service.
+ */
+function sessionsFace(ctx: ClientContext): ISessions {
+  return ctx.sessions as unknown as ISessions
+}
+
 function rootSessionId(ctx: ClientContext, sessionId: SessionId): SessionId {
+  const sessions = sessionsFace(ctx)
   const seen = new Set<SessionId>()
   let current = sessionId
   while (!seen.has(current)) {
     seen.add(current)
-    const address = ctx.sessions.subagentAddress(current)
+    const address = sessions.subagentAddress(current)
     if (address === undefined) break
     current = address.parentSessionId
   }
@@ -69,28 +87,30 @@ function registerUi(ctx: ClientContext): void {
       const root = () => rootSessionId(ctx, sessionId)
       return {
         load: async () => normalizeView(await remote.view(root())),
-        updatePhaseProfile: async request => normalize(await remote.updatePhaseProfile(root(), request)),
+        updateNodeProfile: async request => normalize(await remote.updateNodeProfile(root(), request)),
         configureVerification: async request => normalize(await remote.configureVerification(root(), request)),
-        startPhase: async request => normalize(await remote.startPhase(root(), request)),
-        retryPhase: async request => normalize(await remote.retryPhase(root(), request)),
-        approvePhase: async request => normalize(await remote.approvePhase(root(), request)),
+        startNode: async request => normalize(await remote.startNode(root(), request)),
+        retryNode: async request => normalize(await remote.retryNode(root(), request)),
+        approveNode: async request => normalize(await remote.approveNode(root(), request)),
         requestChanges: async request => normalize(await remote.requestChanges(root(), request)),
-        blockPhase: async request => normalize(await remote.blockPhase(root(), request)),
-        cancelPhase: async request => normalize(await remote.cancelPhase(root(), request)),
+        blockNode: async request => normalize(await remote.blockNode(root(), request)),
+        cancelNode: async request => normalize(await remote.cancelNode(root(), request)),
         loadCandidates: async () => normalize(await remote.listMemoryCandidates(root())),
         createMemoryCandidate: async input => normalize(await remote.createMemoryCandidate(root(), input)),
         acceptMemoryCandidate: async request => normalize(await remote.acceptMemoryCandidate(root(), request)),
         rejectMemoryCandidate: async request => normalize(await remote.rejectMemoryCandidate(root(), request)),
         openSession: (id) => {
+          const sessions = sessionsFace(ctx)
           const candidate = id as SessionId
-          const sessions = ctx.sessions.list.getSnapshot()
-          if (sessions.byId[candidate] === undefined && ctx.sessions.binding(candidate) === undefined) return
-          ctx.sessions.open(candidate)
+          const listed = sessions.list.getSnapshot()
+          if (listed.byId[candidate] === undefined && sessions.binding(candidate) === undefined) return
+          sessions.open(candidate)
         },
         sessionExists: (id) => {
+          const sessions = sessionsFace(ctx)
           const candidate = id as SessionId
-          const sessions = ctx.sessions.list.getSnapshot()
-          return sessions.byId[candidate] !== undefined || ctx.sessions.binding(candidate) !== undefined
+          const listed = sessions.list.getSnapshot()
+          return listed.byId[candidate] !== undefined || sessions.binding(candidate) !== undefined
         },
       }
     },

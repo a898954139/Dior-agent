@@ -1,6 +1,6 @@
 /** Strict controller input and result validation. */
 
-import type { DiorProviderProfileSnapshot } from '@deepseek-ai/dsh-experimental-dior-agent/types'
+import { DiorNodeId, parsePhaseProfile } from '@deepseek-ai/dsh-experimental-dior-contracts'
 import { DiorControllerError } from './error.ts'
 import type {
   Config,
@@ -9,22 +9,22 @@ import type {
   DiorControllerMemoryCandidateInput,
   DiorConfigureVerificationRequest,
   DiorControllerRef,
-  DiorPhaseControlRequest,
-  DiorPhaseDecision,
+  DiorNodeControlRequest,
+  DiorNodeDecision,
+  DiorProviderProfileSnapshot,
   DiorVerificationSpec,
-  DiorBlockPhaseRequest,
-  DiorUpdatePhaseProfileRequest,
+  DiorVerificationTestCommand,
+  DiorBlockNodeRequest,
+  DiorUpdateNodeProfileRequest,
 } from './types.ts'
-import type { DiorPhaseId } from './types.ts'
 
-/** Fixed controller phase order accepted by command and control APIs. */
-export const PHASE_IDS: readonly DiorPhaseId[] = ['plan', 'plan_audit', 'execute', 'review', 'host_verify']
-
-/** Default controller retention, retry, artifact, and disposal limits. */
+/** Default controller retention, budget, artifact, and disposal limits. */
 export const DEFAULTS = {
   maxSummaryLength: 2_048,
   maxReasonMessageLength: 512,
-  maxAttemptsPerPhase: 3,
+  maxAttemptsPerNode: 3,
+  maxWallClockMs: 3_600_000,
+  maxTotalTokens: 2_000_000,
   maxMemoryContextLength: 65_536,
   maxArtifactManifest: 256,
   disposalTimeoutMs: 5_000,
@@ -33,15 +33,21 @@ export const DEFAULTS = {
 const HARD_LIMITS = {
   maxSummaryLength: 4_096,
   maxReasonMessageLength: 1_024,
-  maxAttemptsPerPhase: 32,
+  maxAttemptsPerNode: 32,
+  maxWallClockMs: 86_400_000,
+  maxTotalTokens: 1_000_000_000,
   maxMemoryContextLength: 262_144,
   maxArtifactManifest: 256,
   disposalTimeoutMs: 60_000,
 } as const
 
-const MAX_PROFILE_TEXT_LENGTH = 256
+const MAX_NODE_ID_LENGTH = 128
 const MAX_ARTIFACT_ID_LENGTH = 256
 const MAX_ARTIFACT_DIGEST_LENGTH = 256
+
+const MAX_TEST_COMMAND_ARGS = 64
+const MAX_TEST_COMMAND_ARG_LENGTH = 4_096
+const MAX_TEST_TIMEOUT_MS = 3_600_000
 
 type MemoryFile = 'MEMORY.md' | 'USER.md'
 type CandidateOrigin = 'review' | 'host_verify'
@@ -115,36 +121,54 @@ export function resolveConfig(config: Config = {}): ResolvedConfig {
 }
 
 /**
- * Validate and detach one phase provider profile.
+ * Validate and detach one node provider profile through the contract parser.
  * @param value - unknown profile input.
- * @param config - resolved controller limits.
  * @returns normalized provider profile snapshot.
  */
-export function resolveProfile(value: unknown, config: ResolvedConfig): DiorProviderProfileSnapshot {
-  if (!isRecord(value)) throw new DiorControllerError('phase profile must be a record', 'DIOR_CONTROLLER_INVALID_INPUT')
-  strictKeys(value, ['approvalPolicy', 'bounds', 'model', 'providerName', 'reasoningEffort'], 'phase profile')
-  const policy = value['approvalPolicy']
-  if (policy !== undefined && policy !== 'manual' && policy !== 'automatic' && policy !== 'required' && policy !== 'not-required') {
-    throw new DiorControllerError('phase profile approvalPolicy is invalid', 'DIOR_CONTROLLER_INVALID_INPUT')
+export function resolveProfile(value: unknown): DiorProviderProfileSnapshot {
+  try {
+    return parsePhaseProfile(value)
+  } catch (error: unknown) {
+    throw new DiorControllerError('node profile is invalid', 'DIOR_CONTROLLER_INVALID_INPUT', { cause: error })
   }
-  const rawBounds = value['bounds']
-  let bounds: DiorProviderProfileSnapshot['bounds']
-  if (rawBounds !== undefined) {
-    if (!isRecord(rawBounds)) throw new DiorControllerError('phase profile bounds must be a record', 'DIOR_CONTROLLER_INVALID_INPUT')
-    strictKeys(rawBounds, ['maxTurns', 'maxTokens', 'timeoutMs'], 'phase profile bounds')
-    if (Object.keys(rawBounds).length === 0) throw new DiorControllerError('phase profile bounds cannot be empty', 'DIOR_CONTROLLER_INVALID_INPUT')
-    bounds = {
-      ...rawBounds['maxTurns'] === undefined ? {} : { maxTurns: positive(rawBounds['maxTurns'], 'profile.maxTurns') },
-      ...rawBounds['maxTokens'] === undefined ? {} : { maxTokens: positive(rawBounds['maxTokens'], 'profile.maxTokens') },
-      ...rawBounds['timeoutMs'] === undefined ? {} : { timeoutMs: positive(rawBounds['timeoutMs'], 'profile.timeoutMs') },
-    }
+}
+
+/**
+ * Validate one graph node identity at a public boundary.
+ * @param value - unknown node id input.
+ * @returns branded node id within its length bound.
+ */
+export function resolveNodeId(value: unknown): DiorNodeId {
+  return DiorNodeId(boundedText(value, 'nodeId', MAX_NODE_ID_LENGTH))
+}
+
+/**
+ * Validate the optional declared test command.
+ *
+ * The command is argv, so element 0 must be an exact absolute executable path:
+ * a relative element would resolve against whatever the gateway's working
+ * directory happened to be, which is not a decision this spec may leave open.
+ * @param value - unknown `tests` input.
+ * @returns normalized test command, or undefined when none is declared.
+ */
+function resolveTestCommand(value: unknown): DiorVerificationTestCommand | undefined {
+  if (value === undefined) return undefined
+  if (!isRecord(value)) throw new DiorControllerError('verification.tests must be a record', 'DIOR_CONTROLLER_INVALID_INPUT')
+  strictKeys(value, ['command', 'timeoutMs'], 'verification.tests')
+  const command = value['command']
+  if (!Array.isArray(command) || command.length === 0 || command.length > MAX_TEST_COMMAND_ARGS) {
+    throw new DiorControllerError('verification.tests.command must be a bounded non-empty argv array', 'DIOR_CONTROLLER_INVALID_INPUT')
   }
+  const argv = command.map((argument, index) => boundedText(argument, `verification.tests.command[${index}]`, MAX_TEST_COMMAND_ARG_LENGTH))
+  const executable = argv[0]
+  /* v8 ignore next -- the length check above guarantees element 0 exists. */
+  if (executable === undefined || !executable.startsWith('/')) {
+    throw new DiorControllerError('verification.tests.command[0] must be an exact absolute executable path', 'DIOR_CONTROLLER_INVALID_INPUT')
+  }
+  const timeoutMs = value['timeoutMs']
   return {
-    providerName: boundedText(value['providerName'], 'profile.providerName', 256),
-    model: boundedText(value['model'], 'profile.model', 256),
-    reasoningEffort: boundedText(value['reasoningEffort'], 'profile.reasoningEffort', Math.min(MAX_PROFILE_TEXT_LENGTH, config.maxSummaryLength)),
-    ...bounds === undefined ? {} : { bounds },
-    ...policy === undefined ? {} : { approvalPolicy: policy },
+    command: argv,
+    ...timeoutMs === undefined ? {} : { timeoutMs: positive(timeoutMs, 'verification.tests.timeoutMs', MAX_TEST_TIMEOUT_MS) },
   }
 }
 
@@ -156,13 +180,15 @@ export function resolveProfile(value: unknown, config: ResolvedConfig): DiorProv
  */
 export function resolveVerification(value: unknown, config: ResolvedConfig): DiorVerificationSpec {
   if (!isRecord(value)) throw new DiorControllerError('verification must be a record', 'DIOR_CONTROLLER_INVALID_INPUT')
-  strictKeys(value, ['artifacts', 'expected', 'worktreePath', 'workspacePath'], 'verification')
+  strictKeys(value, ['artifacts', 'expected', 'tests', 'worktreePath', 'workspacePath'], 'verification')
   const expected = value['expected']
   if (!isRecord(expected)) throw new DiorControllerError('verification.expected must be a record', 'DIOR_CONTROLLER_INVALID_INPUT')
   strictKeys(expected, ['branch', 'head', 'repoIdentity'], 'verification.expected')
   const artifacts = value['artifacts']
   if (!Array.isArray(artifacts) || artifacts.length > config.maxArtifactManifest) throw new DiorControllerError('verification artifacts exceed their bound', 'DIOR_CONTROLLER_INVALID_INPUT')
+  const tests = resolveTestCommand(value['tests'])
   return {
+    ...tests === undefined ? {} : { tests },
     workspacePath: boundedText(value['workspacePath'], 'verification.workspacePath', 4_096),
     worktreePath: boundedText(value['worktreePath'], 'verification.worktreePath', 4_096),
     expected: {
@@ -196,26 +222,25 @@ export function resolveRef(value: unknown): DiorControllerRef {
 }
 
 /**
- * Validate a phase control request.
+ * Validate a node control request.
  * @param value - unknown request input.
- * @returns normalized phase control request.
+ * @returns normalized node control request.
  */
-export function resolveControl(value: unknown): DiorPhaseControlRequest {
-  if (!isRecord(value)) throw new DiorControllerError('phase control must be a record', 'DIOR_CONTROLLER_INVALID_INPUT')
-  strictKeys(value, ['expectedRevision', 'goalAction', 'phase', 'signal'], 'phase control')
-  const phase = value['phase']
-  if (!PHASE_IDS.includes(phase as DiorPhaseId)) throw new DiorControllerError('phase is invalid', 'DIOR_CONTROLLER_INVALID_INPUT')
+export function resolveControl(value: unknown): DiorNodeControlRequest {
+  if (!isRecord(value)) throw new DiorControllerError('node control must be a record', 'DIOR_CONTROLLER_INVALID_INPUT')
+  strictKeys(value, ['expectedRevision', 'goalAction', 'nodeId', 'signal'], 'node control')
+  const nodeId = resolveNodeId(value['nodeId'])
   const ref = resolveRef({ expectedRevision: value['expectedRevision'] })
   const signal = value['signal']
   if (signal !== undefined && (typeof signal !== 'object' || signal === null
     || typeof (signal as { addEventListener?: unknown }).addEventListener !== 'function'
     || typeof (signal as { removeEventListener?: unknown }).removeEventListener !== 'function')) {
-    throw new DiorControllerError('phase signal is invalid', 'DIOR_CONTROLLER_INVALID_INPUT')
+    throw new DiorControllerError('node signal is invalid', 'DIOR_CONTROLLER_INVALID_INPUT')
   }
   const goalAction = value['goalAction']
   if (goalAction !== undefined && goalAction !== 'block' && goalAction !== 'pause' && goalAction !== 'resume') throw new DiorControllerError('goalAction is invalid', 'DIOR_CONTROLLER_INVALID_INPUT')
   return {
-    phase: phase as DiorPhaseId,
+    nodeId,
     expectedRevision: ref.expectedRevision,
     ...signal === undefined ? {} : { signal: signal as AbortSignal },
     ...goalAction === undefined ? {} : { goalAction },
@@ -223,16 +248,15 @@ export function resolveControl(value: unknown): DiorPhaseControlRequest {
 }
 
 /**
- * Validate a phase profile update request.
+ * Validate a node profile update request.
  * @param value - unknown request input.
- * @param config - resolved controller limits.
- * @returns normalized phase profile update.
+ * @returns normalized node profile update.
  */
-export function resolveProfileRequest(value: unknown, config: ResolvedConfig): DiorUpdatePhaseProfileRequest {
+export function resolveProfileRequest(value: unknown): DiorUpdateNodeProfileRequest {
   if (!isRecord(value)) throw new DiorControllerError('profile update must be a record', 'DIOR_CONTROLLER_INVALID_INPUT')
-  strictKeys(value, ['expectedRevision', 'phase', 'profile'], 'profile update')
-  const control = resolveControl({ expectedRevision: value['expectedRevision'], phase: value['phase'] })
-  return { phase: control.phase, expectedRevision: control.expectedRevision, profile: resolveProfile(value['profile'], config) }
+  strictKeys(value, ['expectedRevision', 'nodeId', 'profile'], 'profile update')
+  const control = resolveControl({ expectedRevision: value['expectedRevision'], nodeId: value['nodeId'] })
+  return { nodeId: control.nodeId, expectedRevision: control.expectedRevision, profile: resolveProfile(value['profile']) }
 }
 
 /**
@@ -249,50 +273,46 @@ export function resolveVerificationRequest(value: unknown, config: ResolvedConfi
 }
 
 /**
- * Validate a request to block or pause a phase.
+ * Validate a request to block or pause a node.
  * @param value - unknown request input.
  * @param config - resolved controller limits.
  * @returns normalized block request.
  */
-export function resolveBlockRequest(value: unknown, config: ResolvedConfig): DiorBlockPhaseRequest {
+export function resolveBlockRequest(value: unknown, config: ResolvedConfig): DiorBlockNodeRequest {
   if (!isRecord(value)) throw new DiorControllerError('block request must be a record', 'DIOR_CONTROLLER_INVALID_INPUT')
-  strictKeys(value, ['expectedRevision', 'goalAction', 'phase', 'reason', 'signal'], 'block request')
+  strictKeys(value, ['expectedRevision', 'goalAction', 'nodeId', 'reason', 'signal'], 'block request')
   const control = resolveControl({
     expectedRevision: value['expectedRevision'],
-    phase: value['phase'],
+    nodeId: value['nodeId'],
     ...value['goalAction'] === undefined ? {} : { goalAction: value['goalAction'] },
     ...value['signal'] === undefined ? {} : { signal: value['signal'] },
   })
   const reason = value['reason']
   if (!isRecord(reason)) throw new DiorControllerError('block reason must be a record', 'DIOR_CONTROLLER_INVALID_INPUT')
   strictKeys(reason, ['code', 'message'], 'block reason')
-  const goalAction = value['goalAction']
-  /* v8 ignore next -- resolveControl validates the same closed union before this defensive check. */
-  if (goalAction !== undefined && goalAction !== 'block' && goalAction !== 'pause' && goalAction !== 'resume') throw new DiorControllerError('goalAction is invalid', 'DIOR_CONTROLLER_INVALID_INPUT')
   return {
     ...control,
     reason: {
       code: boundedText(reason['code'], 'block reason.code', 64),
       message: boundedText(reason['message'], 'block reason.message', config.maxReasonMessageLength),
     },
-    ...goalAction === undefined ? {} : { goalAction },
   }
 }
 
 /**
- * Validate one phase result decision from a runner.
- * @param value - unknown phase result value.
+ * Validate one node result decision from a runner.
+ * @param value - unknown node result value.
  * @param maxSummaryLength - maximum retained summary characters.
  * @returns normalized decision and bounded summary.
  */
-export function resolveDecision(value: unknown, maxSummaryLength: number): { decision: DiorPhaseDecision; summary: string } {
-  if (!isRecord(value)) throw new DiorControllerError('phase result must be an object', 'DIOR_CONTROLLER_EXECUTION_FAILED')
-  strictKeys(value, ['decision', 'summary'], 'phase result')
+export function resolveDecision(value: unknown, maxSummaryLength: number): { decision: DiorNodeDecision; summary: string } {
+  if (!isRecord(value)) throw new DiorControllerError('node result must be an object', 'DIOR_CONTROLLER_EXECUTION_FAILED')
+  strictKeys(value, ['decision', 'summary'], 'node result')
   const decision = value['decision']
-  if (decision !== 'pass' && decision !== 'changes_requested' && decision !== 'blocked') throw new DiorControllerError('phase result decision is invalid', 'DIOR_CONTROLLER_EXECUTION_FAILED')
+  if (decision !== 'pass' && decision !== 'changes_requested' && decision !== 'blocked') throw new DiorControllerError('node result decision is invalid', 'DIOR_CONTROLLER_EXECUTION_FAILED')
   const rawSummary = value['summary']
   if (typeof rawSummary !== 'string' || rawSummary.trim().length === 0) {
-    throw new DiorControllerError('phase result.summary must be non-empty text', 'DIOR_CONTROLLER_EXECUTION_FAILED')
+    throw new DiorControllerError('node result.summary must be non-empty text', 'DIOR_CONTROLLER_EXECUTION_FAILED')
   }
   return { decision, summary: rawSummary.trim().slice(0, maxSummaryLength) }
 }
@@ -324,15 +344,15 @@ export function sanitizeError(error: unknown, fallback: string, maxLength: numbe
 export function resolveArtifactRefs(value: unknown, maximum: number): readonly DiorControllerArtifactRef[] {
   if (value === undefined) return []
   if (!Array.isArray(value) || value.length > maximum) {
-    throw new DiorControllerError('phase output artifacts exceed their bound', 'DIOR_CONTROLLER_EXECUTION_FAILED')
+    throw new DiorControllerError('node output artifacts exceed their bound', 'DIOR_CONTROLLER_EXECUTION_FAILED')
   }
   return value.map((item, index) => {
-    if (!isRecord(item)) throw new DiorControllerError(`phase output artifact ${index} is invalid`, 'DIOR_CONTROLLER_EXECUTION_FAILED')
-    strictKeys(item, ['digest', 'id', 'size'], `phase output artifact ${index}`)
+    if (!isRecord(item)) throw new DiorControllerError(`node output artifact ${index} is invalid`, 'DIOR_CONTROLLER_EXECUTION_FAILED')
+    strictKeys(item, ['digest', 'id', 'size'], `node output artifact ${index}`)
     return {
-      id: boundedText(item['id'], `phase output artifact ${index}.id`, MAX_ARTIFACT_ID_LENGTH),
-      digest: boundedText(item['digest'], `phase output artifact ${index}.digest`, MAX_ARTIFACT_DIGEST_LENGTH),
-      size: positive(item['size'], `phase output artifact ${index}.size`),
+      id: boundedText(item['id'], `node output artifact ${index}.id`, MAX_ARTIFACT_ID_LENGTH),
+      digest: boundedText(item['digest'], `node output artifact ${index}.digest`, MAX_ARTIFACT_DIGEST_LENGTH),
+      size: positive(item['size'], `node output artifact ${index}.size`),
     }
   })
 }

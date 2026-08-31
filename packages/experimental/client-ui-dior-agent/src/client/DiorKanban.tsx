@@ -1,4 +1,4 @@
-/** Session-scoped Dior-agent Kanban, controls, trace, and settings view. */
+/** Session-scoped Dior-agent board, graph, controls, trace, and settings view. */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
@@ -6,44 +6,46 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { DiorNodeId, DiorNodeKind } from '@deepseek-ai/dsh-experimental-dior-contracts'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {
-  DiorBlockPhaseRequest,
+  DiorBlockNodeRemoteRequest,
   DiorConfigureVerificationRequest,
-  DiorControllerPhaseSnapshot,
+  DiorControllerNodeSnapshot,
+  DiorControllerReceipt,
   DiorControllerRemoteResult,
   DiorControllerMemoryCandidate,
   DiorControllerMemoryCandidateControl,
   DiorControllerMemoryCandidateInput,
-  DiorControllerTaskCurrent,
   DiorControllerView,
-  DiorPhaseControlRequest,
-  DiorPhaseId,
-  DiorUpdatePhaseProfileRequest,
+  DiorNodeControlRemoteRequest,
+  DiorUpdateNodeProfileRequest,
 } from './controller-contract.ts'
-import { groupKanbanCards, type DiorColumnId, type DiorKanbanCard } from './kanban.ts'
+import { buildNodeCards, groupNodeCards, DIOR_LANES, type DiorLaneId, type DiorNodeCard } from './graph.ts'
+import { DiorGraph } from './DiorGraph.tsx'
+import { DiorAttempts } from './DiorAttempts.tsx'
 import { DiorTrace } from './DiorTrace.tsx'
-import { PhaseControls, type PhaseControlAction } from './PhaseControls.tsx'
-import { PhaseProfileSettings } from './PhaseProfileSettings.tsx'
+import { NodeControls, type NodeControlAction } from './NodeControls.tsx'
+import { NodeProfileSettings } from './NodeProfileSettings.tsx'
 import { DiorMemoryCandidates, type MemoryCandidateAction } from './DiorMemoryCandidates.tsx'
 import type { DiorAgentKey } from './locales.ts'
 import css from './DiorKanban.module.css'
 
-const PHASE_POLL_MS = 250
+const NODE_POLL_MS = 250
 
 /** Controller operations bound to one Session by the registration adapter. */
 export interface DiorKanbanInjected {
   readonly load: () => Promise<DiorControllerRemoteResult<DiorControllerView | undefined>>
-  readonly updatePhaseProfile: (request: DiorUpdatePhaseProfileRequest) => Promise<DiorControllerRemoteResult<DiorControllerView>>
+  readonly updateNodeProfile: (request: DiorUpdateNodeProfileRequest) => Promise<DiorControllerRemoteResult<DiorControllerView>>
   readonly configureVerification: (request: DiorConfigureVerificationRequest) => Promise<DiorControllerRemoteResult<DiorControllerView>>
-  readonly startPhase: (request: DiorPhaseControlRequest) => Promise<DiorControllerRemoteResult<DiorControllerView>>
-  readonly retryPhase: (request: DiorPhaseControlRequest) => Promise<DiorControllerRemoteResult<DiorControllerView>>
-  readonly approvePhase: (request: DiorPhaseControlRequest) => Promise<DiorControllerRemoteResult<DiorControllerView>>
-  readonly requestChanges: (request: DiorPhaseControlRequest) => Promise<DiorControllerRemoteResult<DiorControllerView>>
-  readonly blockPhase: (request: DiorBlockPhaseRequest) => Promise<DiorControllerRemoteResult<DiorControllerView>>
-  readonly cancelPhase: (request: DiorPhaseControlRequest) => Promise<DiorControllerRemoteResult<DiorControllerView>>
+  readonly startNode: (request: DiorNodeControlRemoteRequest) => Promise<DiorControllerRemoteResult<DiorControllerView>>
+  readonly retryNode: (request: DiorNodeControlRemoteRequest) => Promise<DiorControllerRemoteResult<DiorControllerView>>
+  readonly approveNode: (request: DiorNodeControlRemoteRequest) => Promise<DiorControllerRemoteResult<DiorControllerView>>
+  readonly requestChanges: (request: DiorNodeControlRemoteRequest) => Promise<DiorControllerRemoteResult<DiorControllerView>>
+  readonly blockNode: (request: DiorBlockNodeRemoteRequest) => Promise<DiorControllerRemoteResult<DiorControllerView>>
+  readonly cancelNode: (request: DiorNodeControlRemoteRequest) => Promise<DiorControllerRemoteResult<DiorControllerView>>
   readonly loadCandidates?: () => Promise<DiorControllerRemoteResult<readonly DiorControllerMemoryCandidate[]>>
   readonly createMemoryCandidate?: (input: DiorControllerMemoryCandidateInput) =>
   Promise<DiorControllerRemoteResult<DiorControllerMemoryCandidate>>
@@ -58,24 +60,27 @@ export interface DiorKanbanInjected {
 /** Complete props for the registered conversation view. */
 export type DiorKanbanProps = PropsRuntime<'conversation.view'> & PropsLocale<'dior-agent'> & DiorKanbanInjected
 
-const COLUMN_LABELS: Record<DiorColumnId, DiorAgentKey> = {
-  inbox: 'column.inbox',
-  planning: 'column.planning',
-  executing: 'column.executing',
-  review: 'column.review',
-  blocked: 'column.blocked',
-  done: 'column.done',
+const LANE_LABELS: Record<DiorLaneId, DiorAgentKey> = {
+  pending: 'lane.pending',
+  ready: 'lane.ready',
+  running: 'lane.running',
+  blocked: 'lane.blocked',
+  completed: 'lane.completed',
 }
 
-const PHASE_LABELS: Record<DiorPhaseId, DiorAgentKey> = {
-  plan: 'phase.plan',
-  plan_audit: 'phase.plan_audit',
-  execute: 'phase.execute',
-  review: 'phase.review',
-  host_verify: 'phase.host_verify',
+/** The one node-kind label map; node titles stay GraphSpec content, not copy. */
+const KIND_LABELS: Record<DiorNodeKind, DiorAgentKey> = {
+  plan: 'kind.plan',
+  audit: 'kind.audit',
+  execute: 'kind.execute',
+  review: 'kind.review',
+  security_review: 'kind.security_review',
+  host_verify: 'kind.host_verify',
+  research: 'kind.research',
+  synthesis: 'kind.synthesis',
 }
 
-const STATUS_LABELS: Record<DiorControllerPhaseSnapshot['status'], DiorAgentKey> = {
+const STATUS_LABELS: Record<DiorControllerNodeSnapshot['status'], DiorAgentKey> = {
   pending: 'status.pending',
   running: 'status.running',
   awaiting_approval: 'status.awaiting_approval',
@@ -86,7 +91,30 @@ const STATUS_LABELS: Record<DiorControllerPhaseSnapshot['status'], DiorAgentKey>
   cancelled: 'status.cancelled',
 }
 
-function dotState(status: DiorControllerPhaseSnapshot['status']): StateDotState {
+const RECEIPT_KIND_LABELS: Record<DiorControllerReceipt['kind'], DiorAgentKey> = {
+  host_verify: 'receipt.kind.host_verify',
+  security_review: 'receipt.kind.security_review',
+  test: 'receipt.kind.test',
+  build: 'receipt.kind.build',
+  lint: 'receipt.kind.lint',
+  typecheck: 'receipt.kind.typecheck',
+}
+
+const RUN_STATE_LABELS: Record<DiorControllerView['runState'], DiorAgentKey> = {
+  running: 'runState.running',
+  blocked: 'runState.blocked',
+  complete: 'runState.complete',
+}
+
+const BLOCKED_REASON_LABELS: Record<NonNullable<DiorControllerView['blockedReason']>, DiorAgentKey> = {
+  blocker: 'blocked.blocker',
+  'budget-exhausted': 'blocked.budget-exhausted',
+  question: 'blocked.question',
+  'git-failure': 'blocked.git-failure',
+  'verification-failure': 'blocked.verification-failure',
+}
+
+function dotState(status: DiorControllerNodeSnapshot['status']): StateDotState {
   switch (status) {
     case 'pending': return 'warning'
     case 'running': return 'ongoing'
@@ -110,14 +138,6 @@ function isConflict(error: { readonly code: string; readonly message: string }):
   return /conflict|stale|revision|cas/iu.test(`${error.code} ${error.message}`)
 }
 
-function currentTask(card: DiorKanbanCard): DiorControllerTaskCurrent | undefined {
-  return card.task
-}
-
-function displayObjective(view: DiorControllerView): string {
-  return view.objective
-}
-
 function goalStatus(view: DiorControllerView, t: DiorKanbanProps['t']): string {
   const phase = view.goalCurrent?.phase
   if (phase === 'active') return t('goal.active')
@@ -136,81 +156,179 @@ function coreStatus(status: DiorControllerView['coreStatus'], t: DiorKanbanProps
   }
 }
 
-function phaseLabel(phase: DiorPhaseId, t: DiorKanbanProps['t']): string {
-  return t(PHASE_LABELS[phase])
-}
-
-function statusLabel(status: DiorControllerPhaseSnapshot['status'], t: DiorKanbanProps['t']): string {
-  return t(STATUS_LABELS[status])
-}
-
 function evidenceLabel(value: boolean, t: DiorKanbanProps['t']): string {
   return value ? t('evidence.pass') : t('evidence.fail')
 }
 
+/**
+ * Render per-kind verification receipts. The controller already keeps only the
+ * latest receipt per kind, so each row is one gate's current verdict.
+ */
+function Receipts({ receipts, t }: {
+  readonly receipts: readonly DiorControllerReceipt[] | undefined
+  readonly t: DiorKanbanProps['t']
+}): ReactNode {
+  return (
+    <section className={css.evidence} aria-label={t('receipt.title')}>
+      <h2>{t('receipt.title')}</h2>
+      {receipts === undefined || receipts.length === 0
+        ? <p className={css.detail}>{t('receipt.empty')}</p>
+        : (
+          <ul className={css.receipts}>
+            {receipts.map(receipt => (
+              <li key={receipt.kind} className={css.receipt} data-testid={`dior-receipt-${receipt.kind}`}>
+                <span className={css.receiptKind}>{t(RECEIPT_KIND_LABELS[receipt.kind])}</span>
+                <span className={css.status}>{evidenceLabel(receipt.passed, t)}</span>
+                <span className={css.detail}>{t('receipt.attempt', { id: receipt.producingAttemptId })}</span>
+                {receipt.failureCodes.map(code => (
+                  <span key={code} className={css.chip}>{code}</span>
+                ))}
+              </li>
+            ))}
+          </ul>
+        )}
+    </section>
+  )
+}
+
+/** Render the git facts the run has produced; each stays absent until it exists. */
+function GitEvidence({ evidence, t }: {
+  readonly evidence: DiorControllerView['gitEvidence']
+  readonly t: DiorKanbanProps['t']
+}): ReactNode {
+  const { worktree, commit, push, pullRequest } = evidence
+  return (
+    <section className={css.evidence} aria-label={t('git.title')}>
+      <h2>{t('git.title')}</h2>
+      {worktree === null
+        ? <p className={css.detail}>{t('git.worktreeUnavailable')}</p>
+        : (
+          <p className={css.detail} data-testid="dior-git-worktree">
+            <span>{t('git.worktree', { path: worktree.path })}</span>
+            <span className={css.gitField}>
+              {worktree.branch === null
+                ? t('git.branchDetached')
+                : t('git.branch', { branch: worktree.branch })}
+            </span>
+          </p>
+        )}
+      {commit === null
+        ? <p className={css.detail}>{t('git.commitUnavailable')}</p>
+        : (
+          <p className={css.detail} data-testid="dior-git-commit">
+            <span>{t('git.commit', { sha: commit.sha })}</span>
+            {commit.alreadyPresent && <span className={css.chip}>{t('git.commitAlreadyPresent')}</span>}
+          </p>
+        )}
+      {push === null
+        ? <p className={css.detail}>{t('git.pushUnavailable')}</p>
+        : (
+          <p className={css.detail} data-testid="dior-git-push">
+            <span>{t('git.push', { ref: push.ref })}</span>
+            <span className={css.gitField}>
+              {push.remoteHead === null
+                ? t('git.remoteHeadUnavailable')
+                : t('git.remoteHead', { head: push.remoteHead })}
+            </span>
+          </p>
+        )}
+      {pullRequest === null
+        ? <p className={css.detail}>{t('git.pullRequestUnavailable')}</p>
+        : (
+          <p className={css.detail} data-testid="dior-git-pr">
+            <a
+              className={css.prLink}
+              href={pullRequest.url}
+              target="_blank"
+              rel="noreferrer"
+              aria-label={t('git.pullRequest')}
+            >
+              {t('git.pullRequestUrl', { url: pullRequest.url })}
+            </a>
+          </p>
+        )}
+    </section>
+  )
+}
+
+/** Render independent Host evidence for a completed or failed HostVerify run. */
 function Evidence({ view, t }: { readonly view: DiorControllerView; readonly t: DiorKanbanProps['t'] }): ReactNode {
   const evidence = view.hostEvidence
-  if (evidence === undefined) return null
   return (
-    <section className={css.evidence} aria-label={t('evidence.title')}>
-      <h2>{t('evidence.title')}</h2>
-      <dl>
-        <div><dt>{t('evidence.worktree')}</dt><dd>{evidenceLabel(evidence.worktreePassed, t)}</dd></div>
-        <div><dt>{t('evidence.artifact')}</dt><dd>{evidenceLabel(evidence.artifactPassed, t)}</dd></div>
-        <div><dt>{t('evidence.host')}</dt><dd>{evidenceLabel(evidence.hostPassed, t)}</dd></div>
-      </dl>
-      {evidence.failureCodes.length > 0 && (
-        <p>{t('evidence.failureCodes', { codes: evidence.failureCodes.join(', ') })}</p>
+    <>
+      {evidence !== undefined && (
+        <section className={css.evidence} aria-label={t('evidence.title')}>
+          <h2>{t('evidence.title')}</h2>
+          <p className={css.detail}>{t('evidence.node', { id: evidence.nodeId })}</p>
+          <dl>
+            <div><dt>{t('evidence.worktree')}</dt><dd>{evidenceLabel(evidence.worktreePassed, t)}</dd></div>
+            <div><dt>{t('evidence.artifact')}</dt><dd>{evidenceLabel(evidence.artifactPassed, t)}</dd></div>
+            <div><dt>{t('evidence.host')}</dt><dd>{evidenceLabel(evidence.hostPassed, t)}</dd></div>
+          </dl>
+          {evidence.failureCodes.length > 0 && (
+            <p>{t('evidence.failureCodes', { codes: evidence.failureCodes.join(', ') })}</p>
+          )}
+        </section>
       )}
-    </section>
+      <Receipts receipts={view.receipts} t={t} />
+      <GitEvidence evidence={view.gitEvidence} t={t} />
+    </>
   )
 }
 
 function Card({
   card, expectedRevision, pending, onAction, onCreateCandidate, t,
 }: {
-  readonly card: DiorKanbanCard
+  readonly card: DiorNodeCard
   readonly expectedRevision: number
   readonly pending: boolean
-  readonly onCreateCandidate?: (card: DiorKanbanCard) => void
+  readonly onCreateCandidate?: (card: DiorNodeCard) => void
   readonly onAction: (
-    action: PhaseControlAction,
-    card: DiorKanbanCard,
+    action: NodeControlAction,
+    card: DiorNodeCard,
     reason?: { readonly code: string; readonly message: string },
   ) => void
   readonly t: DiorKanbanProps['t']
 }): ReactNode {
-  const task = currentTask(card)
-  const status = statusLabel(card.phase.status, t)
+  const { node, spec, task } = card
   const ready = task?.ready ?? false
   return (
-    <article className={css.card}>
+    <article className={css.card} data-testid={`dior-card-${node.id}`}>
       <div className={css.cardHeading}>
-        <StateDot state={dotState(card.phase.status)} />
-        <h3>{phaseLabel(card.phase.id, t)}</h3>
-        <span className={css.status}>{status}</span>
+        <StateDot state={dotState(node.status)} />
+        <h3>{spec.title}</h3>
+        <span className={css.status}>{t(STATUS_LABELS[node.status])}</span>
       </div>
+      <p className={css.detail}>{t('node.kind', { kind: t(KIND_LABELS[node.kind]) })}</p>
+      <p className={css.detail}>
+        {spec.dependsOn.length === 0
+          ? t('node.dependsOnNone')
+          : t('node.dependsOn', { nodes: spec.dependsOn.join(', ') })}
+      </p>
+      {spec.mutating && <span className={css.flag}>{t('node.mutating')}</span>}
+      {spec.conditional && <span className={css.flag}>{t('node.conditional')}</span>}
       <dl className={css.cardMeta}>
-        <div><dt>{t('task.id', { id: card.phase.taskId })}</dt><dd>{t('task.revision', { revision: task?.revision ?? expectedRevision })}</dd></div>
-        <div><dt>{t('task.attempts', { attempts: card.phase.attempts })}</dt><dd>{ready ? t('status.ready') : t('status.notReady')}</dd></div>
-        <div><dt>{card.dependencyComplete ? t('task.dependency') : t('task.dependencyPending')}</dt><dd>{t('revision.expected', { revision: expectedRevision })}</dd></div>
+        <div><dt>{t('task.id', { id: node.taskId })}</dt><dd>{t('task.revision', { revision: task?.revision ?? expectedRevision })}</dd></div>
+        <div><dt>{ready ? t('status.ready') : t('status.notReady')}</dt><dd>{t('revision.expected', { revision: expectedRevision })}</dd></div>
+        <div><dt>{card.dependenciesComplete ? t('task.dependency') : t('task.dependencyPending')}</dt><dd>{t('profile.provider', { provider: node.profile.provider })}</dd></div>
       </dl>
-      {card.phase.currentAttemptId !== undefined && <p className={css.detail}>{t('task.attemptId', { id: card.phase.currentAttemptId })}</p>}
-      {card.phase.decision !== undefined && <p className={css.detail}>{t('task.decision', { decision: card.phase.decision })}</p>}
-      <p className={css.summary}>{card.phase.summary === undefined ? t('task.noSummary') : t('task.summary', { summary: card.phase.summary })}</p>
-      <PhaseControls
-        phase={card.phase}
-        task={task}
-        dependencyComplete={card.dependencyComplete}
+      <p className={css.detail}>{t('profile.model', { model: node.profile.model })}</p>
+      <p className={css.detail}>{t('profile.reasoning', { effort: node.profile.reasoningEffort })}</p>
+      {node.currentAttemptId !== undefined && <p className={css.detail}>{t('task.attemptId', { id: node.currentAttemptId })}</p>}
+      {node.decision !== undefined && <p className={css.detail}>{t('task.decision', { decision: node.decision })}</p>}
+      <p className={css.summary}>{node.summary === undefined ? t('task.noSummary') : t('task.summary', { summary: node.summary })}</p>
+      <DiorAttempts node={node} t={t} />
+      <NodeControls
+        card={card}
         expectedRevision={expectedRevision}
         pending={pending}
         onAction={(action, reason) => { onAction(action, card, reason) }}
         t={t}
       />
       {onCreateCandidate !== undefined
-        && (card.phase.id === 'review' || card.phase.id === 'host_verify')
-        && card.phase.summary !== undefined
-        && card.phase.summary.trim() !== '' && (
+        && (node.kind === 'review' || node.kind === 'host_verify')
+        && node.summary !== undefined
+        && node.summary.trim() !== '' && (
         <Button
           variant="ghost"
           size="sm"
@@ -223,59 +341,56 @@ function Card({
   )
 }
 
-/** Render independent Host evidence for a completed or failed HostVerify run. */
 function Board({
-  columns, expectedRevision, pendingPhase, onAction, onCreateCandidate, t,
+  lanes, expectedRevision, pendingNode, onAction, onCreateCandidate, t,
 }: {
-  readonly columns: Readonly<Record<DiorColumnId, readonly DiorKanbanCard[]>>
+  readonly lanes: Readonly<Record<DiorLaneId, readonly DiorNodeCard[]>>
   readonly expectedRevision: number
-  readonly pendingPhase: DiorPhaseId | null
+  readonly pendingNode: DiorNodeId | null
   readonly onAction: (
-    action: PhaseControlAction,
-    card: DiorKanbanCard,
+    action: NodeControlAction,
+    card: DiorNodeCard,
     reason?: { readonly code: string; readonly message: string },
   ) => void
-  readonly onCreateCandidate?: (card: DiorKanbanCard) => void
+  readonly onCreateCandidate?: (card: DiorNodeCard) => void
   readonly t: DiorKanbanProps['t']
 }): ReactNode {
   return (
-    <section className={css.board} aria-label={t('view.aria')}>
-      {Object.keys(COLUMN_LABELS).map((column) => {
-        const id = column as DiorColumnId
-        return (
-          <section key={id} className={css.column} aria-label={t(COLUMN_LABELS[id])}>
-            <h2>{t(COLUMN_LABELS[id])}</h2>
-            <div className={css.cards}>
-              {columns[id].map(card => (
-                <Card
-                  key={card.phase.id}
-                  card={card}
-                  expectedRevision={expectedRevision}
-                  pending={pendingPhase === card.phase.id}
-                  onAction={onAction}
-                  {...onCreateCandidate === undefined ? {} : { onCreateCandidate }}
-                  t={t}
-                />
-              ))}
-            </div>
-          </section>
-        )
-      })}
+    <section className={css.board} aria-label={t('board.title')}>
+      {DIOR_LANES.map(lane => (
+        <section key={lane} className={css.column} aria-label={t(LANE_LABELS[lane])} data-testid={`dior-lane-${lane}`}>
+          <h2>{t(LANE_LABELS[lane])}</h2>
+          <span className={css.laneCount}>{t('lane.count', { count: lanes[lane].length })}</span>
+          <div className={css.cards}>
+            {lanes[lane].map(card => (
+              <Card
+                key={card.node.id}
+                card={card}
+                expectedRevision={expectedRevision}
+                pending={pendingNode === card.node.id}
+                onAction={onAction}
+                {...onCreateCandidate === undefined ? {} : { onCreateCandidate }}
+                t={t}
+              />
+            ))}
+          </div>
+        </section>
+      ))}
     </section>
   )
 }
 
 /** Render and refresh the authoritative controller view for one Session. */
 export function DiorKanban({
-  sessionId, useSessions, useProjection, load, updatePhaseProfile, configureVerification,
-  startPhase, retryPhase, approvePhase, requestChanges, blockPhase, cancelPhase, openSession, t,
+  sessionId, useSessions, useProjection, load, updateNodeProfile, configureVerification,
+  startNode, retryNode, approveNode, requestChanges, blockNode, cancelNode, openSession, t,
   loadCandidates, createMemoryCandidate, acceptMemoryCandidate, rejectMemoryCandidate,
   sessionExists,
 }: DiorKanbanProps): ReactNode {
   const [view, setView] = useState<DiorControllerView | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [pendingPhase, setPendingPhase] = useState<DiorPhaseId | null>(null)
+  const [pendingNode, setPendingNode] = useState<DiorNodeId | null>(null)
   const [settingsPending, setSettingsPending] = useState(false)
   const [candidates, setCandidates] = useState<readonly DiorControllerMemoryCandidate[]>([])
   const [candidatePending, setCandidatePending] = useState<string | null>(null)
@@ -289,8 +404,8 @@ export function DiorKanban({
   sessionRef.current = sessionId
   viewRef.current = view
 
-  const phaseRunsProjection = typeof useProjection === 'function'
-    ? useProjection('diorPhaseRuns')
+  const nodeRunsProjection = typeof useProjection === 'function'
+    ? useProjection('diorNodeRuns')
     : undefined
   const sessions = useSessions((state: SessionListState) => state)
   const availableSessions = useMemo(() => new Set(Object.keys(sessions.byId)), [sessions.byId])
@@ -346,7 +461,7 @@ export function DiorKanban({
     operationGeneration.current += 1
     setView(null)
     setError(null)
-    setPendingPhase(null)
+    setPendingNode(null)
     setSettingsPending(false)
     candidateGeneration.current += 1
     setCandidates([])
@@ -357,13 +472,13 @@ export function DiorKanban({
     void refreshCandidates()
   }, [refresh, refreshCandidates, sessionId])
 
-  const waitForPhasePoll = useCallback((): Promise<void> => new Promise((resolve) => {
-    setTimeout(resolve, PHASE_POLL_MS)
+  const waitForNodePoll = useCallback((): Promise<void> => new Promise((resolve) => {
+    setTimeout(resolve, NODE_POLL_MS)
   }), [])
 
-  const runLongPhase = useCallback(async (
+  const runLongNode = useCallback(async (
     action: 'start' | 'retry',
-    card: DiorKanbanCard,
+    card: DiorNodeCard,
   ): Promise<void> => {
     const current = viewRef.current
     /* v8 ignore next -- mutate, the only caller, enforces the identical view/pending guard synchronously before delegating. */
@@ -371,14 +486,14 @@ export function DiorKanban({
     const requestedSession = sessionId
     const requestedSessionGeneration = sessionGeneration.current
     const token = ++operationGeneration.current
-    const request: DiorPhaseControlRequest = {
-      phase: card.phase.id,
+    const request: DiorNodeControlRemoteRequest = {
+      nodeId: card.node.id,
       expectedRevision: current.revision,
     }
     pendingRef.current = true
-    setPendingPhase(card.phase.id)
+    setPendingNode(card.node.id)
     setError(null)
-    const operation = action === 'start' ? startPhase(request) : retryPhase(request)
+    const operation = action === 'start' ? startNode(request) : retryNode(request)
     const settledOperation = operation.then(
       value => ({ kind: 'settled' as const, value }),
       (error: unknown) => ({ kind: 'failed' as const, error }),
@@ -390,16 +505,16 @@ export function DiorKanban({
         await refresh()
         if (sessionRef.current !== requestedSession || sessionGeneration.current !== requestedSessionGeneration
           || operationGeneration.current !== token) return
-        observedRunning = viewRef.current?.phases.some(phase => phase.id === card.phase.id && phase.status === 'running') === true
+        observedRunning = viewRef.current?.nodes.some(node => node.id === card.node.id && node.status === 'running') === true
         if (observedRunning) {
           pendingRef.current = false
           /* v8 ignore next -- token equality was established by the synchronous generation guard above; no await separates them. */
-          if (operationGeneration.current === token) setPendingPhase(null)
+          if (operationGeneration.current === token) setPendingNode(null)
           break
         }
         const winner = await Promise.race([
           settledOperation,
-          waitForPhasePoll().then(() => null),
+          waitForNodePoll().then(() => null),
         ])
         if (winner !== null) {
           completion = winner
@@ -408,7 +523,7 @@ export function DiorKanban({
       }
       const settled = completion ?? await settledOperation
       const operationFailure = settled.kind === 'failed'
-        ? { code: 'phase-operation', message: String(settled.error) }
+        ? { code: 'node-operation', message: String(settled.error) }
         : settled.value.ok ? undefined : settled.value.error
       if (sessionRef.current !== requestedSession || sessionGeneration.current !== requestedSessionGeneration
         || operationGeneration.current !== token) return
@@ -424,40 +539,40 @@ export function DiorKanban({
       await refreshCandidates()
     } finally {
       if (operationGeneration.current === token) pendingRef.current = false
-      if (sessionRef.current === requestedSession && operationGeneration.current === token) setPendingPhase(null)
+      if (sessionRef.current === requestedSession && operationGeneration.current === token) setPendingNode(null)
     }
-  }, [refresh, refreshCandidates, retryPhase, sessionId, startPhase, t, waitForPhasePoll])
+  }, [refresh, refreshCandidates, retryNode, sessionId, startNode, t, waitForNodePoll])
 
   const mutate = useCallback(async (
-    action: PhaseControlAction,
-    card: DiorKanbanCard,
+    action: NodeControlAction,
+    card: DiorNodeCard,
     reason?: { readonly code: string; readonly message: string },
   ): Promise<void> => {
     const current = viewRef.current
     if (current === null || pendingRef.current) return
     if (action === 'start' || action === 'retry') {
-      await runLongPhase(action, card)
+      await runLongNode(action, card)
       return
     }
     const requestedSession = sessionId
     const expectedRevision = current.revision
-    const phase = card.phase.id
+    const nodeId = card.node.id
     const token = ++operationGeneration.current
     pendingRef.current = true
-    setPendingPhase(phase)
+    setPendingNode(nodeId)
     setError(null)
-    const request: DiorPhaseControlRequest = { phase, expectedRevision }
+    const request: DiorNodeControlRemoteRequest = { nodeId, expectedRevision }
     try {
       let result: DiorControllerRemoteResult<DiorControllerView>
       switch (action) {
-        case 'approve': result = await approvePhase(request); break
+        case 'approve': result = await approveNode(request); break
         case 'requestChanges': result = await requestChanges(request); break
-        case 'cancel': result = await cancelPhase(request); break
+        case 'cancel': result = await cancelNode(request); break
         case 'block': {
-          /* v8 ignore next -- PhaseControls only submits a block with a non-empty reason; the Host rejects an absent one. */
+          /* v8 ignore next -- NodeControls only submits a block with a non-empty reason; the Host rejects an absent one. */
           if (reason === undefined) return
-          const blockRequest: DiorBlockPhaseRequest = { ...request, reason }
-          result = await blockPhase(blockRequest)
+          const blockRequest: DiorBlockNodeRemoteRequest = { ...request, reason }
+          result = await blockNode(blockRequest)
           break
         }
       }
@@ -480,9 +595,9 @@ export function DiorKanban({
       if (sessionRef.current === requestedSession && operationGeneration.current === token) setError(String(reason))
     } finally {
       if (operationGeneration.current === token) pendingRef.current = false
-      if (sessionRef.current === requestedSession && operationGeneration.current === token) setPendingPhase(null)
+      if (sessionRef.current === requestedSession && operationGeneration.current === token) setPendingNode(null)
     }
-  }, [approvePhase, blockPhase, cancelPhase, refresh, refreshCandidates, requestChanges, runLongPhase, sessionId, startPhase, t])
+  }, [approveNode, blockNode, cancelNode, refresh, refreshCandidates, requestChanges, runLongNode, sessionId, t])
 
   const runSettingsMutation = useCallback(async (
     operation: () => Promise<DiorControllerRemoteResult<DiorControllerView>>,
@@ -530,17 +645,17 @@ export function DiorKanban({
     }
   }, [refresh, refreshCandidates, sessionId, t])
 
-  const createCandidate = useCallback(async (card: DiorKanbanCard): Promise<void> => {
+  const createCandidate = useCallback(async (card: DiorNodeCard): Promise<void> => {
     /* v8 ignore next -- the create-candidate button renders only when this identical compound condition holds. */
-    if (createMemoryCandidate === undefined || card.phase.summary === undefined || card.phase.summary.trim() === '') return
+    if (createMemoryCandidate === undefined || card.node.summary === undefined || card.node.summary.trim() === '') return
     const requestedSession = sessionId
     const token = ++candidateGeneration.current
     setCandidatePending('create')
     try {
       const input: DiorControllerMemoryCandidateInput = {
-        content: card.phase.summary.trim(),
+        content: card.node.summary.trim(),
         file: 'MEMORY.md',
-        origin: card.phase.id === 'host_verify' ? 'host_verify' : 'review',
+        origin: card.node.kind === 'host_verify' ? 'host_verify' : 'review',
       }
       const result = await createMemoryCandidate(input)
       if (sessionRef.current !== requestedSession || candidateGeneration.current !== token) return
@@ -593,7 +708,12 @@ export function DiorKanban({
     }
   }, [acceptMemoryCandidate, candidatePending, refreshCandidates, rejectMemoryCandidate, sessionId, t])
 
-  const columns = view === null ? undefined : groupKanbanCards(view)
+  const cards = view === null ? undefined : buildNodeCards(view)
+  const lanes = cards === undefined ? undefined : groupNodeCards(cards)
+  const titles = useMemo(
+    () => new Map((view?.graphSpec.nodes ?? []).map(spec => [spec.id, spec.title])),
+    [view],
+  )
   const hasSession = useCallback(
     (id: string): boolean => sessionExists?.(id) ?? availableSessions.has(id),
     [availableSessions, sessionExists],
@@ -605,7 +725,7 @@ export function DiorKanban({
         <div>
           <h1>{t('view.title')}</h1>
           {view !== null && (
-            <p className={css.objective}>{t('run.objectiveValue', { objective: displayObjective(view) })}</p>
+            <p className={css.objective}>{t('run.objectiveValue', { objective: view.objective })}</p>
           )}
         </div>
         <Button
@@ -622,7 +742,7 @@ export function DiorKanban({
       {error !== null && <p className={css.error} role="alert">{error}</p>}
       {loading && view === null && <p className={css.notice}>{t('action.loading')}</p>}
       {view === null && !loading && error === null && <p className={css.notice}>{t('empty.noRun')}</p>}
-      {view !== null && columns !== undefined && (
+      {view !== null && lanes !== undefined && cards !== undefined && (
         <>
           <section className={css.runMeta} aria-label={t('run.id', { id: view.id })}>
             <span>{t('run.id', { id: view.id })}</span>
@@ -630,15 +750,22 @@ export function DiorKanban({
             <span>{t('run.goal', { id: view.goalRef.id })}</span>
             <span>{t('run.goalStatus', { status: goalStatus(view, t) })}</span>
             <span>{t('run.coreStatus', { status: coreStatus(view.coreStatus, t) })}</span>
+            <span>{t('run.workflow', { id: view.graphSpec.workflowDefinitionId })}</span>
+            <span>{t('run.selectionReason', { reason: view.graphSpec.selectionReason })}</span>
+            <span>{t('run.state', { state: t(RUN_STATE_LABELS[view.runState]) })}</span>
+            {view.blockedReason !== undefined && (
+              <span>{t('run.blockedReason', { reason: t(BLOCKED_REASON_LABELS[view.blockedReason]) })}</span>
+            )}
           </section>
+          <DiorGraph cards={cards} t={t} />
           <Board
-            columns={columns}
+            lanes={lanes}
             expectedRevision={view.revision}
-            pendingPhase={pendingPhase}
+            pendingNode={pendingNode}
             onAction={(action, card, reason) => { void mutate(action, card, reason) }}
             {...createMemoryCandidate === undefined
               ? {}
-              : { onCreateCandidate: (card: DiorKanbanCard) => { void createCandidate(card) } }}
+              : { onCreateCandidate: (card: DiorNodeCard) => { void createCandidate(card) } }}
             t={t}
           />
           <Evidence view={view} t={t} />
@@ -653,8 +780,9 @@ export function DiorKanban({
           <details className={css.disclosure} open>
             <summary>{t('trace.title')}</summary>
             <DiorTrace
-              phases={view.phases}
-              {...phaseRunsProjection === undefined ? {} : { phaseRuns: phaseRunsProjection.runs }}
+              nodes={view.nodes}
+              titles={titles}
+              {...nodeRunsProjection === undefined ? {} : { nodeRuns: nodeRunsProjection.runs }}
               openSession={openSession}
               hasSession={hasSession}
               t={t}
@@ -662,11 +790,11 @@ export function DiorKanban({
           </details>
           <details className={css.disclosure} open>
             <summary>{t('settings.title')}</summary>
-            <PhaseProfileSettings
+            <NodeProfileSettings
               view={view}
               expectedRevision={view.revision}
-              pending={pendingPhase !== null || settingsPending}
-              onSaveProfile={request => runSettingsMutation(() => updatePhaseProfile(request))}
+              pending={pendingNode !== null || settingsPending}
+              onSaveProfile={request => runSettingsMutation(() => updateNodeProfile(request))}
               onSaveVerification={request => runSettingsMutation(() => configureVerification(request))}
               t={t}
             />

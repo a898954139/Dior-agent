@@ -588,8 +588,8 @@ const SERVICE_ROLES: ServiceRole[] = [
     note: 'Reads fixed trusted memory files into explicitly untrusted model context and records reviewable learning candidates whose file writes require separate CAS acceptance.',
   },
   {
-    key: 'diorPhaseRunner',
-    pkg: 'experimental-dior-phase-runner',
+    key: 'diorNodeRunner',
+    pkg: 'experimental-dior-node-runner',
     title: 'Dior-agent phase attempt runner',
     mode: 'core',
     consumers: ['experimental-dior-controller'],

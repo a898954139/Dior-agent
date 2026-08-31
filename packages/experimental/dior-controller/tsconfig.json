@@ -19,7 +19,7 @@
     { "path": "../../session/session-projection" },
     { "path": "../../runtime-diagnostics/invariants" },
     { "path": "../dior-agent" },
-    { "path": "../dior-phase-runner" },
+    { "path": "../dior-node-runner" },
     { "path": "../dior-memory" }
   ]
 }

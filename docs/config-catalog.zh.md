@@ -659,8 +659,8 @@ export interface Config {
 export interface Config {
   /** Maximum normalized objective length. */
   readonly maxObjectiveLength?: number
-  /** Maximum normalized provider/model/reasoning text length. */
-  readonly maxProfileTextLength?: number
+  /** Maximum normalized repository and target-branch length. */
+  readonly maxRepositoryTextLength?: number
   /** Maximum idempotency-key length. */
   readonly maxIdempotencyKeyLength?: number
   /** Maximum durable/Remote failure message length. */
@@ -670,7 +670,7 @@ export interface Config {
 }
 ```
 
-来源：[`packages/experimental/dior-agent/src/types.ts:179`](../packages/experimental/dior-agent/src/types.ts)
+来源：[`packages/experimental/dior-agent/src/types.ts:174`](../packages/experimental/dior-agent/src/types.ts)
 
 <a id="deepseek-aidsh-experimental-dior-controller"></a>
 
@@ -698,11 +698,35 @@ export interface Config {
 
 来源：[`packages/experimental/dior-controller/src/types.ts:200`](../packages/experimental/dior-controller/src/types.ts)
 
+<a id="deepseek-aidsh-experimental-dior-git-gateway"></a>
+
+## `@deepseek-ai/dsh-experimental-dior-git-gateway`
+
+需要：`subprocess`
+
+```ts config-catalog
+/** Deployment limits for the local git gateway. */
+export interface Config {
+  /** Maximum bytes retained from each stdout/stderr stream. */
+  readonly maxOutputBytes?: number
+  /** Default whole-operation timeout in milliseconds. */
+  readonly timeoutMs?: number
+  /** Process termination and quiescence grace in milliseconds. */
+  readonly graceMs?: number
+  /** Maximum accepted argv element count for a declared command. */
+  readonly maxCommandArgs?: number
+  /** Maximum accepted total argv byte length for a declared command. */
+  readonly maxCommandBytes?: number
+}
+```
+
+来源：[`packages/experimental/dior-git-gateway/src/types.ts:99`](../packages/experimental/dior-git-gateway/src/types.ts)
+
 <a id="deepseek-aidsh-experimental-dior-memory"></a>
 
 ## `@deepseek-ai/dsh-experimental-dior-memory`
 
-需要：`agents` · `sessions`
+需要：`agents` · `sessions` · `fs`
 
 ```ts config-catalog
 /** Service configuration. `root` is the only trusted filesystem boundary. */
@@ -722,20 +746,20 @@ export interface Config {
 
 来源：[`packages/experimental/dior-memory/src/config.ts:28`](../packages/experimental/dior-memory/src/config.ts)
 
-<a id="deepseek-aidsh-experimental-dior-phase-runner"></a>
+<a id="deepseek-aidsh-experimental-dior-node-runner"></a>
 
-## `@deepseek-ai/dsh-experimental-dior-phase-runner`
+## `@deepseek-ai/dsh-experimental-dior-node-runner`
 
 需要：`agents`
 
 ```ts config-catalog
 /** Service deployment bounds. */
 export interface Config {
-  /** Maximum UTF-16 code units accepted in the complete phase objective. */
+  /** Maximum UTF-16 code units accepted in the complete node objective. */
   readonly maxObjectiveLength?: number
   /** Maximum UTF-16 code units accepted in one bounded text field. */
   readonly maxTextLength?: number
-  /** Maximum number of predecessor artifact references per phase. */
+  /** Maximum number of predecessor artifact references per node. */
   readonly maxArtifactRefs?: number
   /** Maximum UTF-16 code units accepted in one artifact identity. */
   readonly maxArtifactIdLength?: number
@@ -743,7 +767,7 @@ export interface Config {
   readonly maxArtifactDigestLength?: number
   /** Maximum UTF-16 code units retained in one sanitized failure message. */
   readonly maxFailureMessageLength?: number
-  /** Maximum UTF-8 bytes accepted from the phase leader. */
+  /** Maximum UTF-8 bytes accepted from the node leader. */
   readonly maxLeaderOutputBytes?: number
   /** Maximum UTF-8 bytes accepted in the generated Workflow script. */
   readonly maxWorkflowScriptBytes?: number
@@ -753,14 +777,42 @@ export interface Config {
   readonly maxWorkflowResultBytes?: number
   /** Maximum array or object entries accepted in bounded Workflow values. */
   readonly maxWorkflowItems?: number
-  /** Maximum subagents admitted by one phase Workflow. */
+  /** Maximum subagents admitted by one node Workflow. */
   readonly maxTotalAgents?: number
   /** Maximum milliseconds allowed for service-owned disposal. */
   readonly disposalTimeoutMs?: number
 }
 ```
 
-来源：[`packages/experimental/dior-phase-runner/src/types.ts:143`](../packages/experimental/dior-phase-runner/src/types.ts)
+来源：[`packages/experimental/dior-node-runner/src/types.ts:148`](../packages/experimental/dior-node-runner/src/types.ts)
+
+<a id="deepseek-aidsh-experimental-dior-worktree-manager"></a>
+
+## `@deepseek-ai/dsh-experimental-dior-worktree-manager`
+
+需要：`subprocess`
+
+```ts config-catalog
+/** Deployment limits for the local worktree manager. */
+export interface Config {
+  /** Exact absolute Git executable path; PATH lookup is never used. */
+  readonly gitPath: string
+  /** Exact absolute directory managed worktrees are created under. */
+  readonly worktreeRoot: string
+  /** Branch name prefix for created task branches; joined with `runId`/`attemptOrdinal`. */
+  readonly branchPrefix?: string
+  /** Maximum bytes retained from each Git stdout/stderr stream. */
+  readonly maxOutputBytes?: number
+  /** Maximum changed paths parsed from one Git status response. */
+  readonly maxStatusPaths?: number
+  /** Whole-operation timeout in milliseconds. */
+  readonly timeoutMs?: number
+  /** Process termination and quiescence grace in milliseconds. */
+  readonly graceMs?: number
+}
+```
+
+来源：[`packages/experimental/dior-worktree-manager/src/types.ts:145`](../packages/experimental/dior-worktree-manager/src/types.ts)
 
 <a id="deepseek-aidsh-experimental-dior-worktree-verifier"></a>
 
@@ -3629,6 +3681,7 @@ export interface Config {
 - `@deepseek-ai/dsh-deepseek-llm-api-extensions`（[`packages/llm/deepseek-llm-api-extensions/src/index.ts`](../packages/llm/deepseek-llm-api-extensions/src/index.ts)）
 - `@deepseek-ai/dsh-experimental-client-ui-agent-team`（[`packages/experimental/client-ui-agent-team/src/index.ts`](../packages/experimental/client-ui-agent-team/src/index.ts)）
 - `@deepseek-ai/dsh-experimental-client-ui-dior-agent`（[`packages/experimental/client-ui-dior-agent/src/index.ts`](../packages/experimental/client-ui-dior-agent/src/index.ts)）
+- `@deepseek-ai/dsh-experimental-dior-workflow-catalog`（[`packages/experimental/dior-workflow-catalog/src/index.ts`](../packages/experimental/dior-workflow-catalog/src/index.ts)）
 - `@deepseek-ai/dsh-fs-e2b` — 需要 `e2b`（[`packages/e2b/fs-e2b/src/index.ts`](../packages/e2b/fs-e2b/src/index.ts)）
 - `@deepseek-ai/dsh-fs-observation-policy`（[`packages/fs/fs-observation-policy/src/index.ts`](../packages/fs/fs-observation-policy/src/index.ts)）
 - `@deepseek-ai/dsh-goal-round-driver` — 需要 `agents` · `goals` · `sessions`（[`packages/goal/goal-round-driver/src/index.ts`](../packages/goal/goal-round-driver/src/index.ts)）
@@ -3697,6 +3750,7 @@ export interface Config {
 - `@deepseek-ai/dsh-experimental-dior-agent-presets`（[`packages/experimental/dior-agent-presets/src/index.ts`](../packages/experimental/dior-agent-presets/src/index.ts)）
 - `@deepseek-ai/dsh-experimental-dior-agent-profile`（[`packages/experimental/dior-agent-profile/src/index.ts`](../packages/experimental/dior-agent-profile/src/index.ts)）
 - `@deepseek-ai/dsh-experimental-dior-agent-web-profile`（[`packages/experimental/dior-agent-web-profile/src/index.ts`](../packages/experimental/dior-agent-web-profile/src/index.ts)）
+- `@deepseek-ai/dsh-experimental-dior-contracts`（[`packages/experimental/dior-contracts/src/index.ts`](../packages/experimental/dior-contracts/src/index.ts)）
 - `@deepseek-ai/dsh-experimental-webworker-packer`（[`packages/experimental/webworker-packer/src/index.ts`](../packages/experimental/webworker-packer/src/index.ts)）
 - `@deepseek-ai/dsh-experimental-webworker-runtime`（[`packages/experimental/webworker-runtime/src/index.ts`](../packages/experimental/webworker-runtime/src/index.ts)）
 - `@deepseek-ai/dsh-home-paths`（[`packages/util/home-paths/src/index.ts`](../packages/util/home-paths/src/index.ts)）

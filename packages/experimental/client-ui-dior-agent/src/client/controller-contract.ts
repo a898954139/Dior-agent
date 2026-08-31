@@ -7,17 +7,26 @@ import type {
   TypertRemoteNamespace,
 } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-experimental-dior-controller/remote'
-import type {} from '@deepseek-ai/dsh-experimental-dior-phase-runner/types'
+import type {} from '@deepseek-ai/dsh-experimental-dior-node-runner/types'
 
 /** Current controller Remote and projection vocabulary, owned by the controller package. */
 export type {
-  DiorBlockPhaseRequest,
+  DiorBlockNodeRemoteRequest,
   DiorConfigureVerificationRequest,
+  DiorControllerArtifactRef,
+  DiorControllerAttempt,
   DiorControllerAttemptId,
   DiorControllerChange,
-  DiorControllerPhaseSnapshot,
-  DiorControllerPhaseStatus,
+  DiorControllerHandoff,
+  DiorControllerNodeSnapshot,
+  DiorControllerNodeStatus,
   DiorControllerProjection,
+  DiorControllerGitCommit,
+  DiorControllerGitEvidence,
+  DiorControllerGitPullRequest,
+  DiorControllerGitPush,
+  DiorControllerGitWorktree,
+  DiorControllerReceipt,
   DiorControllerRef,
   DiorControllerRemoteResult,
   DiorControllerSnapshot,
@@ -26,18 +35,26 @@ export type {
   DiorControllerMemoryCandidate,
   DiorControllerMemoryCandidateControl,
   DiorControllerMemoryCandidateInput,
-  DiorPhaseControlRequest,
-  DiorPhaseDecision,
-  DiorPhaseId,
+  DiorBlockedReason,
+  DiorNodeControlRemoteRequest,
+  DiorNodeDecision,
   DiorProviderProfileSnapshot,
-  DiorUpdatePhaseProfileRequest,
+  DiorRunState,
+  DiorUpdateNodeProfileRequest,
   DiorVerificationSpec,
   DiorHostEvidence,
 } from '@deepseek-ai/dsh-experimental-dior-controller/types'
 export type {
-  DiorPhaseRunProjection,
-  DiorPhaseRunSnapshot,
-} from '@deepseek-ai/dsh-experimental-dior-phase-runner/types'
+  DiorNodeRunProjection,
+  DiorNodeRunSnapshot,
+} from '@deepseek-ai/dsh-experimental-dior-node-runner/types'
+
+/**
+ * Learning-candidate category vocabulary owned by the memory package. The
+ * controller's Remote projection does not carry the field yet, so the UI
+ * renders an explicit uncategorized state rather than defaulting a value.
+ */
+export type { MemoryCandidateCategory as DiorMemoryCandidateCategory } from '@deepseek-ai/dsh-experimental-dior-memory/types'
 
 /** Generated controller Remote contribution selected by the Client entry. */
 export type DiorControllerContribution = TypertRemoteContribution

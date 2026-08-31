@@ -6,14 +6,26 @@ import { TeamTaskId } from '@deepseek-ai/dsh-experimental-agent-team'
 import * as ControllerInvariant from '../src/invariant.ts'
 import type { DiorControllerSnapshot } from '../src/types.ts'
 
-const phases = ['plan', 'plan_audit', 'execute', 'review', 'host_verify'] as const
-const profile = { providerName: 'provider', model: 'model', reasoningEffort: 'high', approvalPolicy: 'not-required' as const }
+const profile = { provider: 'claude-code' as const, model: 'model', reasoningEffort: 'high' }
 
 function snapshot(): DiorControllerSnapshot {
   return {
     id: 'run-invariant', revision: 1, rootSessionId: SessionId('root-invariant'), goalRef: { id: 'goal' as never, initialRevision: 1 },
-    profiles: Object.fromEntries(phases.map(phase => [phase, profile])) as DiorControllerSnapshot['profiles'],
-    phases: phases.map(phase => ({ id: phase, taskId: TeamTaskId(`task-${phase}`), profile, status: 'pending' as const, attempts: 0 })),
+    graphSpec: {
+      version: 1,
+      workflowDefinitionId: 'bug-fix',
+      selectionReason: 'invariant fixture',
+      profiles: { default: profile },
+      nodes: [
+        { id: 'execute' as never, kind: 'execute', dependsOn: [], profileId: 'default', mutating: true, conditional: false, title: 'Execute', instructions: 'do it' },
+        { id: 'review' as never, kind: 'review', dependsOn: ['execute' as never], profileId: 'default', mutating: false, conditional: false, title: 'Review', instructions: 'review it' },
+      ],
+    },
+    nodes: [
+      { id: 'execute' as never, kind: 'execute', taskId: TeamTaskId('task-execute'), profile, status: 'pending' as const, attempts: [] },
+      { id: 'review' as never, kind: 'review', taskId: TeamTaskId('task-review'), profile, status: 'pending' as const, attempts: [] },
+    ],
+    runState: 'running',
     goalCompleted: false,
   }
 }

@@ -41,10 +41,13 @@
     "@deepseek-ai/dsh-subagent-claude-code": "workspace:^",
     "@deepseek-ai/dsh-experimental-dior-memory": "workspace:^",
     "@deepseek-ai/dsh-experimental-dior-worktree-verifier": "workspace:^",
+    "@deepseek-ai/dsh-experimental-dior-worktree-manager": "workspace:^",
+    "@deepseek-ai/dsh-experimental-dior-git-gateway": "workspace:^",
     "@deepseek-ai/dsh-experimental-dior-agent": "workspace:^",
     "@deepseek-ai/dsh-experimental-dior-agent-presets": "workspace:^",
-    "@deepseek-ai/dsh-experimental-dior-phase-runner": "workspace:^",
+    "@deepseek-ai/dsh-experimental-dior-node-runner": "workspace:^",
     "@deepseek-ai/dsh-experimental-dior-controller": "workspace:^",
+    "@deepseek-ai/dsh-experimental-dior-workflow-catalog": "workspace:^",
     "@deepseek-ai/dsh-experimental-command-dior-agent": "workspace:^"
   },
   "peerDependencies": {
@@ -54,6 +57,7 @@
   "devDependencies": {
     "@deepseek-ai/cordis-plugin-include": "workspace:^",
     "@deepseek-ai/cordis-plugin-loader": "workspace:^",
+    "@deepseek-ai/dsh-commands": "workspace:^",
     "@deepseek-ai/dsh-invariants": "workspace:^",
     "@deepseek-ai/cordis": "workspace:^",
     "js-yaml": "^4.2.0"

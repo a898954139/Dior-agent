@@ -9,6 +9,7 @@ import {
   resolveDecision,
   resolveMemoryCandidateControl,
   resolveMemoryCandidateInput,
+  resolveNodeId,
   resolveProfile,
   resolveProfileRequest,
   resolveRef,
@@ -18,7 +19,7 @@ import {
 } from '../src/validation.ts'
 
 const config = resolveConfig()
-const profile = { providerName: 'provider', model: 'model', reasoningEffort: 'high' }
+const profile = { provider: 'claude-code', model: 'model', reasoningEffort: 'high' }
 const verification = {
   workspacePath: '/workspace', worktreePath: '/workspace/tree',
   expected: { repoIdentity: '/workspace/.git', head: 'head', branch: null }, artifacts: [],
@@ -39,21 +40,29 @@ describe('Dior controller validation', () => {
     invalid(() => resolveConfig({ extra: 1 } as never))
     invalid(() => resolveConfig({ maxSummaryLength: 0 }))
     invalid(() => resolveConfig({ maxSummaryLength: 9_999 }))
-    expect(resolveProfile({ ...profile, approvalPolicy: 'manual', bounds: { maxTurns: 1, maxTokens: 2, timeoutMs: 3 } }, config).bounds?.timeoutMs).toBe(3)
-    expect(resolveProfile({ ...profile, bounds: { maxTurns: 1 } }, config).bounds?.maxTurns).toBe(1)
-    expect(resolveProfile({ ...profile, bounds: { maxTokens: 1 } }, config).bounds?.maxTokens).toBe(1)
-    expect(resolveProfile({ ...profile, bounds: { timeoutMs: 1 } }, config).bounds?.timeoutMs).toBe(1)
-    for (const policy of ['automatic', 'required', 'not-required'] as const) expect(resolveProfile({ ...profile, approvalPolicy: policy }, config).approvalPolicy).toBe(policy)
-    invalid(() => resolveProfile(null, config))
-    invalid(() => resolveProfile({ ...profile, unknown: true }, config))
-    invalid(() => resolveProfile({ ...profile, approvalPolicy: 'bad' }, config))
-    invalid(() => resolveProfile({ ...profile, bounds: null }, config))
-    invalid(() => resolveProfile({ ...profile, bounds: {} }, config))
-    invalid(() => resolveProfile({ ...profile, bounds: { extra: 1 } }, config))
-    invalid(() => resolveProfile({ ...profile, bounds: { maxTurns: 0 } }, config))
-    invalid(() => resolveProfile({ ...profile, providerName: '' }, config))
-    invalid(() => resolveProfile({ ...profile, model: 'x'.repeat(257) }, config))
-    invalid(() => resolveProfile({ ...profile, reasoningEffort: 'x'.repeat(257) }, config))
+    // Budgets are validated Config fields with their own hard ceilings.
+    expect(resolveConfig({ maxAttemptsPerNode: 5 }).maxAttemptsPerNode).toBe(5)
+    expect(resolveConfig({ maxWallClockMs: 1_000 }).maxWallClockMs).toBe(1_000)
+    expect(resolveConfig({ maxTotalTokens: 10 }).maxTotalTokens).toBe(10)
+    invalid(() => resolveConfig({ maxAttemptsPerNode: 0 }))
+    invalid(() => resolveConfig({ maxAttemptsPerNode: 33 }))
+    invalid(() => resolveConfig({ maxWallClockMs: 86_400_001 }))
+    invalid(() => resolveConfig({ maxTotalTokens: 1_000_000_001 }))
+    for (const provider of ['claude-code', 'codex', 'deepseek'] as const) {
+      expect(resolveProfile({ ...profile, provider }).provider).toBe(provider)
+    }
+    invalid(() => resolveProfile(null))
+    invalid(() => resolveProfile({ ...profile, unknown: true }))
+    invalid(() => resolveProfile({ ...profile, provider: 'bad' }))
+    // Bounds and approvalPolicy are no longer part of a node profile.
+    invalid(() => resolveProfile({ ...profile, approvalPolicy: 'manual' }))
+    invalid(() => resolveProfile({ ...profile, bounds: { maxTurns: 1 } }))
+    invalid(() => resolveProfile({ ...profile, provider: '' }))
+    invalid(() => resolveProfile({ ...profile, model: 'x'.repeat(257) }))
+    invalid(() => resolveProfile({ ...profile, reasoningEffort: 'x'.repeat(257) }))
+    expect(resolveNodeId('plan')).toBe('plan')
+    invalid(() => resolveNodeId(''))
+    invalid(() => resolveNodeId('x'.repeat(129)))
   })
 
   it('covers verification, references, controls, and request wrappers', () => {
@@ -67,30 +76,47 @@ describe('Dior controller validation', () => {
     invalid(() => resolveVerification({ ...verification, artifacts: [{ nope: true }] }, config))
     invalid(() => resolveVerification({ ...verification, artifacts: [{ relativePath: 'x', size: 0, sha256: 'x' }] }, config))
     invalid(() => resolveVerification({ ...verification, artifacts: [{ relativePath: 'x', size: 1, sha256: 'x', extra: true }] }, config))
+    invalid(() => resolveVerification({ ...verification, artifacts: [{ relativePath: 'x', size: 1, sha256: 'x' }] }, { ...config, maxArtifactManifest: 0 }))
+    // A declared test command is argv with an absolute executable, bounded in both directions.
+    const tests = { command: ['/usr/bin/true', '--ci'], timeoutMs: 1_000 }
+    expect(resolveVerification({ ...verification, tests }, config).tests).toEqual(tests)
+    expect(resolveVerification({ ...verification, tests: { command: ['/usr/bin/true'] } }, config).tests?.timeoutMs).toBeUndefined()
+    invalid(() => resolveVerification({ ...verification, tests: null }, config))
+    invalid(() => resolveVerification({ ...verification, tests: { ...tests, extra: true } }, config))
+    invalid(() => resolveVerification({ ...verification, tests: { command: 'not-argv' } }, config))
+    invalid(() => resolveVerification({ ...verification, tests: { command: [] } }, config))
+    invalid(() => resolveVerification({ ...verification, tests: { command: Array.from({ length: 65 }, () => '/x') } }, config))
+    // Element 0 must be an exact absolute path: a relative one would resolve against
+    // whatever working directory the gateway happened to have.
+    invalid(() => resolveVerification({ ...verification, tests: { command: ['true'] } }, config))
+    invalid(() => resolveVerification({ ...verification, tests: { command: ['/usr/bin/true', 'x'.repeat(4_097)] } }, config))
+    invalid(() => resolveVerification({ ...verification, tests: { ...tests, timeoutMs: 0 } }, config))
+    invalid(() => resolveVerification({ ...verification, tests: { ...tests, timeoutMs: 3_600_001 } }, config))
     invalid(() => resolveRef(null))
     invalid(() => resolveRef({ expectedRevision: -1 }))
     invalid(() => resolveRef({ expectedRevision: 0, extra: true }))
     expect(resolveRef({ expectedRevision: 0 }).expectedRevision).toBe(0)
     invalid(() => resolveControl(null))
-    invalid(() => resolveControl({ phase: 'bad', expectedRevision: 0 }))
-    invalid(() => resolveControl({ phase: 'plan', expectedRevision: 0, signal: {} }))
-    invalid(() => resolveControl({ phase: 'plan', expectedRevision: 0, goalAction: 'bad' }))
+    invalid(() => resolveControl({ nodeId: '', expectedRevision: 0 }))
+    invalid(() => resolveControl({ nodeId: 'plan', expectedRevision: 0, signal: {} }))
+    invalid(() => resolveControl({ nodeId: 'plan', expectedRevision: 0, goalAction: 'bad' }))
     const signal = new AbortController().signal
-    for (const goalAction of ['block', 'pause', 'resume'] as const) expect(resolveControl({ phase: 'plan', expectedRevision: 0, signal, goalAction }).goalAction).toBe(goalAction)
-    invalid(() => resolveProfileRequest(null, config))
-    invalid(() => resolveProfileRequest({ expectedRevision: 0, phase: 'plan', profile, unknown: true }, config))
-    expect(resolveProfileRequest({ expectedRevision: 0, phase: 'plan', profile }, config).phase).toBe('plan')
+    expect(resolveControl({ nodeId: 'plan', expectedRevision: 0, signal }).signal).toBe(signal)
+    for (const goalAction of ['block', 'pause', 'resume'] as const) expect(resolveControl({ nodeId: 'plan', expectedRevision: 0, signal, goalAction }).goalAction).toBe(goalAction)
+    invalid(() => resolveProfileRequest(null))
+    invalid(() => resolveProfileRequest({ expectedRevision: 0, nodeId: 'plan', profile, unknown: true }))
+    expect(resolveProfileRequest({ expectedRevision: 0, nodeId: 'plan', profile }).nodeId).toBe('plan')
     invalid(() => resolveVerificationRequest(null, config))
     invalid(() => resolveVerificationRequest({ expectedRevision: 0, verification, unknown: true }, config))
     expect(resolveVerificationRequest({ expectedRevision: 0, verification }, config).expectedRevision).toBe(0)
     invalid(() => resolveBlockRequest(null, config))
-    invalid(() => resolveBlockRequest({ phase: 'plan', expectedRevision: 0, reason: null }, config))
-    invalid(() => resolveBlockRequest({ phase: 'plan', expectedRevision: 0, reason: { code: 'c', message: 'm', extra: true } }, config))
-    invalid(() => resolveBlockRequest({ phase: 'plan', expectedRevision: 0, reason: { code: '', message: 'm' } }, config))
-    expect(resolveBlockRequest({ phase: 'plan', expectedRevision: 0, reason: { code: 'c', message: 'm' } }, config).reason.message).toBe('m')
-    invalid(() => resolveBlockRequest({ phase: 'plan', expectedRevision: 0, reason: { code: 'c', message: 'mm' } }, { ...config, maxReasonMessageLength: 1 }))
-    expect(resolveBlockRequest({ phase: 'plan', expectedRevision: 0, reason: { code: 'c', message: 'm' }, signal: new AbortController().signal }, config).reason.code).toBe('c')
-    for (const goalAction of ['block', 'pause', 'resume'] as const) expect(resolveBlockRequest({ phase: 'plan', expectedRevision: 0, reason: { code: 'c', message: 'm' }, goalAction }, config).goalAction).toBe(goalAction)
+    invalid(() => resolveBlockRequest({ nodeId: 'plan', expectedRevision: 0, reason: null }, config))
+    invalid(() => resolveBlockRequest({ nodeId: 'plan', expectedRevision: 0, reason: { code: 'c', message: 'm', extra: true } }, config))
+    invalid(() => resolveBlockRequest({ nodeId: 'plan', expectedRevision: 0, reason: { code: '', message: 'm' } }, config))
+    expect(resolveBlockRequest({ nodeId: 'plan', expectedRevision: 0, reason: { code: 'c', message: 'm' } }, config).reason.message).toBe('m')
+    invalid(() => resolveBlockRequest({ nodeId: 'plan', expectedRevision: 0, reason: { code: 'c', message: 'mm' } }, { ...config, maxReasonMessageLength: 1 }))
+    expect(resolveBlockRequest({ nodeId: 'plan', expectedRevision: 0, reason: { code: 'c', message: 'm' }, signal: new AbortController().signal }, config).reason.code).toBe('c')
+    for (const goalAction of ['block', 'pause', 'resume'] as const) expect(resolveBlockRequest({ nodeId: 'plan', expectedRevision: 0, reason: { code: 'c', message: 'm' }, goalAction }, config).goalAction).toBe(goalAction)
   })
 
   it('covers result, candidate, artifact, and diagnostic sanitization', () => {

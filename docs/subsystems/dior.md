@@ -11,7 +11,7 @@ Private experimental Dior-agent packages turn one root Session into a bounded fi
 | `ctx.diorOrchestration` | [`packages/experimental/dior-agent`](../../packages/experimental/dior-agent/README.md) | One root-scoped run snapshot, provider profile snapshots, Goal reference, and five linear Team task references |
 | `ctx.diorController` | [`packages/experimental/dior-controller`](../../packages/experimental/dior-controller/README.md) | Exact-revision phase controls, current phase attempts, handoffs, Host evidence, and Goal completion coordination |
 | `ctx.diorMemory` | [`packages/experimental/dior-memory`](../../packages/experimental/dior-memory/README.md) | Bounded recall from fixed trusted memory files and explicitly accepted learning candidates |
-| `ctx.diorPhaseRunner` | [`packages/experimental/dior-phase-runner`](../../packages/experimental/dior-phase-runner/README.md) | One already-authorized phase attempt through a bounded leader and workflow run |
+| `ctx.diorNodeRunner` | [`packages/experimental/dior-node-runner`](../../packages/experimental/dior-node-runner/README.md) | One already-authorized phase attempt through a bounded leader and workflow run |
 | `ctx.diorWorkflowCatalog` | [`packages/experimental/dior-workflow-catalog`](../../packages/experimental/dior-workflow-catalog/README.md) | The six reusable workflow definitions, deterministic objective selection, and bounded `custom` composition into a validated GraphSpec |
 | `ctx.diorWorktreeVerifier` | [`packages/experimental/dior-worktree-verifier`](../../packages/experimental/dior-worktree-verifier/README.md) | Read-only Git worktree, artifact, and Host evidence for an explicit HostVerify request |
 
@@ -34,7 +34,7 @@ Memory and Host verification are side capabilities. Memory recall is explicit un
 | [`dior-controller`](../../packages/experimental/dior-controller/README.md) | Phase control plane and Remote surface |
 | [`client-ui-dior-agent`](../../packages/experimental/client-ui-dior-agent/README.md) | Browser board, controls, trace, and Host evidence view |
 | [`dior-memory`](../../packages/experimental/dior-memory/README.md) | Bounded memory recall and learning candidate lifecycle |
-| [`dior-phase-runner`](../../packages/experimental/dior-phase-runner/README.md) | Authorized phase attempt execution |
+| [`dior-node-runner`](../../packages/experimental/dior-node-runner/README.md) | Authorized phase attempt execution |
 | [`dior-workflow-catalog`](../../packages/experimental/dior-workflow-catalog/README.md) | The six workflow definitions, objective selection, and bounded composition |
 | [`dior-worktree-verifier`](../../packages/experimental/dior-worktree-verifier/README.md) | Local read-only HostVerify evidence |
 | [`dior-agent-presets`](../../packages/experimental/dior-agent-presets/README.md) | Static role-scoped preset tree for phase agents |
@@ -138,7 +138,7 @@ async rejectMemoryCandidate(agent: Agent, request: DiorControllerMemoryCandidate
 /**
  * Create a reviewable memory candidate through the generated Remote face.
  * @param agent - exact live Agent used for authorization.
- * @param input - bounded candidate input from review or HostVerify.
+ * @param input - bounded candidate input from a review-kind node.
  * @returns the committed candidate or a sanitized rejection.
  */
 @Remote('createMemoryCandidate') remoteCreateMemoryCandidate(agent: Agent, input: DiorControllerMemoryCandidateInput): Promise<DiorControllerRemoteResult<DiorControllerMemoryCandidate>>
@@ -160,15 +160,15 @@ async rejectMemoryCandidate(agent: Agent, request: DiorControllerMemoryCandidate
 @Remote('rejectMemoryCandidate') remoteRejectMemoryCandidate(agent: Agent, request: DiorControllerMemoryCandidateControl): Promise<DiorControllerRemoteResult<DiorControllerMemoryCandidate>>
 
 /**
- * Update one pending phase's immutable provider profile snapshot.
+ * Update one pending node's provider profile snapshot.
  * @param agent - exact live Agent used for root authorization.
- * @param request - phase profile and expected controller revision.
+ * @param request - node profile and expected controller revision.
  * @returns the updated live controller view.
  */
-async updatePhaseProfile(agent: Agent, request: DiorUpdatePhaseProfileRequest): Promise<DiorControllerView>
+async updateNodeProfile(agent: Agent, request: DiorUpdateNodeProfileRequest): Promise<DiorControllerView>
 
 /**
- * Configure the explicit HostVerify specification before that phase starts.
+ * Configure the explicit HostVerify specification before any HostVerify node starts.
  * @param agent - exact live Agent used for root authorization.
  * @param request - bounded verification spec and expected revision.
  * @returns the updated live controller view.
@@ -176,60 +176,60 @@ async updatePhaseProfile(agent: Agent, request: DiorUpdatePhaseProfileRequest): 
 async configureVerification(agent: Agent, request: DiorConfigureVerificationRequest): Promise<DiorControllerView>
 
 /**
- * Start one ready phase attempt with the exact current Team task.
+ * Start one ready node attempt with the exact current Team task.
  * @param agent - exact live Agent used for root authorization.
- * @param request - phase, expected revision, and optional Host cancellation signal.
+ * @param request - node, expected revision, and optional Host cancellation signal.
  * @returns the settled controller view after the attempt or approval gate.
  */
-async startPhase(agent: Agent, request: DiorPhaseControlRequest): Promise<DiorControllerView>
+async startNode(agent: Agent, request: DiorNodeControlRequest): Promise<DiorControllerView>
 
 /**
- * Retry one failed, cancelled, blocked, or changes-requested phase.
+ * Retry one failed, cancelled, blocked, or changes-requested node.
  * @param agent - exact live Agent used for root authorization.
- * @param request - phase, expected revision, and optional cancellation signal.
+ * @param request - node, expected revision, and optional cancellation signal.
  * @returns the settled controller view after the new attempt.
  */
-async retryPhase(agent: Agent, request: DiorPhaseControlRequest): Promise<DiorControllerView>
+async retryNode(agent: Agent, request: DiorNodeControlRequest): Promise<DiorControllerView>
 
 /**
- * Approve a manual or required phase and complete its Team task by CAS.
+ * Approve a manual or required node and complete its Team task by CAS.
  * @param agent - exact live Agent used for root authorization.
- * @param request - awaiting phase and expected revision.
+ * @param request - awaiting node and expected revision.
  * @returns the updated live controller view.
  */
-async approvePhase(agent: Agent, request: DiorPhaseControlRequest): Promise<DiorControllerView>
+async approveNode(agent: Agent, request: DiorNodeControlRequest): Promise<DiorControllerView>
 
 /**
- * Route a review gate's changes request to its exact upstream producer.
+ * Route a review node's changes request to the producer the graph names.
  * @param agent - exact live Agent used for root authorization.
- * @param request - review phase and expected revision.
+ * @param request - review node and expected revision.
  * @returns the rewound live controller view.
  */
-async requestChanges(agent: Agent, request: DiorPhaseControlRequest): Promise<DiorControllerView>
+async requestChanges(agent: Agent, request: DiorNodeControlRequest): Promise<DiorControllerView>
 
 /**
- * Block one phase, optionally applying an exact Goal control action.
+ * Block one node, optionally applying an exact Goal control action.
  * @param agent - exact live Agent used for root authorization.
- * @param request - phase, bounded reason, expected revision, and optional Goal action.
+ * @param request - node, bounded reason, expected revision, and optional Goal action.
  * @returns the blocked live controller view after holder drain.
  */
-async blockPhase(agent: Agent, request: DiorBlockPhaseRequest): Promise<DiorControllerView>
+async blockNode(agent: Agent, request: DiorBlockNodeRequest): Promise<DiorControllerView>
 
 /**
- * Cancel one phase, releasing its Team task and holder-owned execution.
+ * Cancel one node, releasing its Team task and holder-owned execution.
  * @param agent - exact live Agent used for root authorization.
- * @param request - phase, expected revision, and optional Goal action.
+ * @param request - node, expected revision, and optional Goal action.
  * @returns the cancelled live controller view after holder drain.
  */
-async cancelPhase(agent: Agent, request: DiorPhaseControlRequest): Promise<DiorControllerView>
+async cancelNode(agent: Agent, request: DiorNodeControlRequest): Promise<DiorControllerView>
 
 /**
- * Update one pending phase profile through the generated Remote face.
+ * Update one pending node profile through the generated Remote face.
  * @param agent - exact live Agent used for authorization.
- * @param request - phase profile CAS request.
+ * @param request - node profile CAS request.
  * @returns sanitized Remote result.
  */
-@Remote('updatePhaseProfile') remoteUpdatePhaseProfile(agent: Agent, request: DiorUpdatePhaseProfileRequest): Promise<DiorControllerRemoteResult<DiorControllerView>>
+@Remote('updateNodeProfile') remoteUpdateNodeProfile(agent: Agent, request: DiorUpdateNodeProfileRequest): Promise<DiorControllerRemoteResult<DiorControllerView>>
 
 /**
  * Configure HostVerify through the generated Remote face.
@@ -240,28 +240,28 @@ async cancelPhase(agent: Agent, request: DiorPhaseControlRequest): Promise<DiorC
 @Remote('configureVerification') remoteConfigureVerification(agent: Agent, request: DiorConfigureVerificationRequest): Promise<DiorControllerRemoteResult<DiorControllerView>>
 
 /**
- * Start one phase through the generated Remote face.
+ * Start one node through the generated Remote face.
  * @param agent - exact live Agent used for authorization.
- * @param request - remote-safe phase start request.
+ * @param request - remote-safe node start request.
  * @returns sanitized Remote result.
  */
-@Remote('startPhase') remoteStartPhase(agent: Agent, request: Omit<DiorPhaseControlRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>>
+@Remote('startNode') remoteStartNode(agent: Agent, request: Omit<DiorNodeControlRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>>
 
 /**
- * Retry one phase through the generated Remote face.
+ * Retry one node through the generated Remote face.
  * @param agent - exact live Agent used for authorization.
  * @param request - remote-safe retry request.
  * @returns sanitized Remote result.
  */
-@Remote('retryPhase') remoteRetryPhase(agent: Agent, request: Omit<DiorPhaseControlRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>>
+@Remote('retryNode') remoteRetryNode(agent: Agent, request: Omit<DiorNodeControlRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>>
 
 /**
- * Approve one phase through the generated Remote face.
+ * Approve one node through the generated Remote face.
  * @param agent - exact live Agent used for authorization.
  * @param request - remote-safe approval request.
  * @returns sanitized Remote result.
  */
-@Remote('approvePhase') remoteApprovePhase(agent: Agent, request: Omit<DiorPhaseControlRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>>
+@Remote('approveNode') remoteApproveNode(agent: Agent, request: Omit<DiorNodeControlRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>>
 
 /**
  * Request upstream changes through the generated Remote face.
@@ -269,28 +269,86 @@ async cancelPhase(agent: Agent, request: DiorPhaseControlRequest): Promise<DiorC
  * @param request - remote-safe changes request.
  * @returns sanitized Remote result.
  */
-@Remote('requestChanges') remoteRequestChanges(agent: Agent, request: Omit<DiorPhaseControlRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>>
+@Remote('requestChanges') remoteRequestChanges(agent: Agent, request: Omit<DiorNodeControlRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>>
 
 /**
- * Block one phase through the generated Remote face.
+ * Block one node through the generated Remote face.
  * @param agent - exact live Agent used for authorization.
  * @param request - remote-safe block request.
  * @returns sanitized Remote result.
  */
-@Remote('blockPhase') remoteBlockPhase(agent: Agent, request: Omit<DiorBlockPhaseRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>>
+@Remote('blockNode') remoteBlockNode(agent: Agent, request: Omit<DiorBlockNodeRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>>
 
 /**
- * Cancel one phase through the generated Remote face.
+ * Cancel one node through the generated Remote face.
  * @param agent - exact live Agent used for authorization.
  * @param request - remote-safe cancellation request.
  * @returns sanitized Remote result.
  */
-@Remote('cancelPhase') remoteCancelPhase(agent: Agent, request: Omit<DiorPhaseControlRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>>
+@Remote('cancelNode') remoteCancelNode(agent: Agent, request: Omit<DiorNodeControlRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>>
 ```
 
 Types: [Agent](core.md)
 
 Source: [`packages/experimental/dior-controller/src/index.ts`](../../packages/experimental/dior-controller/src/index.ts)
+
+<a id="ctxdiorgitgateway--diorgitgateway-abstract-seam"></a>
+
+### `ctx.diorGitGateway` — `DiorGitGateway` (abstract seam)
+
+Abstract git gateway seam. The local provider below is this package's only implementation. Every operation returns a fail-closed result rather than throwing, so a caller branches on `ok` and `failures` instead of distinguishing rejection classes.
+
+```ts cordis-catalog
+/**
+ * Re-run one node's declared test command inside its attempt worktree and
+ * emit a receipt derived from the observed exit code alone.
+ * @param request - worktree identity, declared argv command, timeout, and the node's claim.
+ * @returns the derived receipt and observation, or bounded failures.
+ */
+abstract verifyTests(request: VerifyTestsRequest): Promise<VerifyTestsResult>
+
+/**
+ * Create this run's auto-commit in an attempt worktree, staging exactly the
+ * requested paths and probing first for a commit this run already made.
+ * @param request - worktree, run and attempt identity, message parts, receipt-backed gates, and the staging allowlist.
+ * @param agent - Agent whose Session records the intent and outcome; omitted when the caller logs them.
+ * @returns the created or already-present commit, or bounded failures.
+ */
+abstract commit(request: GitCommitRequest, agent?: Agent): Promise<GitCommitResult>
+
+/**
+ * Publish the attempt's task branch to the configured remote, probing first
+ * for a remote ref already standing at the local head.
+ * @param request - worktree, remote, branch, and the head commit expected locally.
+ * @param agent - Agent whose Session records the intent and outcome; omitted when the caller logs them.
+ * @returns the published ref, or bounded failures.
+ */
+abstract push(request: GitPushRequest, agent?: Agent): Promise<GitPushResult>
+
+/**
+ * Open a pull request from the task branch to the target branch, probing
+ * first for one already open from that branch. Never merges it.
+ * @param request - worktree, branches, title, prose body, and the receipts summarized as evidence.
+ * @param agent - Agent whose Session records the intent and outcome; omitted when the caller logs them.
+ * @returns the opened or already-open request's URL, or bounded failures.
+ */
+abstract createPullRequest(request: PullRequestCreateRequest, agent?: Agent): Promise<PullRequestCreateResult>
+
+/**
+ * Evaluate which security triggers one mutating attempt's changes fire.
+ *
+ * Pure: it reads changed paths and diff content, never a node's objective
+ * text, and reports hits for the controller to act on rather than acting.
+ *
+ * @param input - the attempt's changed repository-relative paths and unified diff text.
+ * @returns which trigger classes fired, with bounded matching evidence.
+ */
+abstract securityTriggers(input: SecurityTriggerInput): SecurityTriggerResult
+```
+
+Types: [Agent](core.md)
+
+Source: [`packages/experimental/dior-git-gateway/src/index.ts`](../../packages/experimental/dior-git-gateway/src/index.ts)
 
 <a id="ctxdiormemory--diormemoryservice"></a>
 
@@ -382,6 +440,40 @@ Types: [Agent](core.md)
 
 Source: [`packages/experimental/dior-memory/src/index.ts`](../../packages/experimental/dior-memory/src/index.ts)
 
+<a id="ctxdiornoderunner--diornoderunnerservice"></a>
+
+### `ctx.diorNodeRunner` — `DiorNodeRunnerService`
+
+Holder-owned node execution service.
+
+```ts cordis-catalog
+/**
+ * Reconstruct current node attempts from the exact live Agent's root Session.
+ * @param agent - Exact live root Agent whose attempts are requested.
+ * @returns Detached attempts in durable event order.
+ */
+view(agent: Agent): readonly DiorNodeRunSnapshot[]
+
+/**
+ * Return the Remote-safe current attempt view.
+ * @param agent - Exact live root Agent resolved by the Typert authority boundary.
+ * @returns Detached attempts or a sanitized Remote rejection.
+ */
+@Remote('view') remoteView(agent: Agent): DiorNodeRunRemoteResult<readonly DiorNodeRunSnapshot[]>
+
+/**
+ * Validate, durably mark, and launch one node attempt.
+ * @param agent - exact live Agent authority.
+ * @param request - node identity and kind, task, profile, objective, input refs, and bounds.
+ * @returns holder-owned handle whose result never rejects.
+ */
+async start(agent: Agent, request: DiorNodeRunRequest): Promise<DiorNodeRunHandle>
+```
+
+Types: [Agent](core.md)
+
+Source: [`packages/experimental/dior-node-runner/src/index.ts`](../../packages/experimental/dior-node-runner/src/index.ts)
+
 <a id="ctxdiororchestration--diororchestrationservice"></a>
 
 ### `ctx.diorOrchestration` — `DiorOrchestrationService`
@@ -397,9 +489,10 @@ Dior orchestration service backed by the exact live Agent's root Session.
 view(agent: Agent): DiorRunView | undefined
 
 /**
- * Begin one run after recording a durable provisioning intent.
+ * Begin one run after validating its GraphSpec and recording a durable
+ * provisioning intent. An invalid GraphSpec creates no Goal and no task.
  * @param agent - exact live Agent authorizing the run.
- * @param request - objective, profile snapshots, optional idempotency key, and cancellation.
+ * @param request - objective, GraphSpec, repository, target branch, optional idempotency key, and cancellation.
  * @returns the ready run with joined owner views after every checkpoint flushes.
  */
 async start(agent: Agent, request: DiorStartRequest): Promise<DiorRunView>
@@ -422,7 +515,7 @@ async resume(agent: Agent, request: DiorResumeRequest): Promise<DiorRunView>
 /**
  * Start one run through Typert while retaining sanitized business errors.
  * @param agent - Exact live root Agent that will own the run.
- * @param request - Client-safe objective, profiles, and optional idempotency key.
+ * @param request - Client-safe objective, GraphSpec, repository, target branch, and optional idempotency key.
  * @returns The ready joined run or a sanitized rejection.
  */
 @Remote('start') async remoteStart(agent: Agent, request: DiorRemoteStartRequest): Promise<DiorRemoteResult<DiorRunView>>
@@ -440,39 +533,91 @@ Types: [Agent](core.md)
 
 Source: [`packages/experimental/dior-agent/src/index.ts`](../../packages/experimental/dior-agent/src/index.ts)
 
-<a id="ctxdiorphaserunner--diorphaserunnerservice"></a>
+<a id="ctxdiorworkflowcatalog--workflowcatalog-abstract-seam"></a>
 
-### `ctx.diorPhaseRunner` — `DiorPhaseRunnerService`
+### `ctx.diorWorkflowCatalog` — `WorkflowCatalog` (abstract seam)
 
-Holder-owned phase execution service.
+Abstract workflow-catalog seam. A provider answers from whatever definition source it owns; the local provider below answers from this package's own pure data. Every method is synchronous and side-effect free, because a catalog answer never touches a repository, a session, or a model.
 
 ```ts cordis-catalog
 /**
- * Reconstruct current phase attempts from the exact live Agent's root Session.
- * @param agent - Exact live root Agent whose attempts are requested.
- * @returns Detached attempts in durable event order.
+ * List every workflow identity this catalog can select or materialize.
+ * @returns the identities in a stable order.
  */
-view(agent: Agent): readonly DiorPhaseRunSnapshot[]
+abstract list(): readonly DiorWorkflowId[]
 
 /**
- * Return the Remote-safe current attempt view.
- * @param agent - Exact live root Agent resolved by the Typert authority boundary.
- * @returns Detached attempts or a sanitized Remote rejection.
+ * Read one definition's pure data, for a UI that renders the shape before a
+ * run exists.
+ * @param id - a catalog workflow identity.
+ * @returns the definition's revision, summary, profiles, and nodes.
  */
-@Remote('view') remoteView(agent: Agent): DiorPhaseRunRemoteResult<readonly DiorPhaseRunSnapshot[]>
+abstract definition(id: DiorWorkflowId): DiorWorkflowDefinition
 
 /**
- * Validate, durably mark, and launch one phase attempt.
- * @param agent - exact live Agent authority.
- * @param request - phase, task, profile, objective, input refs, and bounds.
- * @returns holder-owned handle whose result never rejects.
+ * Classify one objective deterministically (AC-003).
+ * @param objective - the objective text supplied to `/create-task`.
+ * @returns the selected workflow, the reason recorded on the run, and
+ * whether the selection fell back for want of a matching rule.
+ * @throws DiorObjectiveError when the objective is empty or over its bound.
  */
-async start(agent: Agent, request: DiorPhaseRunRequest): Promise<DiorPhaseRunHandle>
+abstract select(objective: string): DiorWorkflowSelection
+
+/**
+ * Build the validated GraphSpec for one workflow.
+ * @param id - the catalog workflow to materialize.
+ * @param selectionReason - bounded text recording why this workflow was chosen.
+ * @param profiles - optional profile catalog binding role names to providers.
+ * @returns a GraphSpec that has passed every contract validator.
+ * @throws DiorContractError when the resulting spec fails a validator.
+ */
+abstract materialize( id: DiorWorkflowId, selectionReason: string, profiles?: { readonly [profileId: string]: PhaseProfile }, ): GraphSpec
+
+/**
+ * Complete a caller's bounded contribution into a validated `custom`
+ * GraphSpec. The mandatory review, security-review, and Host-verification
+ * nodes are appended by the catalog and cannot be supplied, replaced, or
+ * omitted by the caller.
+ * @param request - contributed profiles, work nodes, and selection reason.
+ * @returns a GraphSpec that has passed every contract validator.
+ * @throws DiorContractError when the contribution is not composable or the
+ * completed graph violates a GraphSpec policy.
+ */
+abstract compose(request: DiorCompositionRequest): GraphSpec
 ```
 
-Types: [Agent](core.md)
+Source: [`packages/experimental/dior-workflow-catalog/src/index.ts`](../../packages/experimental/dior-workflow-catalog/src/index.ts)
 
-Source: [`packages/experimental/dior-phase-runner/src/index.ts`](../../packages/experimental/dior-phase-runner/src/index.ts)
+<a id="ctxdiorworktreemanager--diorworktreemanager-abstract-seam"></a>
+
+### `ctx.diorWorktreeManager` — `DiorWorktreeManager` (abstract seam)
+
+Abstract managed-worktree seam. The local provider below is this package's only implementation. Every operation returns a fail-closed result rather than throwing, so a caller branches on `ok` and `failures` instead of distinguishing rejection classes.
+
+```ts cordis-catalog
+/**
+ * Create one isolated worktree and unique task branch for one run attempt.
+ * @param request - expected repository, base ref, run identity, and attempt ordinal.
+ * @returns the created worktree's detached identity, or bounded failures.
+ */
+abstract create(request: WorktreeCreateRequest): Promise<WorktreeCreateResult>
+
+/**
+ * Report independently observed status for one managed worktree.
+ * @param request - expected repository, worktree path, and expected-path allowlist.
+ * @returns identity, cleanliness, changed paths, and unexpected paths, or bounded failures.
+ */
+abstract status(request: WorktreeStatusRequest): Promise<WorktreeStatusResult>
+
+/**
+ * Remove exactly one managed worktree.
+ * @param request - expected repository and the managed worktree path to remove.
+ * @returns success, or bounded failures; the primary checkout is always refused.
+ */
+abstract cleanup(request: WorktreeCleanupRequest): Promise<WorktreeCleanupResult>
+```
+
+Source: [`packages/experimental/dior-worktree-manager/src/index.ts`](../../packages/experimental/dior-worktree-manager/src/index.ts)
 
 <a id="ctxdiorworktreeverifier--worktreeverifier-abstract-seam"></a>
 

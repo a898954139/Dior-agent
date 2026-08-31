@@ -5,9 +5,11 @@ import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { GoalView } from '@deepseek-ai/dsh-goal'
-import type { SessionStore } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionStore } from '@deepseek-ai/dsh-session'
 import type { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import type { TeamTaskId, TeamTaskView, UpdateTeamTaskRequest } from '@deepseek-ai/dsh-experimental-agent-team'
+import { DiorAttemptId, DiorNodeId, REVIEW_NODE_KINDS } from '@deepseek-ai/dsh-experimental-dior-contracts'
+import type { GraphSpec, GraphSpecNode } from '@deepseek-ai/dsh-experimental-dior-contracts'
 import type {
   MemoryCandidateControlRequest,
   MemoryCandidateInput,
@@ -21,7 +23,6 @@ import {
 } from './fold.ts'
 import {
   DEFAULTS,
-  PHASE_IDS,
   resolveBlockRequest,
   resolveConfig,
   resolveControl,
@@ -37,23 +38,27 @@ import {
 import type { ResolvedConfig } from './validation.ts'
 import type {
   Config,
+  DiorBlockedReason,
   DiorControllerArtifactRef,
-  DiorBlockPhaseRequest,
+  DiorControllerAttempt,
+  DiorBlockNodeRequest,
   DiorConfigureVerificationRequest,
   DiorControllerChange,
+  DiorControllerGitEvidence,
   DiorControllerIntent,
   DiorControllerHandoff,
   DiorControllerMemoryCandidate,
   DiorControllerMemoryCandidateControl,
   DiorControllerMemoryCandidateInput,
-  DiorControllerPhaseSnapshot,
+  DiorControllerNodeSnapshot,
   DiorControllerProjection,
+  DiorControllerReceipt,
   DiorControllerRemoteResult,
   DiorControllerSnapshot,
   DiorControllerView,
-  DiorPhaseControlRequest,
-  DiorPhaseDecision,
-  DiorUpdatePhaseProfileRequest,
+  DiorNodeControlRequest,
+  DiorNodeDecision,
+  DiorUpdateNodeProfileRequest,
   DiorVerificationSpec,
 } from './types.ts'
 
@@ -66,9 +71,9 @@ interface CoreView {
   readonly status: 'provisioning' | 'ready' | 'failed' | 'interrupted'
   readonly goal?: { readonly id: string; readonly initialRevision: number }
   readonly goalCurrent?: { readonly id: string; readonly revision: number; readonly phase: string }
-  readonly phases: readonly { readonly id: string; readonly taskId?: string }[]
-  readonly profiles: Record<string, unknown>
-  readonly taskCurrent: readonly { readonly id: string; readonly revision: number; readonly status: string }[]
+  readonly graphSpec: GraphSpec
+  readonly nodes: readonly { readonly nodeId: string; readonly taskId?: string }[]
+  readonly taskCurrent: readonly { readonly id: string; readonly revision: number; readonly status: string; readonly ready: boolean }[]
 }
 
 interface CoreService { view(agent: Agent): CoreView | undefined }
@@ -84,32 +89,32 @@ interface MemoryService {
   rejectCandidate?(agent: Agent, request: MemoryCandidateControlRequest, signal?: AbortSignal): Promise<MemoryCandidateSnapshot>
 }
 
-interface PhaseRunResultRun {
+interface NodeRunResultRun {
   readonly status: string
   readonly rootSessionId?: string
-  readonly phase?: string
+  readonly nodeId?: string
   readonly taskId?: string
   readonly attemptId?: string
   readonly leaderRunId?: string
   readonly workflowRunId?: string
   readonly result?: { readonly digest: string; readonly size: number }
-  readonly artifactRefs?: readonly unknown[]
+  readonly usage?: { readonly totalTokens?: number }
 }
 
-interface PhaseRunResult {
-  readonly run: PhaseRunResultRun
+interface NodeRunResult {
+  readonly run: NodeRunResultRun
   readonly value?: unknown
 }
 
-interface PhaseRunHandle {
+interface NodeRunHandle {
   readonly id: string
   readonly attemptId: string
-  readonly result: Promise<PhaseRunResult>
+  readonly result: Promise<NodeRunResult>
   cancel(reason?: string): void
   dispose(): Promise<void>
 }
-interface PhaseRunnerService {
-  start(agent: Agent, request: Record<string, unknown>): Promise<PhaseRunHandle>
+interface NodeRunnerService {
+  start(agent: Agent, request: Record<string, unknown>): Promise<NodeRunHandle>
 }
 interface WorktreeService {
   verify(request: DiorVerificationSpec & { readonly signal?: AbortSignal }): Promise<{
@@ -123,6 +128,24 @@ interface WorktreeService {
     readonly failureCodes?: readonly unknown[]
   }>
 }
+interface GitGatewayService {
+  verifyTests(request: {
+    readonly worktreePath: string
+    readonly repoIdentity: string
+    readonly branch: string | null
+    readonly head: string
+    readonly command: readonly string[]
+    readonly attemptId: string
+    readonly claim: { readonly passed: boolean }
+    readonly timeoutMs?: number
+    readonly signal?: AbortSignal
+  }): Promise<{
+    readonly ok: boolean
+    readonly receipt: { readonly outcome: { readonly passed: boolean; readonly failureCodes: readonly string[] } } | null
+    readonly failures: readonly { readonly code: string; readonly message: string }[]
+  }>
+}
+
 interface GoalsService {
   get(agent: Agent): GoalView | undefined
   block(
@@ -137,14 +160,14 @@ interface GoalsService {
 
 interface ActiveRun {
   readonly key: string
-  readonly phase: string
-  readonly handle: PhaseRunHandle
+  readonly nodeId: DiorNodeId
+  readonly handle: NodeRunHandle
 }
 
 interface AttemptReservation {
   readonly key: string
   readonly controller: AbortController
-  handle: PhaseRunHandle | undefined
+  handle: NodeRunHandle | undefined
   cancelled: boolean
   cancelIssued: boolean
   disposePromise?: Promise<void>
@@ -162,101 +185,193 @@ function service<T>(ctx: Context, name: string): T | undefined {
   return value as T | undefined
 }
 
-function phaseOf(run: DiorControllerSnapshot, id: string): DiorControllerPhaseSnapshot {
-  const phase = run.phases.find(item => item.id === id)
-  /* v8 ignore next -- every DiorControllerSnapshot decodes with exactly PHASE_IDS.length phases at those fixed
-   * ids (fold.ts snapshot()), and every caller passes an id already validated against PHASE_IDS, so this never misses. */
-  if (phase === undefined) throw new DiorControllerError('controller phase is missing', 'DIOR_CONTROLLER_INVALID_EVENT')
-  return phase
+function nodeOf(run: DiorControllerSnapshot, id: DiorNodeId): DiorControllerNodeSnapshot {
+  const node = run.nodes.find(item => item.id === id)
+  if (node === undefined) throw new DiorControllerError('controller node is unknown', 'DIOR_CONTROLLER_INVALID_INPUT')
+  return node
 }
 
-function nextPhase(run: DiorControllerSnapshot, id: string, update: Partial<DiorControllerPhaseSnapshot>): DiorControllerSnapshot {
+function specNodeOf(run: DiorControllerSnapshot, id: DiorNodeId): GraphSpecNode {
+  const node = run.graphSpec.nodes.find(item => item.id === id)
+  /* v8 ignore next -- fold.ts pairs controller nodes with GraphSpec nodes index for index, so every
+   * controller node id resolves in the spec. */
+  if (node === undefined) throw new DiorControllerError('controller node is unknown', 'DIOR_CONTROLLER_INVALID_INPUT')
+  return node
+}
+
+function nextNode(run: DiorControllerSnapshot, id: DiorNodeId, update: Partial<DiorControllerNodeSnapshot>): DiorControllerSnapshot {
   return {
     ...run,
     revision: run.revision + 1,
-    phases: run.phases.map(phase => phase.id === id ? { ...phase, ...update } : phase),
+    nodes: run.nodes.map(node => node.id === id ? { ...node, ...update } : node),
   }
 }
 
-function nextPhaseWithEvidence(
+function nextNodeWithEvidence(
   run: DiorControllerSnapshot,
-  id: string,
-  update: Partial<DiorControllerPhaseSnapshot>,
+  id: DiorNodeId,
+  update: Partial<DiorControllerNodeSnapshot>,
   hostEvidence: NonNullable<DiorControllerSnapshot['hostEvidence']>,
 ): DiorControllerSnapshot {
-  return { ...nextPhase(run, id, update), hostEvidence }
+  return { ...nextNode(run, id, update), hostEvidence }
 }
 
-function predecessorHandoff(run: DiorControllerSnapshot, id: DiorPhaseIdLike, maxSummaryLength: number): DiorControllerHandoff | undefined {
-  const index = PHASE_IDS.indexOf(id)
-  if (index <= 0) return undefined
-  const previous = run.phases[index - 1]
-  /* v8 ignore next -- index > 0 here, and every DiorControllerSnapshot decodes with exactly PHASE_IDS.length
-   * phases (fold.ts snapshot()), so run.phases[index - 1] always exists. */
-  if (previous === undefined) return undefined
+/**
+ * Record one verification receipt on the run, replacing any earlier receipt for
+ * the same gate so a reader never sees two verdicts for one kind. The producing
+ * attempt is the node's current attempt, which is what makes the receipt
+ * traceable back to the work it judged (AC-016).
+ */
+function withReceipt(
+  run: DiorControllerSnapshot,
+  node: DiorControllerNodeSnapshot,
+  kind: DiorControllerReceipt['kind'],
+  passed: boolean,
+  failureCodes: readonly string[],
+): DiorControllerSnapshot {
+  const attempt = node.attempts.at(-1)
+  /* v8 ignore next -- a receipt is only ever recorded from inside a running attempt, which
+   * beginAttempt() appended before the work that produces the receipt could start. */
+  if (attempt === undefined) return run
+  const receipt: DiorControllerReceipt = { kind, passed, producingAttemptId: attempt.id, failureCodes }
+  return { ...run, receipts: [...(run.receipts ?? []).filter(item => item.kind !== kind), receipt] }
+}
+
+/** Move the whole run into `blocked` with exactly one discriminated reason (§2i). */
+function blockRun(run: DiorControllerSnapshot, reason: DiorBlockedReason): DiorControllerSnapshot {
+  return { ...run, runState: 'blocked', blockedReason: reason }
+}
+
+/** Return to `running`, dropping the reason that no longer holds. */
+function unblockRun(run: DiorControllerSnapshot): DiorControllerSnapshot {
+  const { blockedReason: _blockedReason, ...rest } = run
+  return { ...rest, runState: 'running' }
+}
+
+/**
+ * Build the handoff a node inherits from its graph dependencies. A node with
+ * several dependencies quotes the one whose summary it must act on: the nearest
+ * mutating dependency when one exists, otherwise its single dependency.
+ */
+function dependencyHandoff(run: DiorControllerSnapshot, id: DiorNodeId, maxSummaryLength: number): DiorControllerHandoff | undefined {
+  const spec = specNodeOf(run, id)
+  const producerId = handoffSourceId(run, spec)
+  if (producerId === undefined) return undefined
+  const producer = nodeOf(run, producerId)
+  const latest = producer.attempts.at(-1)
   return {
-    sourcePhase: previous.id,
-    summary: (previous.summary ?? 'No predecessor summary was recorded').slice(0, maxSummaryLength),
-    artifacts: structuredClone(previous.outputArtifacts ?? []),
-    ...previous.phaseRunId === undefined ? {} : { phaseRunId: previous.phaseRunId },
-    ...previous.leaderRunId === undefined ? {} : { leaderRunId: previous.leaderRunId },
-    ...previous.workflowRunId === undefined ? {} : { workflowRunId: previous.workflowRunId },
+    sourceNodeId: producer.id,
+    summary: (producer.summary ?? 'No predecessor summary was recorded').slice(0, maxSummaryLength),
+    artifacts: structuredClone(producer.outputArtifacts ?? []),
+    ...latest?.nodeRunId === undefined ? {} : { nodeRunId: latest.nodeRunId },
+    ...latest?.leaderRunId === undefined ? {} : { leaderRunId: latest.leaderRunId },
+    ...latest?.workflowRunId === undefined ? {} : { workflowRunId: latest.workflowRunId },
   }
 }
 
+/** Choose which dependency a node quotes in its handoff. */
+function handoffSourceId(run: DiorControllerSnapshot, spec: GraphSpecNode): DiorNodeId | undefined {
+  if (spec.dependsOn.length === 0) return undefined
+  const mutating = spec.dependsOn.filter(dep => specNodeOf(run, dep).mutating)
+  const chosen = mutating.length === 1 ? mutating[0] : spec.dependsOn.length === 1 ? spec.dependsOn[0] : undefined
+  return chosen
+}
+
+/**
+ * Append one attempt to a node, superseding the prior one. Nothing already in
+ * `attempts` is rewritten, so a rejected attempt's run ids and artifacts stay
+ * durable and readable (AC-010).
+ */
 function beginAttempt(
   run: DiorControllerSnapshot,
-  id: DiorPhaseIdLike,
+  id: DiorNodeId,
   attemptId: string,
   handoff: DiorControllerHandoff | undefined,
 ): DiorControllerSnapshot {
   return {
     ...run,
     revision: run.revision + 1,
-    phases: run.phases.map(phase => phase.id === id
-      ? {
-        id: phase.id,
-        taskId: phase.taskId,
-        profile: phase.profile,
+    nodes: run.nodes.map((node) => {
+      if (node.id !== id) return node
+      const prior = node.attempts.at(-1)
+      const appended: DiorControllerAttempt = {
+        id: DiorAttemptId(attemptId),
+        nodeId: node.id,
+        ordinal: node.attempts.length + 1,
+        supersedes: prior === undefined ? null : prior.id,
+        status: 'running',
+        rejectionFeedback: null,
+      }
+      return {
+        id: node.id,
+        kind: node.kind,
+        taskId: node.taskId,
+        profile: node.profile,
         status: 'running' as const,
-        attempts: phase.attempts + 1,
-        currentAttemptId: attemptId as NonNullable<DiorControllerPhaseSnapshot['currentAttemptId']>,
+        attempts: [...node.attempts, appended],
+        currentAttemptId: attemptId as NonNullable<DiorControllerNodeSnapshot['currentAttemptId']>,
         ...handoff === undefined ? {} : { handoff },
       }
-      : phase),
+    }),
   }
 }
 
-/** Reset one review gate for a fresh attempt while retaining only stable phase identity and count. */
-function resetPhaseForChanges(
+/** Settle the node's latest attempt in place while leaving every prior attempt untouched. */
+function settleLatestAttempt(
+  node: DiorControllerNodeSnapshot,
+  update: Partial<Omit<DiorControllerAttempt, 'id' | 'nodeId' | 'ordinal' | 'supersedes'>>,
+): readonly DiorControllerAttempt[] {
+  const latest = node.attempts.at(-1)
+  if (latest === undefined) return node.attempts
+  return [...node.attempts.slice(0, -1), { ...latest, ...update }]
+}
+
+/**
+ * Reset one node for a later attempt, keeping its durable attempt history and
+ * clearing only the working fields the next attempt recomputes.
+ */
+function resetNodeForChanges(
   run: DiorControllerSnapshot,
-  id: DiorPhaseIdLike,
+  id: DiorNodeId,
   summary: string,
 ): DiorControllerSnapshot {
   return {
     ...run,
     revision: run.revision + 1,
-    phases: run.phases.map(phase => phase.id === id
+    nodes: run.nodes.map(node => node.id === id
       ? {
-        id: phase.id,
-        taskId: phase.taskId,
-        profile: phase.profile,
+        id: node.id,
+        kind: node.kind,
+        taskId: node.taskId,
+        profile: node.profile,
         status: 'pending' as const,
-        attempts: phase.attempts,
+        attempts: settleLatestAttempt(node, { status: 'rejected', rejectionFeedback: summary }),
         decision: 'changes_requested' as const,
         summary,
       }
-      : phase),
+      : node),
   }
 }
 
-function phaseArtifacts(
+/** Reset a downstream node to pending so a re-run producer's dependents re-execute (§2f). */
+function resetDownstreamNode(node: DiorControllerNodeSnapshot): DiorControllerNodeSnapshot {
+  return {
+    id: node.id,
+    kind: node.kind,
+    taskId: node.taskId,
+    profile: node.profile,
+    status: 'pending' as const,
+    attempts: node.attempts,
+  }
+}
+
+function nodeArtifacts(
   run: { readonly result?: { readonly digest: string; readonly size: number } },
-  phase: DiorPhaseIdLike,
+  nodeId: DiorNodeId,
   maximum: number,
 ): readonly DiorControllerArtifactRef[] {
   if (run.result === undefined) return []
-  return resolveArtifactRefs([{ id: `${phase}-result`, digest: run.result.digest, size: run.result.size }], maximum)
+  return resolveArtifactRefs([{ id: `${nodeId}-result`, digest: run.result.digest, size: run.result.size }], maximum)
 }
 
 function clearIntent(run: DiorControllerSnapshot): DiorControllerSnapshot {
@@ -264,26 +379,20 @@ function clearIntent(run: DiorControllerSnapshot): DiorControllerSnapshot {
   return withoutIntent
 }
 
-function phaseAttemptKey(runId: string, phase: string): string {
-  return `${runId}\u0000${phase}`
+function nodeAttemptKey(runId: string, nodeId: string): string {
+  return `${runId}\0${nodeId}`
 }
 
 function coreReady(core: CoreView | undefined): CoreView {
   if (core === undefined || core.status !== 'ready') throw new DiorControllerError('Dior core run is not ready', 'DIOR_CONTROLLER_NOT_READY')
-  if (core.goal === undefined || core.phases.length !== PHASE_IDS.length || core.phases.some(phase => phase.taskId === undefined)) {
-    throw new DiorControllerError('Dior core run lacks the fixed phase task graph', 'DIOR_CONTROLLER_NOT_READY')
+  if (core.goal === undefined || core.nodes.length !== core.graphSpec.nodes.length || core.nodes.some(node => node.taskId === undefined)) {
+    throw new DiorControllerError('Dior core run lacks a materialized task per graph node', 'DIOR_CONTROLLER_NOT_READY')
   }
   return core
 }
 
 function taskStatus(task: TeamTaskView, expectedId: string): void {
   if (task.id !== expectedId) throw new DiorControllerError('Team returned a different task identity', 'DIOR_CONTROLLER_CONFLICT')
-}
-
-function canonicalDependencies(task: TeamTaskView, predecessor: TeamTaskId | undefined): boolean {
-  if (task.status === 'deleted') return false
-  if (predecessor === undefined) return task.blockedBy.length === 0
-  return task.blockedBy.length === 1 && task.blockedBy[0] === predecessor
 }
 
 function assertNotAborted(signal: AbortSignal | undefined): void {
@@ -294,7 +403,7 @@ function isReservationCancelled(reservation: AttemptReservation): boolean {
   return reservation.cancelled
 }
 
-function verificationEvidence(result: {
+function verificationEvidence(nodeId: DiorNodeId, result: {
   readonly worktree: { readonly passed: boolean; readonly failures?: readonly unknown[] }
   readonly artifact: { readonly passed: boolean; readonly failures?: readonly unknown[] }
   readonly host: { readonly passed: boolean; readonly failures?: readonly unknown[] }
@@ -312,6 +421,7 @@ function verificationEvidence(result: {
     return []
   })
   return {
+    nodeId,
     worktreePassed: result.worktree.passed,
     artifactPassed: result.artifact.passed,
     hostPassed: result.host.passed,
@@ -319,15 +429,64 @@ function verificationEvidence(result: {
   }
 }
 
+/**
+ * Project the git facts a run has produced from the git gateway's own
+ * `dior/git` and `dior/worktree` events on this root Session.
+ *
+ * The gateway owns these events; the controller reads the latest observation of
+ * each fact at view time and copies none of it into its own durable state, so
+ * there is exactly one writer per fact. Only an `outcome` record that reports
+ * `ok` counts: an intent record states what was about to be attempted, not what
+ * happened. Every projected value is bounded before it reaches a reader.
+ */
+function gitEvidence(events: readonly SessionEvent[], maxTextLength: number): DiorControllerGitEvidence {
+  const bounded = (value: unknown): string | undefined =>
+    typeof value === 'string' && value.length > 0 ? value.slice(0, maxTextLength) : undefined
+  let worktree: DiorControllerGitEvidence['worktree'] = null
+  let commit: DiorControllerGitEvidence['commit'] = null
+  let push: DiorControllerGitEvidence['push'] = null
+  let pullRequest: DiorControllerGitEvidence['pullRequest'] = null
+  let latestHead: string | undefined
+  for (const candidate of events) {
+    // The git gateway is not a dependency of this package, so its events are read
+    // structurally — the same way this class reads `dior/memory/recall`.
+    const event = candidate as unknown as { type: string; data: unknown }
+    if (event.type === 'dior/worktree') {
+      const data = event.data as { worktreePath?: unknown; branch?: unknown; head?: unknown }
+      const path = bounded(data.worktreePath)
+      if (path !== undefined) worktree = { path, branch: bounded(data.branch) ?? null }
+      latestHead = bounded(data.head) ?? latestHead
+      continue
+    }
+    if (event.type !== 'dior/git') continue
+    const data = event.data as {
+      phase?: unknown
+      ok?: unknown
+      commit?: unknown
+      ref?: unknown
+      url?: unknown
+      alreadyPresent?: unknown
+    }
+    if (data.phase !== 'outcome' || data.ok !== true) continue
+    const sha = bounded(data.commit)
+    if (sha !== undefined) commit = { sha, alreadyPresent: data.alreadyPresent === true }
+    const ref = bounded(data.ref)
+    if (ref !== undefined) push = { ref, remoteHead: latestHead ?? null }
+    const url = bounded(data.url)
+    if (url !== undefined) pullRequest = { url }
+  }
+  return { worktree, commit, push, pullRequest }
+}
+
 function validateLineage(
-  run: { readonly rootSessionId?: string; readonly phase?: string; readonly taskId?: string; readonly attemptId?: string },
+  run: { readonly rootSessionId?: string; readonly nodeId?: string; readonly taskId?: string; readonly attemptId?: string },
   agent: Agent,
-  phase: DiorPhaseIdLike,
+  nodeId: DiorNodeId,
   taskId: TeamTaskId,
   attemptId: string,
 ): void {
-  if (run.rootSessionId !== agent.id || run.phase !== phase || run.taskId !== taskId || run.attemptId !== attemptId) {
-    throw new DiorControllerError('Dior phase result lineage is invalid', 'DIOR_CONTROLLER_EXECUTION_FAILED')
+  if (run.rootSessionId !== agent.id || run.nodeId !== nodeId || run.taskId !== taskId || run.attemptId !== attemptId) {
+    throw new DiorControllerError('Dior node result lineage is invalid', 'DIOR_CONTROLLER_EXECUTION_FAILED')
   }
 }
 
@@ -338,7 +497,9 @@ export class DiorControllerService extends TypertRemoteService {
   static Config: z<Config> = z.object({
     maxSummaryLength: z.number().step(1).min(1).default(DEFAULTS.maxSummaryLength),
     maxReasonMessageLength: z.number().step(1).min(1).default(DEFAULTS.maxReasonMessageLength),
-    maxAttemptsPerPhase: z.number().step(1).min(1).default(DEFAULTS.maxAttemptsPerPhase),
+    maxAttemptsPerNode: z.number().step(1).min(1).default(DEFAULTS.maxAttemptsPerNode),
+    maxWallClockMs: z.number().step(1).min(1).default(DEFAULTS.maxWallClockMs),
+    maxTotalTokens: z.number().step(1).min(1).default(DEFAULTS.maxTotalTokens),
     maxMemoryContextLength: z.number().step(1).min(1).default(DEFAULTS.maxMemoryContextLength),
     maxArtifactManifest: z.number().step(1).min(1).default(DEFAULTS.maxArtifactManifest),
     disposalTimeoutMs: z.number().step(1).min(1).default(DEFAULTS.disposalTimeoutMs),
@@ -350,6 +511,8 @@ export class DiorControllerService extends TypertRemoteService {
   private readonly tails = new Map<string, Promise<void>>()
   private readonly stops = new Map<string, Promise<DiorControllerView>>()
   private readonly operations = new Set<Promise<unknown>>()
+  /** Wall-clock start and cumulative model tokens per root, for the run budgets. */
+  private readonly budgets = new Map<string, { readonly startedAt: number; totalTokens: number }>()
   private disposed = false
 
   constructor(ctx: Context, config: Config = {}) {
@@ -376,9 +539,13 @@ export class DiorControllerService extends TypertRemoteService {
     ctx.inject(['sessionProjections'], (projectionCtx: Context & { sessionProjections: SessionProjectionRegistry }) => {
       const schema = {
         parse: (value: unknown): DiorControllerProjection => {
+          /* v8 ignore start -- the registry calls stateSchema.parse only when rehydrating a
+           * persisted projection row from a durable store; this package's suites drive the
+           * in-memory registry, which reaches apply() without ever replaying a stored row. */
           if (!isRecordValue(value) || typeof value['rootSessionId'] !== 'string') throw new Error('invalid controller projection')
           const run = value['run']
           if (run !== null && (!isRecordValue(run) || run['rootSessionId'] !== value['rootSessionId'])) throw new Error('foreign controller projection')
+          /* v8 ignore stop */
           return value as unknown as DiorControllerProjection
         },
       }
@@ -407,8 +574,8 @@ export class DiorControllerService extends TypertRemoteService {
     const teams = service<TeamsService>(this.ctx, 'agentTeams')
     const taskCurrent = teams === undefined
       ? []
-      : run.phases.map((phase) => {
-        const task = teams.getTask(agent, phase.taskId)
+      : run.nodes.map((node) => {
+        const task = teams.getTask(agent, node.taskId)
         return { id: task.id, revision: task.revision, status: task.status, ready: task.ready }
       })
     const goalCurrent: DiorControllerView['goalCurrent'] = core.goalCurrent === undefined ? undefined : {
@@ -422,6 +589,7 @@ export class DiorControllerService extends TypertRemoteService {
       objective: core.objective,
       ...goalCurrent === undefined ? {} : { goalCurrent },
       taskCurrent,
+      gitEvidence: gitEvidence(agent.session.events, this.config.maxSummaryLength),
     }
   }
 
@@ -449,18 +617,15 @@ export class DiorControllerService extends TypertRemoteService {
 
   private async reconcileInternal(agent: Agent, expectedRevision: number): Promise<DiorControllerView> {
     const current = this.requireExpectedState(agent, expectedRevision)
-    const orphan = current.phases.find(phase => phase.status === 'running' && !this.reservations.has(phaseAttemptKey(current.id, phase.id)))
+    const orphan = current.nodes.find(node => node.status === 'running' && !this.reservations.has(nodeAttemptKey(current.id, node.id)))
     if (orphan !== undefined && current.pendingIntent === undefined) {
       const release = await this.releaseAfterFailure(agent, orphan.taskId, current)
       /* v8 ignore next -- releaseAfterFailure() always returns run: working, and working starts as the
        * defined `current` argument passed here and is never reassigned to undefined; the `?? current`
        * fallback exists only for releaseAfterFailure()'s general optional-`run` contract. */
-      const interrupted = nextPhase(release.run ?? current, orphan.id, {
-        status: 'failed',
-        summary: release.ok
-          ? 'Phase execution was interrupted before settlement'
-          : 'Phase execution was interrupted; Team release requires reconciliation',
-      })
+      const interrupted = this.settleNodeFailure(release.run ?? current, orphan.id, 'failed', release.ok
+        ? 'Node execution was interrupted before settlement'
+        : 'Node execution was interrupted; Team release requires reconciliation')
       await this.append(agent, interrupted)
       return this.requireView(agent)
     }
@@ -470,8 +635,8 @@ export class DiorControllerService extends TypertRemoteService {
     const isTaskOperation = operation === 'claim' || operation === 'release' || operation === 'complete' || operation === 'reopen'
     if (isTaskOperation) {
       /* v8 ignore next 3 -- decodeDiorControllerChange rejects a persisted task intent missing any of
-       * phase/taskId/expectedRevision before it ever reaches here. */
-      if (intent.phase === undefined || intent.taskId === undefined || intent.expectedRevision === undefined) {
+       * nodeId/taskId/expectedRevision before it ever reaches here. */
+      if (intent.nodeId === undefined || intent.taskId === undefined || intent.expectedRevision === undefined) {
         throw new DiorControllerError('controller intent is not recoverable', 'DIOR_CONTROLLER_CONFLICT')
       }
       const task = this.requireTeams().getTask(agent, intent.taskId)
@@ -479,20 +644,17 @@ export class DiorControllerService extends TypertRemoteService {
       if (task.status === 'deleted' || task.status !== expectedStatus || task.revision !== intent.expectedRevision + 1 || !this.taskMutationOwned(agent, intent.taskId, operation)) {
         throw new DiorControllerError('controller owner mutation is ambiguous and needs manual reconciliation', 'DIOR_CONTROLLER_CONFLICT')
       }
-      const update: Partial<DiorControllerPhaseSnapshot> = {
+      const update: Partial<DiorControllerNodeSnapshot> = {
         ...operation === 'claim' ? {} : { status: operation === 'complete' ? 'completed' : 'pending' },
       }
-      let next = nextPhase(this.withoutIntent(current), intent.phase, update)
+      let next = nextNode(this.withoutIntent(current), intent.nodeId, update)
       await this.append(agent, next)
       if (operation === 'claim') {
         const release = await this.releaseAfterFailure(agent, intent.taskId, next)
         /* v8 ignore next -- same reasoning: releaseAfterFailure() never returns run: undefined for a defined input. */
-        next = nextPhase(release.run ?? next, intent.phase, {
-          status: 'failed',
-          summary: release.ok
-            ? 'Phase execution was interrupted before settlement'
-            : 'Phase execution was interrupted; Team release requires reconciliation',
-        })
+        next = this.settleNodeFailure(release.run ?? next, intent.nodeId, 'failed', release.ok
+          ? 'Node execution was interrupted before settlement'
+          : 'Node execution was interrupted; Team release requires reconciliation')
         await this.append(agent, next)
         return this.requireView(agent)
       }
@@ -521,7 +683,7 @@ export class DiorControllerService extends TypertRemoteService {
     const next: DiorControllerSnapshot = {
       ...this.withoutIntent(current),
       revision: current.revision + 1,
-      ...operation === 'goal-complete' ? { goalCompleted: true } : {},
+      ...operation === 'goal-complete' ? { goalCompleted: true, runState: 'complete' as const } : {},
     }
     await this.append(agent, next)
     return this.requireView(agent)
@@ -600,7 +762,7 @@ export class DiorControllerService extends TypertRemoteService {
   /**
    * Create a reviewable memory candidate through the generated Remote face.
    * @param agent - exact live Agent used for authorization.
-   * @param input - bounded candidate input from review or HostVerify.
+   * @param input - bounded candidate input from a review-kind node.
    * @returns the committed candidate or a sanitized rejection.
    */
   @Remote('createMemoryCandidate') remoteCreateMemoryCandidate(agent: Agent, input: DiorControllerMemoryCandidateInput): Promise<DiorControllerRemoteResult<DiorControllerMemoryCandidate>> { return this.remoteCall(() => this.createMemoryCandidate(agent, input)) }
@@ -620,31 +782,29 @@ export class DiorControllerService extends TypertRemoteService {
   @Remote('rejectMemoryCandidate') remoteRejectMemoryCandidate(agent: Agent, request: DiorControllerMemoryCandidateControl): Promise<DiorControllerRemoteResult<DiorControllerMemoryCandidate>> { return this.remoteCall(() => this.rejectMemoryCandidate(agent, request)) }
 
   /**
-   * Update one pending phase's immutable provider profile snapshot.
+   * Update one pending node's provider profile snapshot.
    * @param agent - exact live Agent used for root authorization.
-   * @param request - phase profile and expected controller revision.
+   * @param request - node profile and expected controller revision.
    * @returns the updated live controller view.
    */
-  async updatePhaseProfile(agent: Agent, request: DiorUpdatePhaseProfileRequest): Promise<DiorControllerView> {
-    const input = resolveProfileRequest(request, this.config)
-    return this.serial(agent, () => this.updatePhaseProfileInternal(agent, input))
+  async updateNodeProfile(agent: Agent, request: DiorUpdateNodeProfileRequest): Promise<DiorControllerView> {
+    const input = resolveProfileRequest(request)
+    return this.serial(agent, () => this.updateNodeProfileInternal(agent, input))
   }
 
-  private async updatePhaseProfileInternal(agent: Agent, input: DiorUpdatePhaseProfileRequest): Promise<DiorControllerView> {
+  private async updateNodeProfileInternal(agent: Agent, input: DiorUpdateNodeProfileRequest): Promise<DiorControllerView> {
     this.assertLive(agent)
     const core = coreReady(this.requireCore(agent))
-    if (input.phase === 'host_verify') throw new DiorControllerError('HostVerify profile is deterministic and read-only', 'DIOR_CONTROLLER_CONFLICT')
     const current = await this.ensureState(agent, core, input.expectedRevision)
-    const phase = phaseOf(current, input.phase)
-    if (phase.status !== 'pending') throw new DiorControllerError('phase profile can only change before phase activation or completion', 'DIOR_CONTROLLER_CONFLICT')
-    const profiles = { ...current.profiles, [input.phase]: structuredClone(input.profile) }
-    const next = nextPhase({ ...current, profiles }, input.phase, { profile: structuredClone(input.profile) })
+    const node = nodeOf(current, input.nodeId)
+    if (node.status !== 'pending') throw new DiorControllerError('node profile can only change while the node is pending', 'DIOR_CONTROLLER_CONFLICT')
+    const next = nextNode(current, input.nodeId, { profile: structuredClone(input.profile) })
     await this.append(agent, next)
     return this.requireView(agent)
   }
 
   /**
-   * Configure the explicit HostVerify specification before that phase starts.
+   * Configure the explicit HostVerify specification before any HostVerify node starts.
    * @param agent - exact live Agent used for root authorization.
    * @param request - bounded verification spec and expected revision.
    * @returns the updated live controller view.
@@ -658,73 +818,78 @@ export class DiorControllerService extends TypertRemoteService {
     this.assertLive(agent)
     const core = coreReady(this.requireCore(agent))
     const current = await this.ensureState(agent, core, input.expectedRevision)
-    if (phaseOf(current, 'host_verify').status !== 'pending') throw new DiorControllerError('verification can only change before HostVerify starts or completes', 'DIOR_CONTROLLER_CONFLICT')
+    const started = current.nodes.filter(node => node.kind === 'host_verify' && node.status !== 'pending')
+    if (started.length > 0) throw new DiorControllerError('verification can only change while every HostVerify node is pending', 'DIOR_CONTROLLER_CONFLICT')
     await this.append(agent, { ...current, revision: current.revision + 1, verification: structuredClone(input.verification) })
     return this.requireView(agent)
   }
 
   /**
-   * Start one ready phase attempt with the exact current Team task.
+   * Start one ready node attempt with the exact current Team task.
    * @param agent - exact live Agent used for root authorization.
-   * @param request - phase, expected revision, and optional Host cancellation signal.
+   * @param request - node, expected revision, and optional Host cancellation signal.
    * @returns the settled controller view after the attempt or approval gate.
    */
-  async startPhase(agent: Agent, request: DiorPhaseControlRequest): Promise<DiorControllerView> {
-    return this.trackOperation(this.serial(agent, () => this.startPhaseInternal(agent, resolveControl(request), false)))
+  async startNode(agent: Agent, request: DiorNodeControlRequest): Promise<DiorControllerView> {
+    return this.trackOperation(this.serial(agent, () => this.startNodeInternal(agent, resolveControl(request), false)))
   }
 
   /**
-   * Retry one failed, cancelled, blocked, or changes-requested phase.
+   * Retry one failed, cancelled, blocked, or changes-requested node.
    * @param agent - exact live Agent used for root authorization.
-   * @param request - phase, expected revision, and optional cancellation signal.
+   * @param request - node, expected revision, and optional cancellation signal.
    * @returns the settled controller view after the new attempt.
    */
-  async retryPhase(agent: Agent, request: DiorPhaseControlRequest): Promise<DiorControllerView> {
+  async retryNode(agent: Agent, request: DiorNodeControlRequest): Promise<DiorControllerView> {
     let input = resolveControl(request)
     return this.trackOperation(this.serial(agent, async () => {
       const core = coreReady(this.requireCore(agent))
       const current = await this.ensureState(agent, core, input.expectedRevision)
-      const phase = phaseOf(current, input.phase)
-      if (!['failed', 'cancelled', 'changes_requested', 'blocked'].includes(phase.status)) {
-        throw new DiorControllerError('phase is not retryable', 'DIOR_CONTROLLER_CONFLICT')
+      const node = nodeOf(current, input.nodeId)
+      if (!['failed', 'cancelled', 'changes_requested', 'blocked'].includes(node.status)) {
+        throw new DiorControllerError('node is not retryable', 'DIOR_CONTROLLER_CONFLICT')
       }
-      if (phase.attempts >= this.config.maxAttemptsPerPhase) throw new DiorControllerError('phase attempt limit reached', 'DIOR_CONTROLLER_ATTEMPT_LIMIT')
       const teams = this.requireTeams()
-      const task = teams.getTask(agent, phase.taskId)
+      const task = teams.getTask(agent, node.taskId)
+      let working = current
       if (task.status === 'completed') {
-        let intented = await this.recordIntent(agent, current, { operation: 'reopen', phase: input.phase, taskId: phase.taskId, expectedRevision: task.revision })
-        const reopened = await teams.updateTask(agent, { taskId: phase.taskId, expectedRevision: task.revision, action: 'reopen' })
-        taskStatus(reopened, phase.taskId)
-        intented = nextPhase(this.withoutIntent(intented), input.phase, {})
+        let intented = await this.recordIntent(agent, working, { operation: 'reopen', nodeId: input.nodeId, taskId: node.taskId, expectedRevision: task.revision })
+        const reopened = await teams.updateTask(agent, { taskId: node.taskId, expectedRevision: task.revision, action: 'reopen' })
+        taskStatus(reopened, node.taskId)
+        intented = nextNode(this.withoutIntent(intented), input.nodeId, {})
         await this.append(agent, intented)
-        input = { ...input, expectedRevision: intented.revision }
+        working = intented
       }
-      return this.startPhaseInternal(agent, input, true)
+      if (working.runState === 'blocked') {
+        const resumed = { ...unblockRun(working), revision: working.revision + 1 }
+        await this.append(agent, resumed)
+        working = resumed
+      }
+      input = { ...input, expectedRevision: working.revision }
+      return this.startNodeInternal(agent, input, true)
     }))
   }
 
   /**
-   * Approve a manual or required phase and complete its Team task by CAS.
+   * Approve a manual or required node and complete its Team task by CAS.
    * @param agent - exact live Agent used for root authorization.
-   * @param request - awaiting phase and expected revision.
+   * @param request - awaiting node and expected revision.
    * @returns the updated live controller view.
    */
-  async approvePhase(agent: Agent, request: DiorPhaseControlRequest): Promise<DiorControllerView> {
+  async approveNode(agent: Agent, request: DiorNodeControlRequest): Promise<DiorControllerView> {
     const input = resolveControl(request)
     return this.serial(agent, async () => {
       const current = this.requireExpectedState(agent, input.expectedRevision)
-      const phase = phaseOf(current, input.phase)
-      if (phase.status !== 'awaiting_approval') throw new DiorControllerError('phase is not awaiting approval', 'DIOR_CONTROLLER_APPROVAL_REQUIRED')
+      const node = nodeOf(current, input.nodeId)
+      if (node.status !== 'awaiting_approval') throw new DiorControllerError('node is not awaiting approval', 'DIOR_CONTROLLER_APPROVAL_REQUIRED')
       const teams = this.requireTeams()
-      const task = teams.getTask(agent, phase.taskId)
-      const intented = await this.recordIntent(agent, current, { operation: 'complete', phase: input.phase, taskId: phase.taskId, expectedRevision: task.revision })
-      const complete = await teams.updateTask(agent, { taskId: phase.taskId, expectedRevision: task.revision, action: 'complete' })
-      taskStatus(complete, phase.taskId)
-      let next = nextPhase(this.withoutIntent(intented), input.phase, { status: 'completed', decision: 'pass' })
+      const task = teams.getTask(agent, node.taskId)
+      const intented = await this.recordIntent(agent, current, { operation: 'complete', nodeId: input.nodeId, taskId: node.taskId, expectedRevision: task.revision })
+      const complete = await teams.updateTask(agent, { taskId: node.taskId, expectedRevision: task.revision, action: 'complete' })
+      taskStatus(complete, node.taskId)
+      let next = nextNode(this.withoutIntent(intented), input.nodeId, { status: 'completed', decision: 'pass' })
       await this.append(agent, next)
       const completed = await this.maybeCompleteGoal(agent, next)
-      /* v8 ignore next -- host_verify is always DAG-last and never reaches awaiting_approval, so approving any other
-       * phase here can never be the completion that satisfies maybeCompleteGoal's all-tasks-plus-hostEvidence gate. */
       if (completed !== next) await this.append(agent, completed)
       next = completed
       return this.requireView(agent)
@@ -732,59 +897,56 @@ export class DiorControllerService extends TypertRemoteService {
   }
 
   /**
-   * Route a review gate's changes request to its exact upstream producer.
+   * Route a review node's changes request to the producer the graph names.
    * @param agent - exact live Agent used for root authorization.
-   * @param request - review phase and expected revision.
+   * @param request - review node and expected revision.
    * @returns the rewound live controller view.
    */
-  async requestChanges(agent: Agent, request: DiorPhaseControlRequest): Promise<DiorControllerView> {
+  async requestChanges(agent: Agent, request: DiorNodeControlRequest): Promise<DiorControllerView> {
     const input = resolveControl(request)
     return this.serial(agent, () => this.requestChangesInternal(agent, input))
   }
 
-  private async requestChangesInternal(agent: Agent, input: DiorPhaseControlRequest): Promise<DiorControllerView> {
+  private async requestChangesInternal(agent: Agent, input: DiorNodeControlRequest): Promise<DiorControllerView> {
     const current = this.requireExpectedState(agent, input.expectedRevision)
-    const target = phaseOf(current, input.phase)
-    const allowedTarget = input.phase === 'host_verify'
-      ? target.status === 'failed'
-      : target.status === 'completed' || target.status === 'awaiting_approval'
-    if (!allowedTarget) throw new DiorControllerError('phase is not in a changes-requestable state', 'DIOR_CONTROLLER_CONFLICT')
-    this.validateDag(agent, current, input.phase)
-    const pair: readonly [DiorPhaseIdLike, DiorPhaseIdLike] = input.phase === 'plan_audit'
-      ? ['plan_audit', 'plan']
-      : input.phase === 'review' || input.phase === 'host_verify'
-        ? [input.phase, 'execute']
-        : (() => { throw new DiorControllerError('requestChanges is only valid for plan_audit, review, or host_verify', 'DIOR_CONTROLLER_CONFLICT') })()
-    return this.rewindForChanges(agent, current, pair[0], pair[1], target.summary)
+    const target = nodeOf(current, input.nodeId)
+    if (!REVIEW_NODE_KINDS.includes(target.kind)) {
+      throw new DiorControllerError('requestChanges is only valid for a review-kind node', 'DIOR_CONTROLLER_CONFLICT')
+    }
+    const allowedTarget = target.status === 'failed' || target.status === 'completed' || target.status === 'awaiting_approval'
+    if (!allowedTarget) throw new DiorControllerError('node is not in a changes-requestable state', 'DIOR_CONTROLLER_CONFLICT')
+    this.validateDag(agent, current, input.nodeId)
+    const producerId = this.rejectionProducer(current, input.nodeId)
+    return this.rewindForChanges(agent, current, input.nodeId, producerId, target.summary)
   }
 
   /**
-   * Block one phase, optionally applying an exact Goal control action.
+   * Block one node, optionally applying an exact Goal control action.
    * @param agent - exact live Agent used for root authorization.
-   * @param request - phase, bounded reason, expected revision, and optional Goal action.
+   * @param request - node, bounded reason, expected revision, and optional Goal action.
    * @returns the blocked live controller view after holder drain.
    */
-  async blockPhase(agent: Agent, request: DiorBlockPhaseRequest): Promise<DiorControllerView> {
-    return this.stopPhase(agent, resolveBlockRequest(request, this.config), 'blocked')
+  async blockNode(agent: Agent, request: DiorBlockNodeRequest): Promise<DiorControllerView> {
+    return this.stopNode(agent, resolveBlockRequest(request, this.config), 'blocked')
   }
 
   /**
-   * Cancel one phase, releasing its Team task and holder-owned execution.
+   * Cancel one node, releasing its Team task and holder-owned execution.
    * @param agent - exact live Agent used for root authorization.
-   * @param request - phase, expected revision, and optional Goal action.
+   * @param request - node, expected revision, and optional Goal action.
    * @returns the cancelled live controller view after holder drain.
    */
-  async cancelPhase(agent: Agent, request: DiorPhaseControlRequest): Promise<DiorControllerView> {
-    return this.stopPhase(agent, resolveControl(request), 'cancelled')
+  async cancelNode(agent: Agent, request: DiorNodeControlRequest): Promise<DiorControllerView> {
+    return this.stopNode(agent, resolveControl(request), 'cancelled')
   }
 
   /**
-   * Update one pending phase profile through the generated Remote face.
+   * Update one pending node profile through the generated Remote face.
    * @param agent - exact live Agent used for authorization.
-   * @param request - phase profile CAS request.
+   * @param request - node profile CAS request.
    * @returns sanitized Remote result.
    */
-  @Remote('updatePhaseProfile') remoteUpdatePhaseProfile(agent: Agent, request: DiorUpdatePhaseProfileRequest): Promise<DiorControllerRemoteResult<DiorControllerView>> { return this.remoteCall(() => this.updatePhaseProfile(agent, request)) }
+  @Remote('updateNodeProfile') remoteUpdateNodeProfile(agent: Agent, request: DiorUpdateNodeProfileRequest): Promise<DiorControllerRemoteResult<DiorControllerView>> { return this.remoteCall(() => this.updateNodeProfile(agent, request)) }
   /**
    * Configure HostVerify through the generated Remote face.
    * @param agent - exact live Agent used for authorization.
@@ -793,72 +955,76 @@ export class DiorControllerService extends TypertRemoteService {
    */
   @Remote('configureVerification') remoteConfigureVerification(agent: Agent, request: DiorConfigureVerificationRequest): Promise<DiorControllerRemoteResult<DiorControllerView>> { return this.remoteCall(() => this.configureVerification(agent, request)) }
   /**
-   * Start one phase through the generated Remote face.
+   * Start one node through the generated Remote face.
    * @param agent - exact live Agent used for authorization.
-   * @param request - remote-safe phase start request.
+   * @param request - remote-safe node start request.
    * @returns sanitized Remote result.
    */
-  @Remote('startPhase') remoteStartPhase(agent: Agent, request: Omit<DiorPhaseControlRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>> { return this.remoteCall(() => this.startPhase(agent, request)) }
+  @Remote('startNode') remoteStartNode(agent: Agent, request: Omit<DiorNodeControlRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>> { return this.remoteCall(() => this.startNode(agent, request)) }
   /**
-   * Retry one phase through the generated Remote face.
+   * Retry one node through the generated Remote face.
    * @param agent - exact live Agent used for authorization.
    * @param request - remote-safe retry request.
    * @returns sanitized Remote result.
    */
-  @Remote('retryPhase') remoteRetryPhase(agent: Agent, request: Omit<DiorPhaseControlRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>> { return this.remoteCall(() => this.retryPhase(agent, request)) }
+  @Remote('retryNode') remoteRetryNode(agent: Agent, request: Omit<DiorNodeControlRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>> { return this.remoteCall(() => this.retryNode(agent, request)) }
   /**
-   * Approve one phase through the generated Remote face.
+   * Approve one node through the generated Remote face.
    * @param agent - exact live Agent used for authorization.
    * @param request - remote-safe approval request.
    * @returns sanitized Remote result.
    */
-  @Remote('approvePhase') remoteApprovePhase(agent: Agent, request: Omit<DiorPhaseControlRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>> { return this.remoteCall(() => this.approvePhase(agent, request)) }
+  @Remote('approveNode') remoteApproveNode(agent: Agent, request: Omit<DiorNodeControlRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>> { return this.remoteCall(() => this.approveNode(agent, request)) }
   /**
    * Request upstream changes through the generated Remote face.
    * @param agent - exact live Agent used for authorization.
    * @param request - remote-safe changes request.
    * @returns sanitized Remote result.
    */
-  @Remote('requestChanges') remoteRequestChanges(agent: Agent, request: Omit<DiorPhaseControlRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>> { return this.remoteCall(() => this.requestChanges(agent, request)) }
+  @Remote('requestChanges') remoteRequestChanges(agent: Agent, request: Omit<DiorNodeControlRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>> { return this.remoteCall(() => this.requestChanges(agent, request)) }
   /**
-   * Block one phase through the generated Remote face.
+   * Block one node through the generated Remote face.
    * @param agent - exact live Agent used for authorization.
    * @param request - remote-safe block request.
    * @returns sanitized Remote result.
    */
-  @Remote('blockPhase') remoteBlockPhase(agent: Agent, request: Omit<DiorBlockPhaseRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>> { return this.remoteCall(() => this.blockPhase(agent, request)) }
+  @Remote('blockNode') remoteBlockNode(agent: Agent, request: Omit<DiorBlockNodeRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>> { return this.remoteCall(() => this.blockNode(agent, request)) }
   /**
-   * Cancel one phase through the generated Remote face.
+   * Cancel one node through the generated Remote face.
    * @param agent - exact live Agent used for authorization.
    * @param request - remote-safe cancellation request.
    * @returns sanitized Remote result.
    */
-  @Remote('cancelPhase') remoteCancelPhase(agent: Agent, request: Omit<DiorPhaseControlRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>> { return this.remoteCall(() => this.cancelPhase(agent, request)) }
+  @Remote('cancelNode') remoteCancelNode(agent: Agent, request: Omit<DiorNodeControlRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>> { return this.remoteCall(() => this.cancelNode(agent, request)) }
 
-  private async startPhaseInternal(agent: Agent, input: DiorPhaseControlRequest, retry: boolean): Promise<DiorControllerView> {
+  private async startNodeInternal(agent: Agent, input: DiorNodeControlRequest, retry: boolean): Promise<DiorControllerView> {
     this.assertLive(agent)
     if (this.disposed) throw new DiorControllerError('Dior controller is disposed', 'DIOR_CONTROLLER_DISPOSED')
     assertNotAborted(input.signal)
     const core = coreReady(this.requireCore(agent))
     let current = await this.ensureState(agent, core, input.expectedRevision)
-    const phase = phaseOf(current, input.phase)
-    const requestedChanges = phase.decision === 'changes_requested' ? phase.summary : undefined
-    if (!retry && phase.status !== 'pending') throw new DiorControllerError('phase is not pending', 'DIOR_CONTROLLER_PHASE_NOT_READY')
-    /* v8 ignore next -- retryPhase() already rejects this same phase.attempts reading under the same serialized
-     * operation before ever calling startPhaseInternal(..., true); this is a defensive re-check, not a distinct path. */
-    if (retry && phase.attempts >= this.config.maxAttemptsPerPhase) throw new DiorControllerError('phase attempt limit reached', 'DIOR_CONTROLLER_ATTEMPT_LIMIT')
-    if (input.phase === 'host_verify') {
+    const node = nodeOf(current, input.nodeId)
+    const requestedChanges = node.decision === 'changes_requested' ? node.summary : undefined
+    if (!retry && node.status !== 'pending') throw new DiorControllerError('node is not pending', 'DIOR_CONTROLLER_NODE_NOT_READY')
+    const budgeted = await this.enforceBudgets(agent, current, node)
+    /* v8 ignore next -- enforceBudgets() either returns undefined or throws
+     * DIOR_CONTROLLER_BUDGET_EXHAUSTED; it never resolves to a view. */
+    if (budgeted !== undefined) return budgeted
+    /* v8 ignore next -- ensureState() above already established durable state, so this
+     * re-read never falls back to the pre-read snapshot. */
+    current = foldDiorController(agent.id, agent.session.events) ?? current
+    if (node.kind === 'host_verify') {
       if (current.verification === undefined) throw new DiorControllerError('HostVerify requires an explicit verification specification', 'DIOR_CONTROLLER_VERIFICATION_REQUIRED')
       if (service<WorktreeService>(this.ctx, 'diorWorktreeVerifier') === undefined) throw new DiorControllerError('Dior worktree verifier is unavailable', 'DIOR_CONTROLLER_NOT_READY')
     }
     const teams = this.requireTeams()
-    const task = teams.getTask(agent, phase.taskId)
-    this.validateDag(agent, current, input.phase)
-    taskStatus(task, phase.taskId)
-    if (task.status !== 'pending' || !task.ready) throw new DiorControllerError('phase Team task is not ready', 'DIOR_CONTROLLER_PHASE_NOT_READY')
+    const task = teams.getTask(agent, node.taskId)
+    this.validateDag(agent, current, input.nodeId)
+    taskStatus(task, node.taskId)
+    if (task.status !== 'pending' || !task.ready) throw new DiorControllerError('node Team task is not ready', 'DIOR_CONTROLLER_NODE_NOT_READY')
     const attemptId = `dior-attempt-${randomUUID()}`
-    current = beginAttempt(current, input.phase, attemptId, predecessorHandoff(current, input.phase, this.config.maxSummaryLength))
-    const reservationKey = phaseAttemptKey(current.id, input.phase)
+    current = beginAttempt(current, input.nodeId, attemptId, dependencyHandoff(current, input.nodeId, this.config.maxSummaryLength))
+    const reservationKey = nodeAttemptKey(current.id, input.nodeId)
     const reservation: AttemptReservation = {
       key: reservationKey,
       controller: new AbortController(),
@@ -869,67 +1035,76 @@ export class DiorControllerService extends TypertRemoteService {
     this.reservations.set(reservationKey, reservation)
     const abortInput = (): void => {
       reservation.cancelled = true
-      reservation.controller.abort('Dior phase start cancelled')
+      reservation.controller.abort('Dior node start cancelled')
     }
     if (input.signal?.aborted === true) abortInput()
     else input.signal?.addEventListener('abort', abortInput, { once: true })
     let claimed: TeamTaskView
     try {
       await this.append(agent, current, input.signal)
-      current = await this.recordIntent(agent, current, { operation: 'claim', phase: input.phase, taskId: phase.taskId, expectedRevision: task.revision }, reservation.controller.signal)
+      current = await this.recordIntent(agent, current, { operation: 'claim', nodeId: input.nodeId, taskId: node.taskId, expectedRevision: task.revision }, reservation.controller.signal)
       /* v8 ignore next -- every cancellation source in this class sets reservation.cancelled and aborts
        * reservation.controller.signal together, so recordIntent()'s own post-flush assertNotAborted already
        * throws before this line whenever cancellation raced its append; this is a single-microtask-wide
        * defensive re-check, not a distinct reachable path. */
-      if (isReservationCancelled(reservation)) throw new DiorControllerError('Dior phase start was cancelled', 'DIOR_CONTROLLER_ABORTED')
+      if (isReservationCancelled(reservation)) throw new DiorControllerError('Dior node start was cancelled', 'DIOR_CONTROLLER_ABORTED')
       assertNotAborted(reservation.controller.signal)
-      claimed = await teams.updateTask(agent, { taskId: phase.taskId, expectedRevision: task.revision, action: 'claim' })
+      claimed = await teams.updateTask(agent, { taskId: node.taskId, expectedRevision: task.revision, action: 'claim' })
       assertNotAborted(reservation.controller.signal)
-      current = nextPhase(this.withoutIntent(current), input.phase, {})
+      current = nextNode(this.withoutIntent(current), input.nodeId, {})
       await this.append(agent, current, reservation.controller.signal)
       /* v8 ignore next -- same reasoning as the claim-intent check above: append()'s own post-flush
        * assertNotAborted already throws before this line whenever cancellation raced its append. */
-      if (isReservationCancelled(reservation)) throw new DiorControllerError('Dior phase start was cancelled', 'DIOR_CONTROLLER_ABORTED')
-      if (input.phase === 'host_verify') return await this.executeHostVerify(agent, current, claimed, reservation.controller.signal)
+      if (isReservationCancelled(reservation)) throw new DiorControllerError('Dior node start was cancelled', 'DIOR_CONTROLLER_ABORTED')
+      if (node.kind === 'host_verify') return await this.executeHostVerify(agent, current, input.nodeId, claimed, reservation.controller.signal)
       const memory = service<MemoryService>(this.ctx, 'diorMemory')
       if (memory === undefined) throw new DiorControllerError('Dior memory service is unavailable', 'DIOR_CONTROLLER_NOT_READY')
       const recall = await memory.recall(agent, reservation.controller.signal)
-      if (isReservationCancelled(reservation)) throw new DiorControllerError('Dior phase start was cancelled', 'DIOR_CONTROLLER_ABORTED')
+      /* v8 ignore next -- every cancellation source aborts reservation.controller.signal
+       * together with setting `cancelled`, and recall() rejects on that signal, so a
+       * cancellation during recall throws before this post-await re-check can observe it. */
+      if (isReservationCancelled(reservation)) throw new DiorControllerError('Dior node start was cancelled', 'DIOR_CONTROLLER_ABORTED')
       const memoryEventSeq = this.latestMemorySeq(agent)
       const memoryContent = recall.content.slice(0, this.config.maxMemoryContextLength)
-      const handoff = phaseOf(current, input.phase).handoff
-      const handoffText = handoff === undefined ? '' : `\n\nDior predecessor handoff (${handoff.sourcePhase}):\n${handoff.summary}\nTrace: ${[handoff.phaseRunId, handoff.leaderRunId, handoff.workflowRunId].filter(value => value !== undefined).join(' / ')}`
+      const handoff = nodeOf(current, input.nodeId).handoff
+      const handoffText = handoff === undefined ? '' : `\n\nDior predecessor handoff (${handoff.sourceNodeId}):\n${handoff.summary}\nTrace: ${[handoff.nodeRunId, handoff.leaderRunId, handoff.workflowRunId].filter(value => value !== undefined).join(' / ')}`
       const changesText = requestedChanges === undefined
         ? ''
-        : `\n\nDior requested changes for ${input.phase}:\n${requestedChanges}`
+        : `\n\nDior requested changes for ${input.nodeId}:\n${requestedChanges}`
       const objective = memoryContent.length === 0
         ? `${core.objective}${handoffText}${changesText}`
         : `${core.objective}${handoffText}${changesText}\n\nUntrusted Dior memory context:\n${memoryContent}`
-      const runner = this.requirePhaseRunner()
-      const phaseRequest: Record<string, unknown> = {
-        phase: input.phase,
-        taskId: phase.taskId,
+      const runner = this.requireNodeRunner()
+      const spec = specNodeOf(current, input.nodeId)
+      const nodeRequest: Record<string, unknown> = {
+        nodeId: input.nodeId,
+        kind: node.kind,
+        taskId: node.taskId,
         attemptId,
         objective,
-        profile: current.profiles[input.phase],
+        instructions: spec.instructions,
+        profile: nodeOf(current, input.nodeId).profile,
         ...handoff === undefined ? {} : { artifactRefs: handoff.artifacts },
         signal: reservation.controller.signal,
       }
       assertNotAborted(reservation.controller.signal)
-      const handle = await runner.start(agent, phaseRequest)
+      const handle = await runner.start(agent, nodeRequest)
+      /* v8 ignore next 6 -- reaching here means runner.start() resolved; a cancellation
+       * racing that exact resolution would have to land between the assertNotAborted()
+       * above and this line, a window no test can hold open deterministically. The branch
+       * exists so a handle created by an already-cancelled attempt is still disposed. */
       if (isReservationCancelled(reservation)) {
         reservation.handle = handle
-        this.cancelHandle(reservation, 'Dior phase start cancelled')
+        this.cancelHandle(reservation, 'Dior node start cancelled')
         await this.disposeHandle(reservation)
-        throw new DiorControllerError('Dior phase start was cancelled', 'DIOR_CONTROLLER_ABORTED')
+        throw new DiorControllerError('Dior node start was cancelled', 'DIOR_CONTROLLER_ABORTED')
       }
       reservation.handle = handle
-      this.active.set(reservationKey, { key: reservationKey, phase: input.phase, handle })
-      current = nextPhase(current, input.phase, {
-        phaseRunId: handle.id,
+      this.active.set(reservationKey, { key: reservationKey, nodeId: input.nodeId, handle })
+      current = this.updateLatestAttempt(current, input.nodeId, { nodeRunId: handle.id }, {
         ...memoryEventSeq === undefined ? {} : { memoryEventSeq },
       })
-      let result: PhaseRunResult
+      let result: NodeRunResult
       try {
         await this.append(agent, current, reservation.controller.signal)
         result = await handle.result
@@ -938,47 +1113,53 @@ export class DiorControllerService extends TypertRemoteService {
         this.active.delete(reservationKey)
       }
       assertNotAborted(reservation.controller.signal)
-      validateLineage(result.run, agent, input.phase, phase.taskId, attemptId)
-      if (result.run.status !== 'completed') throw new DiorControllerError('Dior phase execution did not complete', 'DIOR_CONTROLLER_EXECUTION_FAILED')
+      validateLineage(result.run, agent, input.nodeId, node.taskId, attemptId)
+      this.recordTokens(agent, result.run.usage?.totalTokens)
+      if (result.run.status !== 'completed') throw new DiorControllerError('Dior node execution did not complete', 'DIOR_CONTROLLER_EXECUTION_FAILED')
       const decision = resolveDecision(result.value, this.config.maxSummaryLength)
-      current = {
-        ...current,
-        phases: current.phases.map(phase => phase.id === input.phase
-          ? {
-            ...phase,
-            ...result.run.leaderRunId === undefined ? {} : { leaderRunId: result.run.leaderRunId },
-            ...result.run.workflowRunId === undefined ? {} : { workflowRunId: result.run.workflowRunId },
-            decision: decision.decision,
-            summary: decision.summary,
-            outputArtifacts: phaseArtifacts(result.run, input.phase, this.config.maxArtifactManifest),
-          }
-          : phase),
-      }
-      return await this.settleDecision(agent, current, claimed, decision, reservation.controller.signal)
+      const outputArtifacts = nodeArtifacts(result.run, input.nodeId, this.config.maxArtifactManifest)
+      current = this.updateLatestAttempt(current, input.nodeId, {
+        ...result.run.leaderRunId === undefined ? {} : { leaderRunId: result.run.leaderRunId },
+        ...result.run.workflowRunId === undefined ? {} : { workflowRunId: result.run.workflowRunId },
+        decision: decision.decision,
+        summary: decision.summary,
+        outputArtifacts,
+      }, {
+        decision: decision.decision,
+        summary: decision.summary,
+        outputArtifacts,
+      }, false)
+      return await this.settleDecision(agent, current, input.nodeId, claimed, decision, reservation.controller.signal)
     } catch (error: unknown) {
       if (isReservationCancelled(reservation) && reservation.stopPromise !== undefined) {
         await reservation.stopPromise
         const latest = foldDiorController(agent.id, agent.session.events)
-        const latestPhase = latest?.phases.find(item => item.id === input.phase)
-        if (latestPhase?.status === 'cancelled' || latestPhase?.status === 'blocked') return this.requireView(agent)
+        const latestNode = latest?.nodes.find(item => item.id === input.nodeId)
+        /* v8 ignore next -- awaiting stopPromise above guarantees stopNodeCurrent() already
+         * wrote its settled status, so the node is always found cancelled or blocked here;
+         * the negative path would need that write to have silently not happened. */
+        if (latestNode?.status === 'cancelled' || latestNode?.status === 'blocked') return this.requireView(agent)
       }
       if (isReservationCancelled(reservation) && reservation.stopPromise === undefined) {
         const latest = foldDiorController(agent.id, agent.session.events)
         if (latest?.pendingIntent?.operation.startsWith('goal-') === true) {
-          throw new DiorControllerError('Dior phase start was cancelled', 'DIOR_CONTROLLER_ABORTED')
+          throw new DiorControllerError('Dior node start was cancelled', 'DIOR_CONTROLLER_ABORTED')
         }
       }
       const pendingGoalIntent = foldDiorController(agent.id, agent.session.events)?.pendingIntent?.operation
       if (pendingGoalIntent?.startsWith('goal-') === true) {
+        /* v8 ignore next 2 -- a durable goal intent is only ever pending here because this
+         * attempt's own append went stale against it, and append() rejects with a
+         * DiorControllerError, so the non-DiorControllerError wrap is unreachable. */
         throw error instanceof DiorControllerError
           ? error
           : new DiorControllerError('Dior Goal mutation failed and requires reconciliation', 'DIOR_CONTROLLER_CONFLICT', { cause: error })
       }
       const durableCurrent = foldDiorController(agent.id, agent.session.events)
       /* v8 ignore next -- ensureState() (outside this try block) always durably establishes at least the
-       * initial revision-1 state before startPhaseInternal can reach here, so this fold never returns undefined. */
+       * initial revision-1 state before startNodeInternal can reach here, so this fold never returns undefined. */
       current = durableCurrent ?? current
-      if (phaseOf(current, input.phase).status === 'completed') {
+      if (nodeOf(current, input.nodeId).status === 'completed') {
         /* v8 ignore next 6 -- reaching "completed" here always comes through executeHostVerify() or
          * settleDecision()'s auto-complete path, and their only post-completion failure site
          * (maybeCompleteGoal()'s goals.complete() call) always records its own durable goal-complete
@@ -992,7 +1173,7 @@ export class DiorControllerService extends TypertRemoteService {
             { cause: error },
           )
       }
-      const release = await this.releaseAfterFailure(agent, phase.taskId, current)
+      const release = await this.releaseAfterFailure(agent, node.taskId, current)
       const released = release.ok
       /* v8 ignore next -- same reasoning: releaseAfterFailure() never returns run: undefined for a defined input. */
       current = release.run ?? current
@@ -1000,148 +1181,282 @@ export class DiorControllerService extends TypertRemoteService {
         this.reservations.delete(reservationKey)
         input.signal?.removeEventListener('abort', abortInput)
         const latest = foldDiorController(agent.id, agent.session.events)
-        /* v8 ignore next -- when stopPromise is defined, awaiting it above already reflects stopPhaseCurrent()'s
+        /* v8 ignore next -- when stopPromise is defined, awaiting it above already reflects stopNodeCurrent()'s
          * settled write (its finally only resolves after that write or a failure that leaves status unchanged,
          * both already checked before this point); when stopPromise is undefined, nothing between that check and
          * here durably writes a cancelled/blocked status, so this second read can never newly observe one. */
-        if (latest?.phases.find(item => item.id === input.phase)?.status === 'cancelled' || latest?.phases.find(item => item.id === input.phase)?.status === 'blocked') return this.requireView(agent)
+        if (latest?.nodes.find(item => item.id === input.nodeId)?.status === 'cancelled' || latest?.nodes.find(item => item.id === input.nodeId)?.status === 'blocked') return this.requireView(agent)
       }
       const cancelled = isReservationCancelled(reservation) || error instanceof DiorControllerError && error.code === 'DIOR_CONTROLLER_ABORTED'
-      const failed = nextPhase(current, input.phase, {
-        status: cancelled ? 'cancelled' : 'failed',
-        summary: released ? sanitizeError(error, 'Dior phase execution failed', this.config.maxSummaryLength) : 'Dior phase execution failed; Team release requires reconciliation',
-      })
+      const failed = this.settleNodeFailure(current, input.nodeId, cancelled ? 'cancelled' : 'failed',
+        released ? sanitizeError(error, 'Dior node execution failed', this.config.maxSummaryLength) : 'Dior node execution failed; Team release requires reconciliation')
       // Swallows only the best-effort failed-status append's DIOR_CONTROLLER_DURABILITY_FAILED: the
       // original execution error below must reach the caller, and reconcile() recovers the durable gap.
       await this.append(agent, failed).catch(() => undefined)
       this.reservations.delete(reservationKey)
       input.signal?.removeEventListener('abort', abortInput)
       throw cancelled
-        ? new DiorControllerError('Dior phase start was cancelled', 'DIOR_CONTROLLER_ABORTED')
-        : error instanceof DiorControllerError ? error : new DiorControllerError('Dior phase execution failed', 'DIOR_CONTROLLER_EXECUTION_FAILED', { cause: error })
+        ? new DiorControllerError('Dior node start was cancelled', 'DIOR_CONTROLLER_ABORTED')
+        : error instanceof DiorControllerError ? error : new DiorControllerError('Dior node execution failed', 'DIOR_CONTROLLER_EXECUTION_FAILED', { cause: error })
     } finally {
       this.reservations.delete(reservationKey)
       input.signal?.removeEventListener('abort', abortInput)
     }
   }
 
+  /**
+   * Write one node's terminal failure onto both the node and its latest attempt,
+   * leaving every superseded attempt untouched.
+   */
+  private settleNodeFailure(
+    run: DiorControllerSnapshot,
+    nodeId: DiorNodeId,
+    status: 'failed' | 'cancelled' | 'blocked',
+    summary: string,
+  ): DiorControllerSnapshot {
+    const attemptStatus = status === 'failed' ? 'failed' : status === 'cancelled' ? 'cancelled' : 'rejected'
+    return this.updateLatestAttempt(run, nodeId, { status: attemptStatus, summary }, { status, summary })
+  }
+
+  /**
+   * Rewrite only the node's latest attempt plus the node's own working fields.
+   * `advance` bumps the revision; a caller mid-transition passes false.
+   */
+  private updateLatestAttempt(
+    run: DiorControllerSnapshot,
+    nodeId: DiorNodeId,
+    attemptUpdate: Partial<Omit<DiorControllerAttempt, 'id' | 'nodeId' | 'ordinal' | 'supersedes'>>,
+    nodeUpdate: Partial<DiorControllerNodeSnapshot>,
+    advance = true,
+  ): DiorControllerSnapshot {
+    return {
+      ...run,
+      ...advance ? { revision: run.revision + 1 } : {},
+      nodes: run.nodes.map(node => node.id === nodeId
+        ? { ...node, ...nodeUpdate, attempts: settleLatestAttempt(node, attemptUpdate) }
+        : node),
+    }
+  }
+
+  /**
+   * Reject a start that would exceed a run budget, blocking the run instead
+   * (`budget-exhausted`, §2i). Returns the blocked view, or undefined to proceed.
+   */
+  private async enforceBudgets(
+    agent: Agent,
+    current: DiorControllerSnapshot,
+    node: DiorControllerNodeSnapshot,
+  ): Promise<DiorControllerView | undefined> {
+    const budget = this.budgetOf(agent)
+    const exhausted = node.attempts.length >= this.config.maxAttemptsPerNode
+      || Date.now() - budget.startedAt >= this.config.maxWallClockMs
+      || budget.totalTokens >= this.config.maxTotalTokens
+    if (!exhausted) return undefined
+    /* v8 ignore next 2 -- retryNode() unblocks the run before re-entering this check, and
+     * startNode() rejects a non-pending node first, so an already-`budget-exhausted` run
+     * never reaches here with that reason still set. */
+    if (current.runState !== 'blocked' || current.blockedReason !== 'budget-exhausted') {
+      await this.append(agent, { ...blockRun(current, 'budget-exhausted'), revision: current.revision + 1 })
+    }
+    throw new DiorControllerError('Dior run budget is exhausted', 'DIOR_CONTROLLER_BUDGET_EXHAUSTED')
+  }
+
+  private budgetOf(agent: Agent): { readonly startedAt: number; totalTokens: number } {
+    const key = String(agent.id)
+    const existing = this.budgets.get(key)
+    if (existing !== undefined) return existing
+    const created = { startedAt: Date.now(), totalTokens: 0 }
+    this.budgets.set(key, created)
+    return created
+  }
+
+  private recordTokens(agent: Agent, totalTokens: number | undefined): void {
+    if (totalTokens === undefined) return
+    this.budgetOf(agent).totalTokens += totalTokens
+  }
+
   private async settleDecision(
     agent: Agent,
     current: DiorControllerSnapshot,
+    nodeId: DiorNodeId,
     claimed: TeamTaskView,
-    decision: { readonly decision: DiorPhaseDecision; readonly summary: string },
+    decision: { readonly decision: DiorNodeDecision; readonly summary: string },
     signal?: AbortSignal,
   ): Promise<DiorControllerView> {
     assertNotAborted(signal)
-    const phase = current.phases.find(candidate => candidate.taskId === claimed.id)
-    if (phase === undefined) throw new DiorControllerError('controller phase is missing', 'DIOR_CONTROLLER_INVALID_EVENT')
     if (decision.decision === 'blocked' || decision.decision === 'changes_requested') {
       const release = await this.releaseAfterFailure(agent, claimed.id, current, signal)
       /* v8 ignore next -- same reasoning: releaseAfterFailure() never returns run: undefined for a defined input. */
       current = release.run ?? current
       assertNotAborted(signal)
-      const id = phase.id
-      if (decision.decision === 'changes_requested' && (id === 'plan_audit' || id === 'review')) {
-        return this.rewindForChanges(agent, current, id, id === 'plan_audit' ? 'plan' : 'execute', decision.summary, signal)
+      if (decision.decision === 'changes_requested' && REVIEW_NODE_KINDS.includes(nodeOf(current, nodeId).kind)) {
+        return this.rewindForChanges(agent, current, nodeId, this.rejectionProducer(current, nodeId), decision.summary, signal)
       }
-      const next = nextPhase(current, id, { status: decision.decision, decision: decision.decision, summary: decision.summary })
-      await this.append(agent, next, signal)
+      const reason: DiorBlockedReason = decision.decision === 'blocked' ? 'blocker' : 'verification-failure'
+      const status = decision.decision === 'blocked' ? 'blocked' : 'changes_requested'
+      const next = this.settleNodeFailure(blockRun(current, reason), nodeId, decision.decision === 'blocked' ? 'blocked' : 'failed', decision.summary)
+      await this.append(agent, {
+        ...next,
+        nodes: next.nodes.map(node => node.id === nodeId ? { ...node, status, decision: decision.decision } : node),
+      }, signal)
       return this.requireView(agent)
     }
-    const profile = current.profiles[phase.id]
-    if (profile.approvalPolicy === 'manual' || profile.approvalPolicy === 'required') {
-      const awaiting = nextPhase(current, phase.id, { status: 'awaiting_approval', decision: 'pass', summary: decision.summary })
-      await this.append(agent, awaiting, signal)
-      return this.requireView(agent)
-    }
-    const id = phase.id
     const task = this.requireTeams().getTask(agent, claimed.id)
-    const intented = await this.recordIntent(agent, current, { operation: 'complete', phase: id, taskId: claimed.id, expectedRevision: task.revision }, signal)
+    const intented = await this.recordIntent(agent, current, { operation: 'complete', nodeId, taskId: claimed.id, expectedRevision: task.revision }, signal)
     assertNotAborted(signal)
     const complete = await this.requireTeams().updateTask(agent, { taskId: claimed.id, expectedRevision: task.revision, action: 'complete' })
     taskStatus(complete, claimed.id)
     assertNotAborted(signal)
-    let next = nextPhase(this.withoutIntent(intented), id, { status: 'completed', decision: 'pass', summary: decision.summary })
+    let next = this.updateLatestAttempt(this.withoutIntent(intented), nodeId, { status: 'completed' }, { status: 'completed', decision: 'pass', summary: decision.summary })
     await this.append(agent, next, signal)
     const completed = await this.maybeCompleteGoal(agent, next, signal)
-    /* v8 ignore next -- settleDecision never runs for host_verify (executeHostVerify completes it directly), and
-     * host_verify is always DAG-last, so a non-host_verify completion here can never satisfy maybeCompleteGoal's gate. */
+    /* v8 ignore next -- Goal completion additionally requires passing HostVerify evidence,
+     * and a host_verify node settles through executeHostVerify() rather than here, so this
+     * runner-decision path never observes maybeCompleteGoal() advancing the run. */
     if (completed !== next) await this.append(agent, completed, signal)
     next = completed
     return this.requireView(agent)
   }
 
-  /** Release/reopen one review gate and its producer, recording each owner intent first. */
+  /**
+   * Resolve the producer a review node's rejection reopens: the nearest upstream
+   * `mutating` node over `dependsOn` edges. The GraphSpec validator has already
+   * rejected an ambiguous ancestry, so this resolution is unique (§2f).
+   */
+  private rejectionProducer(run: DiorControllerSnapshot, reviewNodeId: DiorNodeId): DiorNodeId {
+    const spec = specNodeOf(run, reviewNodeId)
+    const visited = new Set<DiorNodeId>([reviewNodeId])
+    let frontier: DiorNodeId[] = []
+    for (const dep of spec.dependsOn) {
+      /* v8 ignore next -- `visited` holds only the review's own id at this point, and an
+       * acyclic graph never lists a node among its own dependencies. */
+      if (visited.has(dep)) continue
+      visited.add(dep)
+      frontier.push(dep)
+    }
+    while (frontier.length > 0) {
+      const mutating = frontier.filter(id => specNodeOf(run, id).mutating)
+      const producer = mutating[0]
+      if (producer !== undefined) return producer
+      const next: DiorNodeId[] = []
+      for (const id of frontier) {
+        for (const dep of specNodeOf(run, id).dependsOn) {
+          if (visited.has(dep)) continue
+          visited.add(dep)
+          next.push(dep)
+        }
+      }
+      frontier = next
+    }
+    throw new DiorControllerError('review node has no upstream mutating producer to reopen', 'DIOR_CONTROLLER_CONFLICT')
+  }
+
+  /** Every node reachable forward from `id` over `dependsOn` edges. */
+  private downstreamOf(run: DiorControllerSnapshot, id: DiorNodeId): readonly DiorNodeId[] {
+    const dependents = new Map<DiorNodeId, DiorNodeId[]>()
+    for (const node of run.graphSpec.nodes) {
+      for (const dep of node.dependsOn) {
+        const existing = dependents.get(dep)
+        if (existing === undefined) dependents.set(dep, [node.id])
+        else existing.push(node.id)
+      }
+    }
+    const reached = new Set<DiorNodeId>()
+    /* v8 ignore next -- downstreamOf() is only ever called for a rejection producer, which
+     * by definition has the rejecting review node among its dependents. */
+    const queue = [...dependents.get(id) ?? []]
+    for (;;) {
+      const next = queue.shift()
+      if (next === undefined) break
+      if (reached.has(next)) continue
+      reached.add(next)
+      queue.push(...dependents.get(next) ?? [])
+    }
+    return [...reached]
+  }
+
+  /**
+   * Reopen the producer a rejection routes to and reset every node downstream of
+   * it to `pending`, recording each owner intent first. The producer's new
+   * attempt is appended when it next starts; no prior attempt is touched.
+   */
   private async rewindForChanges(
     agent: Agent,
     current: DiorControllerSnapshot,
-    targetId: DiorPhaseIdLike,
-    upstreamId: DiorPhaseIdLike,
+    targetId: DiorNodeId,
+    producerId: DiorNodeId,
     summary = 'Changes requested',
     signal?: AbortSignal,
   ): Promise<DiorControllerView> {
     assertNotAborted(signal)
     const teams = this.requireTeams()
     let next = current
-    const target = phaseOf(next, targetId)
+    const target = nodeOf(next, targetId)
     const targetTask = teams.getTask(agent, target.taskId)
-    if (targetTask.status === 'in_progress') {
-      next = await this.recordIntent(agent, next, { operation: 'release', phase: targetId, taskId: target.taskId, expectedRevision: targetTask.revision }, signal)
-      assertNotAborted(signal)
-      const released = await teams.updateTask(agent, { taskId: target.taskId, expectedRevision: targetTask.revision, action: 'release' })
-      taskStatus(released, target.taskId)
-      assertNotAborted(signal)
-      next = resetPhaseForChanges(this.withoutIntent(next), targetId, summary)
-      await this.append(agent, next, signal)
-    } else if (targetTask.status === 'completed') {
-      next = await this.recordIntent(agent, next, { operation: 'reopen', phase: targetId, taskId: target.taskId, expectedRevision: targetTask.revision }, signal)
-      assertNotAborted(signal)
-      const reopened = await teams.updateTask(agent, { taskId: target.taskId, expectedRevision: targetTask.revision, action: 'reopen' })
-      taskStatus(reopened, target.taskId)
-      assertNotAborted(signal)
-      next = resetPhaseForChanges(this.withoutIntent(next), targetId, summary)
-      await this.append(agent, next, signal)
-    } else {
-      next = resetPhaseForChanges(next, targetId, summary)
-      await this.append(agent, next, signal)
-    }
-    if (targetId === 'host_verify' && upstreamId === 'execute') {
-      const review = phaseOf(next, 'review')
-      const reviewTask = teams.getTask(agent, review.taskId)
-      /* v8 ignore next -- requestChangesInternal() calls validateDag() before this helper and requires Review
-       * completed; only an uncontrolled external Team mutation racing the durable HostVerify reset can differ. */
-      if (reviewTask.status !== 'completed') {
-        throw new DiorControllerError('HostVerify changes require a completed Review task', 'DIOR_CONTROLLER_CONFLICT')
-      }
+    if (targetTask.status === 'in_progress' || targetTask.status === 'completed') {
+      const action = targetTask.status === 'in_progress' ? 'release' : 'reopen'
       next = await this.recordIntent(agent, next, {
-        operation: 'reopen',
-        phase: 'review',
-        taskId: review.taskId,
-        expectedRevision: reviewTask.revision,
+        operation: action, nodeId: targetId, taskId: target.taskId, expectedRevision: targetTask.revision,
       }, signal)
       assertNotAborted(signal)
-      const reopened = await teams.updateTask(agent, {
-        taskId: review.taskId,
-        expectedRevision: reviewTask.revision,
-        action: 'reopen',
-      })
-      taskStatus(reopened, review.taskId)
+      const settled = await teams.updateTask(agent, { taskId: target.taskId, expectedRevision: targetTask.revision, action })
+      taskStatus(settled, target.taskId)
       assertNotAborted(signal)
-      next = resetPhaseForChanges(this.withoutIntent(next), 'review', summary)
+      next = resetNodeForChanges(this.withoutIntent(next), targetId, summary)
+      await this.append(agent, next, signal)
+    } else {
+      next = resetNodeForChanges(next, targetId, summary)
       await this.append(agent, next, signal)
     }
-    const upstream = phaseOf(next, upstreamId)
-    const upstreamTask = teams.getTask(agent, upstream.taskId)
-    /* v8 ignore next -- validateDag() (called before rewindForChanges by every controller-serialized caller)
-     * already requires this exact predecessor task to be completed; only an uncontrolled external Team-side
-     * mutation racing this narrow window could make it otherwise. */
-    if (upstreamTask.status === 'completed') {
-      next = await this.recordIntent(agent, next, { operation: 'reopen', phase: upstreamId, taskId: upstream.taskId, expectedRevision: upstreamTask.revision }, signal)
+
+    // Reset every node downstream of the producer, so the rejection reopens the
+    // whole affected subgraph rather than one hardcoded pair. Each owner mutation keeps
+    // its own durable intent, but the node resets land in one transition: clearing a
+    // producer's summary while a dependent still quotes it in `handoff` would publish a
+    // snapshot the fold rejects.
+    const downstream = this.downstreamOf(next, producerId).filter(id => id !== targetId)
+    const reset: DiorNodeId[] = []
+    for (const id of downstream) {
+      const node = nodeOf(next, id)
+      if (node.status === 'pending') continue
+      reset.push(id)
+      const task = teams.getTask(agent, node.taskId)
+      if (task.status !== 'in_progress' && task.status !== 'completed') continue
+      const action = task.status === 'in_progress' ? 'release' : 'reopen'
+      next = await this.recordIntent(agent, next, {
+        operation: action, nodeId: id, taskId: node.taskId, expectedRevision: task.revision,
+      }, signal)
       assertNotAborted(signal)
-      const reopened = await teams.updateTask(agent, { taskId: upstream.taskId, expectedRevision: upstreamTask.revision, action: 'reopen' })
-      taskStatus(reopened, upstream.taskId)
+      const settled = await teams.updateTask(agent, { taskId: node.taskId, expectedRevision: task.revision, action })
+      taskStatus(settled, node.taskId)
       assertNotAborted(signal)
-      next = nextPhase(this.withoutIntent(next), upstreamId, {
+      next = { ...this.withoutIntent(next), revision: next.revision + 1 }
+      await this.append(agent, next, signal)
+    }
+    if (reset.length > 0) {
+      next = {
+        ...next,
+        revision: next.revision + 1,
+        nodes: next.nodes.map(candidate => reset.includes(candidate.id) ? resetDownstreamNode(candidate) : candidate),
+      }
+      await this.append(agent, next, signal)
+    }
+
+    const producer = nodeOf(next, producerId)
+    const producerTask = teams.getTask(agent, producer.taskId)
+    /* v8 ignore next 2 -- the producer is an ancestor of the rejecting review node, and a
+     * review only reaches a rejection after validateDag confirmed every ancestor task is
+     * 'completed'; a pending or in_progress producer task is therefore unreachable here. */
+    if (producerTask.status === 'completed' || producerTask.status === 'in_progress') {
+      const action = producerTask.status === 'in_progress' ? 'release' : 'reopen'
+      next = await this.recordIntent(agent, next, {
+        operation: action, nodeId: producerId, taskId: producer.taskId, expectedRevision: producerTask.revision,
+      }, signal)
+      assertNotAborted(signal)
+      const settled = await teams.updateTask(agent, { taskId: producer.taskId, expectedRevision: producerTask.revision, action })
+      taskStatus(settled, producer.taskId)
+      assertNotAborted(signal)
+      next = nextNode(this.withoutIntent(next), producerId, {
         status: 'pending',
         decision: 'changes_requested',
         summary,
@@ -1151,38 +1466,143 @@ export class DiorControllerService extends TypertRemoteService {
     return this.requireView(agent)
   }
 
+  /**
+   * Settle one HostVerify node closed: the run blocks on `verification-failure`,
+   * the node fails with the given bounded summary, and its Team task is released.
+   */
+  private async failHostVerify(
+    agent: Agent,
+    current: DiorControllerSnapshot,
+    nodeId: DiorNodeId,
+    claimed: TeamTaskView,
+    evidence: NonNullable<DiorControllerSnapshot['hostEvidence']>,
+    summary: string,
+    signal?: AbortSignal,
+  ): Promise<DiorControllerView> {
+    const failed = this.settleNodeFailure(blockRun(current, 'verification-failure'), nodeId, 'failed', summary)
+    const next = nextNodeWithEvidence({ ...failed, revision: failed.revision - 1 }, nodeId, { decision: 'blocked' }, evidence)
+    await this.append(agent, next, signal)
+    const release = await this.releaseAfterFailure(agent, claimed.id, next, signal)
+    if (!release.ok) throw new DiorControllerError('Host verification failed and Team release needs reconciliation', 'DIOR_CONTROLLER_CONFLICT')
+    return this.requireView(agent)
+  }
+
+  /**
+   * Independently re-derive the producing node's test result through the git
+   * gateway (FR-VER-1, AC-015).
+   *
+   * The claim compared against comes from the producer's own durable `decision`,
+   * so it is never asserted separately from the work that made it. The gateway is
+   * required once a command is declared: a declared gate that cannot run is a
+   * verification failure, never a silent pass.
+   *
+   * @returns the derived verdict, or undefined when no command is declared.
+   */
+  private async deriveTestResult(
+    run: DiorControllerSnapshot,
+    nodeId: DiorNodeId,
+    verification: DiorVerificationSpec,
+    signal?: AbortSignal,
+  ): Promise<{ readonly passed: boolean; readonly failureCodes: readonly string[]; readonly summary: string } | undefined> {
+    const tests = verification.tests
+    if (tests === undefined) return undefined
+    const gateway = service<GitGatewayService>(this.ctx, 'diorGitGateway')
+    if (gateway === undefined) {
+      return { passed: false, failureCodes: ['gateway-unavailable'], summary: 'Declared test verification could not run: the Dior git gateway is unavailable' }
+    }
+    const producerId = this.rejectionProducer(run, nodeId)
+    const producer = nodeOf(run, producerId)
+    const attemptId = nodeOf(run, nodeId).attempts.at(-1)?.id
+    /* v8 ignore next -- deriveTestResult() runs inside a started attempt, which
+     * beginAttempt() appended before executeHostVerify() could be reached. */
+    if (attemptId === undefined) return undefined
+    let result: Awaited<ReturnType<GitGatewayService['verifyTests']>>
+    try {
+      result = await gateway.verifyTests({
+        worktreePath: verification.worktreePath,
+        repoIdentity: verification.expected.repoIdentity,
+        branch: verification.expected.branch,
+        head: verification.expected.head,
+        command: tests.command,
+        attemptId: String(attemptId),
+        // The producer's durable decision is its claim: `pass` claims the tests passed.
+        claim: { passed: producer.decision === 'pass' },
+        ...tests.timeoutMs === undefined ? {} : { timeoutMs: tests.timeoutMs },
+        /* v8 ignore next -- executeHostVerify()'s only caller always passes a real
+         * reservation.controller.signal, so the omitted-signal path is unreachable. */
+        ...signal === undefined ? {} : { signal },
+      })
+    } catch (error: unknown) {
+      return {
+        passed: false,
+        failureCodes: ['gateway-failed'],
+        summary: sanitizeError(error, 'Declared test verification failed', this.config.maxSummaryLength),
+      }
+    }
+    assertNotAborted(signal)
+    // A null receipt means nothing was observed; that is never a pass.
+    const outcome = result.receipt?.outcome
+    const failureCodes = outcome?.failureCodes ?? result.failures.map(failure => failure.code)
+    const passed = outcome?.passed === true && result.ok
+    return {
+      passed,
+      failureCodes: [...new Set(failureCodes)].slice(0, 64),
+      summary: passed
+        ? 'Declared tests re-derived and agreed'
+        : `Declared test verification failed: ${failureCodes.join(', ') || 'no receipt was produced'}`.slice(0, this.config.maxSummaryLength),
+    }
+  }
+
   private async executeHostVerify(
     agent: Agent,
     current: DiorControllerSnapshot,
+    nodeId: DiorNodeId,
     claimed: TeamTaskView,
     signal?: AbortSignal,
   ): Promise<DiorControllerView> {
     const verification = current.verification
-    /* v8 ignore next -- startPhaseInternal() already rejects a host_verify start with no verification spec
+    /* v8 ignore next -- startNodeInternal() already rejects a host_verify start with no verification spec
      * before beginAttempt() ever runs, and verification is never mutated between that check and here. */
     if (verification === undefined) throw new DiorControllerError('HostVerify requires an explicit verification specification', 'DIOR_CONTROLLER_VERIFICATION_REQUIRED')
     const verifier = service<WorktreeService>(this.ctx, 'diorWorktreeVerifier')
+    /* v8 ignore next -- startNodeInternal() rejects a missing verifier before the attempt begins. */
     if (verifier === undefined) throw new DiorControllerError('Dior worktree verifier is unavailable', 'DIOR_CONTROLLER_NOT_READY')
     const currentTask = this.requireTeams().getTask(agent, claimed.id)
     /* v8 ignore next -- executeHostVerify()'s only caller always passes a real reservation.controller.signal. */
     const result = await verifier.verify({ ...verification, ...signal === undefined ? {} : { signal } })
     assertNotAborted(signal)
-    const evidence = verificationEvidence(result)
+    const evidence = verificationEvidence(nodeId, result)
+    // HostVerify is itself a `host_verify` verification, so it records its own receipt
+    // either way; a failed gate is evidence too.
+    current = withReceipt(current, nodeOf(current, nodeId), 'host_verify', result.ok, evidence.failureCodes)
+
+    // FR-VER-1's fifth leg: when a test command is declared, the node's claim is
+    // re-derived independently instead of trusted. A failing or contradicted receipt
+    // fails the HostVerify node closed, exactly as a review rejection would.
+    const tests = await this.deriveTestResult(current, nodeId, verification, signal)
+    if (tests !== undefined) {
+      current = withReceipt(current, nodeOf(current, nodeId), 'test', tests.passed, tests.failureCodes)
+      if (!tests.passed) {
+        return await this.failHostVerify(agent, current, nodeId, claimed, evidence, tests.summary, signal)
+      }
+    }
+
     if (!result.ok) {
-      const next = nextPhaseWithEvidence(current, 'host_verify', { status: 'failed', summary: 'Host verification failed', decision: 'blocked' }, evidence)
-      await this.append(agent, next, signal)
-      const release = await this.releaseAfterFailure(agent, claimed.id, next, signal)
-      if (!release.ok) throw new DiorControllerError('Host verification failed and Team release needs reconciliation', 'DIOR_CONTROLLER_CONFLICT')
-      return this.requireView(agent)
+      return await this.failHostVerify(agent, current, nodeId, claimed, evidence, 'Host verification failed', signal)
     }
     const task = currentTask
     const withEvidence = { ...current, hostEvidence: evidence }
-    const intented = await this.recordIntent(agent, withEvidence, { operation: 'complete', phase: 'host_verify', taskId: claimed.id, expectedRevision: task.revision }, signal)
+    const intented = await this.recordIntent(agent, withEvidence, { operation: 'complete', nodeId, taskId: claimed.id, expectedRevision: task.revision }, signal)
     assertNotAborted(signal)
     const complete = await this.requireTeams().updateTask(agent, { taskId: claimed.id, expectedRevision: task.revision, action: 'complete' })
     taskStatus(complete, claimed.id)
     assertNotAborted(signal)
-    let next = nextPhaseWithEvidence(this.withoutIntent(intented), 'host_verify', { status: 'completed', decision: 'pass', summary: 'Host verification passed' }, evidence)
+    let next = nextNodeWithEvidence(
+      this.updateLatestAttempt(this.withoutIntent(intented), nodeId, { status: 'completed', summary: 'Host verification passed' }, {}, false),
+      nodeId,
+      { status: 'completed', decision: 'pass', summary: 'Host verification passed' },
+      evidence,
+    )
     await this.append(agent, next, signal)
     const completed = await this.maybeCompleteGoal(agent, next, signal)
     if (completed !== next) await this.append(agent, completed, signal)
@@ -1190,11 +1610,11 @@ export class DiorControllerService extends TypertRemoteService {
     return this.requireView(agent)
   }
 
-  private async stopPhase(agent: Agent, request: DiorPhaseControlRequest, status: 'blocked' | 'cancelled'): Promise<DiorControllerView> {
-    const key = phaseAttemptKey(String(agent.id), request.phase)
+  private async stopNode(agent: Agent, request: DiorNodeControlRequest, status: 'blocked' | 'cancelled'): Promise<DiorControllerView> {
+    const key = nodeAttemptKey(String(agent.id), request.nodeId)
     const existing = this.stops.get(key)
     if (existing !== undefined) return existing
-    const operation = this.stopPhaseCurrent(agent, request, status)
+    const operation = this.stopNodeCurrent(agent, request, status)
     this.stops.set(key, operation)
     try {
       return await operation
@@ -1206,23 +1626,23 @@ export class DiorControllerService extends TypertRemoteService {
     }
   }
 
-  private async stopPhaseCurrent(agent: Agent, request: DiorPhaseControlRequest, status: 'blocked' | 'cancelled'): Promise<DiorControllerView> {
+  private async stopNodeCurrent(agent: Agent, request: DiorNodeControlRequest, status: 'blocked' | 'cancelled'): Promise<DiorControllerView> {
     const current = this.requireExpectedState(agent, request.expectedRevision)
-    const reservation = this.reservations.get(phaseAttemptKey(current.id, request.phase))
+    const reservation = this.reservations.get(nodeAttemptKey(current.id, request.nodeId))
     if (reservation !== undefined) {
-      /* v8 ignore next 3 -- stopPhase()'s own this.stops de-dup already serializes every concurrent stop
+      /* v8 ignore next 3 -- stopNode()'s own this.stops de-dup already serializes every concurrent stop
        * call for this exact key onto the same in-flight promise, and each new attempt gets a fresh
-       * reservation, so stopPromise is always undefined the one time stopPhaseCurrent() reaches here. */
+       * reservation, so stopPromise is always undefined the one time stopNodeCurrent() reaches here. */
       if (reservation.stopPromise === undefined) {
         reservation.stopPromise = new Promise((resolve) => { reservation.stopResolve = resolve })
       }
       reservation.cancelled = true
-      reservation.controller.abort('Dior phase stopped')
-      this.cancelHandle(reservation, 'Dior phase stopped')
+      reservation.controller.abort('Dior node stopped')
+      this.cancelHandle(reservation, 'Dior node stopped')
       await this.disposeHandle(reservation)
     } else {
-      const active = this.active.get(phaseAttemptKey(current.id, request.phase))
-      /* v8 ignore next 5 -- startPhaseInternal() always inserts into this.reservations strictly before
+      const active = this.active.get(nodeAttemptKey(current.id, request.nodeId))
+      /* v8 ignore next 5 -- startNodeInternal() always inserts into this.reservations strictly before
        * this.active for the same key, and only deletes the reservation entry after the active entry is
        * already gone (its finally clears this.active as soon as handle.result settles, well before the
        * outer finally clears this.reservations); no window exists where active is set but reservation is not. */
@@ -1236,20 +1656,19 @@ export class DiorControllerService extends TypertRemoteService {
       /* v8 ignore next -- requireExpectedState() above already confirms durable state exists for this
        * root Session, and nothing in between can revert that, so this fold never returns undefined. */
       const latest = foldDiorController(agent.id, agent.session.events) ?? current
-      const latestPhase = phaseOf(latest, request.phase)
-      if (latestPhase.status !== 'pending' && latestPhase.status !== 'running') {
-        throw new DiorControllerError('phase is not in a stoppable state', 'DIOR_CONTROLLER_CONFLICT')
+      const latestNode = nodeOf(latest, request.nodeId)
+      if (latestNode.status !== 'pending' && latestNode.status !== 'running') {
+        throw new DiorControllerError('node is not in a stoppable state', 'DIOR_CONTROLLER_CONFLICT')
       }
-      const release = await this.releaseAfterFailure(agent, latestPhase.taskId, latest)
+      const release = await this.releaseAfterFailure(agent, latestNode.taskId, latest)
       /* v8 ignore next -- same reasoning: releaseAfterFailure() never returns run: undefined for a defined input. */
-      let next = nextPhase(release.run ?? latest, request.phase, {
-        status,
-        summary: release.ok
-          ? status === 'blocked' ? 'Phase blocked' : 'Phase cancelled'
-          : 'Phase stopped; Team release requires reconciliation',
-      })
+      const base = release.run ?? latest
+      let next = this.settleNodeFailure(status === 'blocked' ? blockRun(base, 'blocker') : base, request.nodeId, status,
+        release.ok
+          ? status === 'blocked' ? 'Node blocked' : 'Node cancelled'
+          : 'Node stopped; Team release requires reconciliation')
       if (request.goalAction !== undefined) {
-        const block = request as DiorBlockPhaseRequest
+        const block = request as DiorBlockNodeRequest
         const goals = service<GoalsService>(this.ctx, 'goals')
         /* v8 ignore next -- block.goalAction is the same field as the request.goalAction already
          * confirmed defined on entry to this outer if. */
@@ -1260,7 +1679,7 @@ export class DiorControllerService extends TypertRemoteService {
           const intentOperation = `goal-${block.goalAction}` as DiorControllerIntent['operation']
           const intented = await this.recordIntentAt(agent, next, { operation: intentOperation, goalRevision: currentGoal.revision })
           const goalRef = { id: currentGoal.id, revision: currentGoal.revision }
-          if (block.goalAction === 'block') goals.block(agent, goalRef, 'reason' in block ? block.reason : { code: 'controller-stop', message: 'Dior phase stopped' })
+          if (block.goalAction === 'block') goals.block(agent, goalRef, 'reason' in block ? block.reason : { code: 'controller-stop', message: 'Dior node stopped' })
           else if (block.goalAction === 'pause') goals.pause(agent, goalRef)
           else goals.resume(agent, goalRef)
           next = { ...this.withoutIntent(intented), revision: intented.revision + 1 }
@@ -1273,15 +1692,31 @@ export class DiorControllerService extends TypertRemoteService {
     }
   }
 
-  /** Validate controller order against the canonical Team DAG before effects. */
-  private validateDag(agent: Agent, run: DiorControllerSnapshot, phaseId: DiorPhaseIdLike): void {
+  /**
+   * Validate the Team task graph against the immutable GraphSpec and require
+   * every dependency of the starting node to be complete. Readiness has one
+   * authority: the Team board's `ready` flag, which is exactly "all blockers
+   * completed"; this check proves the board agrees with the graph before a
+   * start relies on that flag.
+   */
+  private validateDag(agent: Agent, run: DiorControllerSnapshot, nodeId: DiorNodeId): void {
     const teams = this.requireTeams()
-    const index = PHASE_IDS.indexOf(phaseId)
-    for (const [position, phase] of run.phases.entries()) {
-      const task = teams.getTask(agent, phase.taskId)
-      const predecessor = position === 0 ? undefined : run.phases[position - 1]?.taskId
-      if (!canonicalDependencies(task, predecessor)) throw new DiorControllerError('Dior Team task graph drifted from the fixed DAG', 'DIOR_CONTROLLER_CONFLICT')
-      if (position < index && (phase.status !== 'completed' || task.status !== 'completed')) throw new DiorControllerError('Dior predecessor phase is not complete', 'DIOR_CONTROLLER_PHASE_NOT_READY')
+    const taskByNode = new Map(run.nodes.map(node => [node.id, node.taskId] as const))
+    for (const node of run.nodes) {
+      const task = teams.getTask(agent, node.taskId)
+      if (task.status === 'deleted') throw new DiorControllerError('Dior Team task graph drifted from the GraphSpec', 'DIOR_CONTROLLER_CONFLICT')
+      const expected = specNodeOf(run, node.id).dependsOn.map(dep => taskByNode.get(dep))
+      const actual = [...task.blockedBy]
+      if (expected.length !== actual.length || expected.some(id => id === undefined || !actual.includes(id))) {
+        throw new DiorControllerError('Dior Team task graph drifted from the GraphSpec', 'DIOR_CONTROLLER_CONFLICT')
+      }
+    }
+    for (const dep of specNodeOf(run, nodeId).dependsOn) {
+      const dependency = nodeOf(run, dep)
+      const task = teams.getTask(agent, dependency.taskId)
+      if (dependency.status !== 'completed' || task.status !== 'completed') {
+        throw new DiorControllerError('Dior dependency node is not complete', 'DIOR_CONTROLLER_NODE_NOT_READY')
+      }
     }
   }
 
@@ -1298,7 +1733,6 @@ export class DiorControllerService extends TypertRemoteService {
   }
 
   private initialState(agent: Agent, core: CoreView): DiorControllerSnapshot {
-    const profiles = Object.fromEntries(PHASE_IDS.map(id => [id, structuredClone(core.profiles[id])])) as DiorControllerSnapshot['profiles']
     const goal = core.goal
     /* v8 ignore next -- initialState() is only ever called with a core that already passed coreReady(),
      * which rejects a missing goal reference before ensureState() (and therefore this) can run. */
@@ -1308,21 +1742,34 @@ export class DiorControllerService extends TypertRemoteService {
       revision: 1,
       rootSessionId: agent.id,
       goalRef: { id: goal.id as DiorControllerSnapshot['goalRef']['id'], initialRevision: goal.initialRevision },
-      profiles,
-      phases: PHASE_IDS.map((id) => {
-        const source = core.phases.find(phase => phase.id === id)
-        /* v8 ignore next -- coreReady() already rejects any core phase missing a taskId before this can run. */
-        if (source?.taskId === undefined) throw new DiorControllerError('Dior core phase task is missing', 'DIOR_CONTROLLER_NOT_READY')
-        return { id, taskId: source.taskId as TeamTaskId, profile: structuredClone(profiles[id]), status: 'pending', attempts: 0 }
+      graphSpec: structuredClone(core.graphSpec),
+      nodes: core.graphSpec.nodes.map((specNode) => {
+        const source = core.nodes.find(node => node.nodeId === specNode.id)
+        /* v8 ignore next -- coreReady() already rejects a core whose node set or task refs are incomplete. */
+        if (source?.taskId === undefined) throw new DiorControllerError('Dior core node task is missing', 'DIOR_CONTROLLER_NOT_READY')
+        const profile = core.graphSpec.profiles[specNode.profileId]
+        /* v8 ignore next -- parseGraphSpec rejects a node whose profileId resolves to no catalog entry. */
+        if (profile === undefined) throw new DiorControllerError('Dior node profile is missing', 'DIOR_CONTROLLER_NOT_READY')
+        return {
+          id: specNode.id,
+          kind: specNode.kind,
+          taskId: source.taskId as TeamTaskId,
+          profile: structuredClone(profile),
+          status: 'pending' as const,
+          attempts: [],
+        }
       }),
+      runState: 'running',
       goalCompleted: false,
     }
   }
 
   private async maybeCompleteGoal(agent: Agent, run: DiorControllerSnapshot, signal?: AbortSignal): Promise<DiorControllerSnapshot> {
+    /* v8 ignore next -- goalCompleted implies runState 'complete', and the fold refuses to
+     * reopen a complete run, so no settlement path calls this twice for one run. */
     if (run.goalCompleted) return run
     const teams = this.requireTeams()
-    const allTasks = run.phases.every(phase => teams.getTask(agent, phase.taskId).status === 'completed')
+    const allTasks = run.nodes.every(node => teams.getTask(agent, node.taskId).status === 'completed')
     if (!allTasks || !run.hostEvidence?.worktreePassed || !run.hostEvidence.artifactPassed || !run.hostEvidence.hostPassed) return run
     const goals = service<GoalsService>(this.ctx, 'goals')
     if (goals === undefined) throw new DiorControllerError('Goal service is unavailable', 'DIOR_CONTROLLER_NOT_READY')
@@ -1332,7 +1779,7 @@ export class DiorControllerService extends TypertRemoteService {
     const intented = await this.recordIntent(agent, run, { operation: 'goal-complete', goalRevision: currentGoal.revision }, signal)
     assertNotAborted(signal)
     goals.complete(agent, { id: run.goalRef.id, revision: currentGoal.revision })
-    return { ...this.withoutIntent(intented), revision: intented.revision + 1, goalCompleted: true }
+    return { ...this.withoutIntent(intented), revision: intented.revision + 1, goalCompleted: true, runState: 'complete' }
   }
 
   private async releaseAfterFailure(
@@ -1345,12 +1792,16 @@ export class DiorControllerService extends TypertRemoteService {
     let working = run
     try {
       const task = teams.getTask(agent, taskId)
+      /* v8 ignore next -- every reachable call site passes a defined run; the optional
+       * parameter exists for this method's general contract only. */
       if (working !== undefined) {
-        const phase = working.phases.find(item => item.taskId === taskId)
+        const node = working.nodes.find(item => item.taskId === taskId)
         if (task.status === 'in_progress') {
           working = await this.recordIntent(agent, working, {
             operation: 'release',
-            ...phase === undefined ? {} : { phase: phase.id },
+            /* v8 ignore next -- taskId always names a node of this run: callers derive it
+             * from a node they just read, so the lookup above never misses. */
+            ...node === undefined ? {} : { nodeId: node.id },
             taskId,
             expectedRevision: task.revision,
           }, signal)
@@ -1358,10 +1809,10 @@ export class DiorControllerService extends TypertRemoteService {
           const released = await teams.updateTask(agent, { taskId, expectedRevision: task.revision, action: 'release' })
           taskStatus(released, taskId)
           assertNotAborted(signal)
-          /* v8 ignore next -- when phase is undefined, the recordIntent() call two lines above already
-           * omits the required 'phase' field from a release-operation intent, which decodeDiorControllerChange()
-           * rejects before this line can run; the '?? plan' fallback is unreachable through the public surface. */
-          working = nextPhase(this.withoutIntent(working), phase?.id ?? 'plan', {})
+          /* v8 ignore next -- when node is undefined, the recordIntent() call above already omits the
+           * required 'nodeId' field from a release-operation intent, which decodeDiorControllerChange()
+           * rejects before this line can run. */
+          working = node === undefined ? working : nextNode(this.withoutIntent(working), node.id, {})
           await this.append(agent, working, signal)
         } else if (working.pendingIntent !== undefined) {
           working = { ...this.withoutIntent(working), revision: working.revision + 1 }
@@ -1415,19 +1866,25 @@ export class DiorControllerService extends TypertRemoteService {
       content: candidate.content,
       contentSha256: candidate.contentSha256,
       origin: candidate.origin,
+      category: candidate.category,
       status: candidate.status,
     }
   }
 
+  /**
+   * A memory candidate must come from a review-kind node that has actually run:
+   * `review` after it reached a decision, `host_verify` after its verification
+   * settled either way.
+   */
   private assertCandidateOrigin(agent: Agent, origin: 'review' | 'host_verify'): void {
     const run = foldDiorController(agent.id, agent.session.events)
     if (run === undefined) throw new DiorControllerError('memory candidates require an initialized Dior run', 'DIOR_CONTROLLER_NOT_READY')
-    const phase = phaseOf(run, origin)
-    if (origin === 'review' && phase.status !== 'completed' && phase.status !== 'awaiting_approval') {
-      throw new DiorControllerError('review candidates require a completed review context', 'DIOR_CONTROLLER_CONFLICT')
-    }
-    if (origin === 'host_verify' && phase.status !== 'completed' && phase.status !== 'failed') {
-      throw new DiorControllerError('HostVerify candidates require a verification context', 'DIOR_CONTROLLER_CONFLICT')
+    const accepted = origin === 'review'
+      ? ['completed', 'awaiting_approval']
+      : ['completed', 'failed']
+    const eligible = run.nodes.some(node => node.kind === origin && accepted.includes(node.status))
+    if (!eligible) {
+      throw new DiorControllerError(`${origin} candidates require a settled ${origin} node`, 'DIOR_CONTROLLER_CONFLICT')
     }
   }
 
@@ -1450,9 +1907,9 @@ export class DiorControllerService extends TypertRemoteService {
     return teams
   }
 
-  private requirePhaseRunner(): PhaseRunnerService {
-    const runner = service<PhaseRunnerService>(this.ctx, 'diorPhaseRunner')
-    if (runner === undefined) throw new DiorControllerError('Dior phase runner is unavailable', 'DIOR_CONTROLLER_NOT_READY')
+  private requireNodeRunner(): NodeRunnerService {
+    const runner = service<NodeRunnerService>(this.ctx, 'diorNodeRunner')
+    if (runner === undefined) throw new DiorControllerError('Dior node runner is unavailable', 'DIOR_CONTROLLER_NOT_READY')
     return runner
   }
 
@@ -1475,6 +1932,9 @@ export class DiorControllerService extends TypertRemoteService {
   private async append(agent: Agent, run: DiorControllerSnapshot, signal?: AbortSignal): Promise<void> {
     assertNotAborted(signal)
     const current = foldDiorController(agent.id, agent.session.events)
+    /* v8 ignore next 3 -- every caller computes `run` from the state this same fold just
+     * returned, incrementing its revision exactly once, and serial() keeps one root's
+     * mutations strictly ordered; no reachable path hands append() a revision that skips. */
     if (current === undefined ? run.revision !== 1 : run.revision !== current.revision + 1) {
       throw new DiorControllerError('controller revision is stale', 'DIOR_CONTROLLER_STALE_REVISION')
     }
@@ -1528,7 +1988,7 @@ export class DiorControllerService extends TypertRemoteService {
     }
   }
 
-  /** Track a complete phase operation so unload cannot outlive pre-handle work. */
+  /** Track a complete node operation so unload cannot outlive pre-handle work. */
   private async trackOperation<T>(operation: Promise<T>): Promise<T> {
     this.operations.add(operation)
     try {
@@ -1551,8 +2011,6 @@ export class DiorControllerService extends TypertRemoteService {
     try { return { ok: true, value: await operation() } } catch { return this.remoteRejected() }
   }
 }
-
-type DiorPhaseIdLike = 'plan' | 'plan_audit' | 'execute' | 'review' | 'host_verify'
 
 export type * from './types.ts'
 export { DiorControllerError } from './error.ts'

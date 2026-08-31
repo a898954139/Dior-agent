@@ -52,6 +52,7 @@ const candidate = await ctx.diorMemory.createCandidate(agent, {
   content: 'Prefer short progress updates',
   file: 'MEMORY.md',
   origin: 'review',
+  category: 'user',
 })
 await ctx.diorMemory.acceptCandidate(agent, {
   candidateId: candidate.id,
@@ -60,6 +61,8 @@ await ctx.diorMemory.acceptCandidate(agent, {
 ```
 
 All operations require the exact live `Agent` object from `ctx.agents`. `recall()` appends a log-only `dior/memory/recall` event containing the complete bounded model-visible text, UTF-8 byte count, SHA-256 digest, source paths, bounded source text, and provenance before returning. `inject()` is the explicit convenience method that calls `recall()` and queues the resulting user-role context.
+
+Every candidate carries a closed `category` of `user`, `project`, or `skill-domain`, defaulting to `project` when omitted. The category is a durable, replay-decoded field of the candidate snapshot; it never changes which file a candidate targets or gates acceptance.
 
 Candidate lifecycle is `pending → accepting → accepted` or `pending → rejected`. Every transition is compare-and-set on `expectedRevision`; stale, missing, terminal, invalid, or unauthorized calls fail without changing the candidate. Creation, pending state, and rejection never write memory files. Acceptance first flushes a durable `accepting` intent, then writes one stable candidate-id/content-hash marker and candidate payload through `ctx.fs.writeText()` with `replaceIfVersion` or `createIfAbsent`, then flushes the terminal `accepted` event. Recovery searches for the marker before writing, so an interrupted acceptance finalizes without duplicating bytes. A stale filesystem version leaves the candidate in `accepting` for a later retry.
 

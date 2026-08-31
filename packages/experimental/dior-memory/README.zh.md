@@ -52,6 +52,7 @@ const candidate = await ctx.diorMemory.createCandidate(agent, {
   content: 'Prefer short progress updates',
   file: 'MEMORY.md',
   origin: 'review',
+  category: 'user',
 })
 await ctx.diorMemory.acceptCandidate(agent, {
   candidateId: candidate.id,
@@ -60,6 +61,8 @@ await ctx.diorMemory.acceptCandidate(agent, {
 ```
 
 所有 operation 都要求来自 `ctx.agents` 的 exact live `Agent` object。`recall()` 会在 return 前追加 log-only `dior/memory/recall` event，其中包含完整 bounded model-visible text、UTF-8 byte count、SHA-256 digest、source paths、bounded source text 与 provenance。caller 可自行注入 message；`inject()` 是显式 convenience method，会调用 `recall()` 并 queue user-role context。
+
+每个 candidate 都带有一个封闭的 `category`：`user`、`project` 或 `skill-domain`，省略时默认为 `project`。`category` 是 candidate snapshot 中一个持久、经 replay 解码的字段；它不会改变 candidate 指向的文件，也不参与 acceptance 的准入判断。
 
 Candidate lifecycle 是 `pending → accepting → accepted` 或 `pending → rejected`。每次 transition 都以 `expectedRevision` compare-and-set；stale、missing、terminal、invalid 或 unauthorized call 会失败且不改变 candidate。create、pending 与 reject 永远不会写 memory file。accept 会先 flush durable `accepting` intent，再通过 `ctx.fs.writeText()` 使用 `replaceIfVersion` 或 `createIfAbsent` 写入一次稳定的 candidate-id/content-hash marker 与 candidate payload，最后 flush terminal `accepted` event。recovery 会在 write 前搜索 marker，因此 interrupted acceptance 不会重复 bytes。filesystem version stale 会让 candidate 保持 `accepting`，等待后续 retry。
 

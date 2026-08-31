@@ -56,9 +56,9 @@ describe('Dior controller through a real Loader composition', () => {
     expect(context.diorController).toBeInstanceOf(Controller)
     expect(remoteMethods(context.diorController).map(marker => marker.method)).toEqual([
       'remoteView', 'remoteReconcile', 'remoteListMemoryCandidates', 'remoteCreateMemoryCandidate',
-      'remoteAcceptMemoryCandidate', 'remoteRejectMemoryCandidate', 'remoteUpdatePhaseProfile',
-      'remoteConfigureVerification', 'remoteStartPhase', 'remoteRetryPhase', 'remoteApprovePhase',
-      'remoteRequestChanges', 'remoteBlockPhase', 'remoteCancelPhase',
+      'remoteAcceptMemoryCandidate', 'remoteRejectMemoryCandidate', 'remoteUpdateNodeProfile',
+      'remoteConfigureVerification', 'remoteStartNode', 'remoteRetryNode', 'remoteApproveNode',
+      'remoteRequestChanges', 'remoteBlockNode', 'remoteCancelNode',
     ])
     await context.fiber.dispose()
     expect(context.get('diorController')).toBeUndefined()

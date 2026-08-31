@@ -17,11 +17,11 @@ import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
 import { createMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { TeamTaskId } from '@deepseek-ai/dsh-experimental-agent-team'
+import { DiorAttemptId, DiorNodeId } from '@deepseek-ai/dsh-experimental-dior-contracts'
 import type {
   DiorControllerChange,
   DiorControllerSnapshot,
   DiorControllerView,
-  DiorPhaseId,
   DiorVerificationSpec,
 } from '@deepseek-ai/dsh-experimental-dior-controller'
 import {
@@ -48,19 +48,43 @@ const INSTALL_ANCHORS = [
 ]
 const MODE = webSnapshotMode()
 const OBJECTIVE = 'Build a deterministic Dior host verification fixture'
+/** The branch a run's pull request would target; `/create-task` requires one. */
+const TARGET_BRANCH = 'main'
+// The profile catalog binds four roles — `reasoning`, `critique`,
+// `implementation`, and `host` — rather than one entry per phase; `host` is
+// fixed in the shipped patch and needs no variable here.
 const DIOR_ENV = {
   DEEPSEEK_API_KEY: '',
-  DIOR_PLAN_MODEL: 'fixture-plan-model',
-  DIOR_PLAN_REASONING_EFFORT: 'fixture-plan-reasoning',
-  DIOR_PLAN_AUDIT_MODEL: 'fixture-plan-audit-model',
-  DIOR_PLAN_AUDIT_REASONING_EFFORT: 'fixture-plan-audit-reasoning',
-  DIOR_EXECUTE_MODEL: 'fixture-execute-model',
-  DIOR_EXECUTE_REASONING_EFFORT: 'fixture-execute-reasoning',
-  DIOR_REVIEW_MODEL: 'fixture-review-model',
-  DIOR_REVIEW_REASONING_EFFORT: 'fixture-review-reasoning',
+  DIOR_REASONING_PROVIDER: 'deepseek',
+  DIOR_REASONING_MODEL: 'fixture-reasoning-model',
+  DIOR_REASONING_REASONING_EFFORT: 'fixture-reasoning-effort',
+  DIOR_CRITIQUE_PROVIDER: 'deepseek',
+  DIOR_CRITIQUE_MODEL: 'fixture-critique-model',
+  DIOR_CRITIQUE_REASONING_EFFORT: 'fixture-critique-effort',
+  DIOR_IMPLEMENTATION_PROVIDER: 'deepseek',
+  DIOR_IMPLEMENTATION_MODEL: 'fixture-implementation-model',
+  DIOR_IMPLEMENTATION_REASONING_EFFORT: 'fixture-implementation-effort',
 } as const
-const PHASES: readonly DiorPhaseId[] = ['plan', 'plan_audit', 'execute', 'review', 'host_verify']
-const SETUP_PHASES: readonly DiorPhaseId[] = ['plan', 'plan_audit', 'execute', 'review']
+// OBJECTIVE contains "Build", which the deterministic selector classifies as
+// `new-feature` — asserted in the board case rather than assumed here. Its
+// definition materializes these six nodes, with `security-review` and
+// `host-verify` both hanging off `build-review`.
+const NODES: readonly DiorNodeId[] = [
+  'plan', 'plan-audit', 'build', 'build-review', 'security-review', 'host-verify',
+].map(DiorNodeId)
+// Every node upstream of HostVerify, seeded completed so HostVerify is ready.
+const SETUP_NODES: readonly DiorNodeId[] = [
+  'plan', 'plan-audit', 'build', 'build-review', 'security-review',
+].map(DiorNodeId)
+/** The GraphSpec titles the board renders for those nodes, in the same order. */
+const NODE_TITLES: readonly string[] = [
+  'Plan the feature',
+  'Audit the plan',
+  'Build the feature',
+  'Review the implementation',
+  'Security review',
+  'Host verification',
+]
 
 type Agent = ReturnType<WebScaffold['ctx']['agents']['list']>[number]
 interface DiorCoreReader {
@@ -182,15 +206,15 @@ async function appendController(scaffold: WebScaffold, agent: Agent, run: DiorCo
   await scaffold.ctx.sessions.flush(agent.session)
 }
 
-function nextPhase(
+function nextNode(
   view: DiorControllerView,
-  phaseId: DiorPhaseId,
-  update: Partial<DiorControllerSnapshot['phases'][number]>,
+  nodeId: DiorNodeId,
+  update: Partial<DiorControllerSnapshot['nodes'][number]>,
 ): DiorControllerSnapshot {
   return {
     ...snapshotOf(view),
     revision: view.revision + 1,
-    phases: view.phases.map(phase => phase.id === phaseId ? { ...phase, ...update } : phase),
+    nodes: view.nodes.map(node => node.id === nodeId ? { ...node, ...update } : node),
   }
 }
 
@@ -201,25 +225,47 @@ async function completeTeamTask(scaffold: WebScaffold, agent: Agent, taskId: Tea
   await scaffold.ctx.agentTeams.updateTask(agent, { taskId, expectedRevision: claimed.revision, action: 'complete' })
 }
 
-async function seedCompletedPhase(scaffold: WebScaffold, agent: Agent, phaseId: DiorPhaseId): Promise<void> {
+/**
+ * Drive one node to `completed` on the durable control stream, the way a real
+ * run would leave it, so the node downstream of it becomes ready.
+ *
+ * `attempts` is an append-only chain rather than a counter, so the seed appends
+ * one attempt carrying this node's run ids and then settles it — the trace view
+ * reads those ids back, which is what the reload assertion later checks.
+ */
+async function seedCompletedNode(scaffold: WebScaffold, agent: Agent, nodeId: DiorNodeId): Promise<void> {
   const current = requireControllerView(scaffold, agent)
-  const phase = current.phases.find(item => item.id === phaseId)
-  if (phase === undefined) throw new Error(`missing Dior phase ${phaseId}`)
-  await appendController(scaffold, agent, nextPhase(current, phaseId, {
+  const node = current.nodes.find(item => item.id === nodeId)
+  if (node === undefined) throw new Error(`missing Dior node ${nodeId}`)
+  const attemptId = `seed-${nodeId}` as NonNullable<typeof node.currentAttemptId>
+  const attempt: DiorControllerSnapshot['nodes'][number]['attempts'][number] = {
+    id: DiorAttemptId(`seed-${nodeId}`),
+    nodeId,
+    ordinal: node.attempts.length + 1,
     status: 'running',
-    attempts: phase.attempts + 1,
-    currentAttemptId: `seed-${phaseId}` as NonNullable<typeof phase.currentAttemptId>,
-    phaseRunId: `seed-phase-run-${phaseId}`,
-    leaderRunId: `seed-leader-${phaseId}`,
-    workflowRunId: `seed-workflow-${phaseId}`,
-    summary: `${phaseId} setup started`,
+    supersedes: null,
+    rejectionFeedback: null,
+    nodeRunId: `seed-node-run-${nodeId}`,
+    leaderRunId: `seed-leader-${nodeId}`,
+    workflowRunId: `seed-workflow-${nodeId}`,
+  }
+  await appendController(scaffold, agent, nextNode(current, nodeId, {
+    status: 'running',
+    attempts: [...node.attempts, attempt],
+    currentAttemptId: attemptId,
+    summary: `${nodeId} setup started`,
   }))
-  await completeTeamTask(scaffold, agent, phase.taskId)
+  await completeTeamTask(scaffold, agent, node.taskId)
   const running = requireControllerView(scaffold, agent)
-  await appendController(scaffold, agent, nextPhase(running, phaseId, {
+  const settledAttempts = (running.nodes.find(item => item.id === nodeId)?.attempts ?? [])
+    .map(entry => entry.id === attempt.id
+      ? { ...entry, status: 'completed' as const, decision: 'pass' as const }
+      : entry)
+  await appendController(scaffold, agent, nextNode(running, nodeId, {
     status: 'completed',
     decision: 'pass',
-    summary: `${phaseId} setup passed`,
+    attempts: settledAttempts,
+    summary: `${nodeId} setup passed`,
   }))
 }
 
@@ -269,17 +315,50 @@ async function openDiorTab(page: Page): Promise<void> {
   await page.getByRole('main', { name: 'Dior-agent workspace' }).waitFor({ timeout: 15_000 })
 }
 
+/**
+ * Assert the board's dynamic shape: lanes keyed by node *state* rather than by
+ * a fixed phase list, and one card per GraphSpec node titled with the graph's
+ * own data. A freshly provisioned run has every node pending, so `Pending`
+ * holds the whole node set and the other lanes are empty — which is what makes
+ * the lanes membership-driven rather than positional (AC-007).
+ */
 async function expectBoardShape(page: Page): Promise<void> {
-  const board = page.getByRole('region', { name: 'Dior-agent workspace' }).first()
+  const board = page.getByRole('region', { name: 'Node board' }).first()
   await board.waitFor({ timeout: 15_000 })
-  for (const column of ['Inbox', 'Planning', 'Executing', 'Review', 'Blocked', 'Done']) {
-    await expect.poll(() => board.getByRole('region', { name: column, exact: true }).count(), { timeout: 10_000 }).toBe(1)
+  for (const lane of ['Pending', 'Ready', 'Running', 'Paused', 'Completed']) {
+    await expect.poll(() => board.getByRole('region', { name: lane, exact: true }).count(), { timeout: 10_000 }).toBe(1)
   }
-  for (const phase of ['Plan', 'PlanAudit', 'Execute', 'Review', 'HostVerify']) {
-    // level: 3 targets the phase card's own <h3> (DiorKanban.tsx), not the
-    // <h2> column header — 'Review' names both a phase and a column.
-    await board.getByRole('heading', { name: phase, exact: true, level: 3 }).waitFor({ timeout: 10_000 })
+  for (const title of NODE_TITLES) {
+    // level: 3 targets the node card's own <h3> (DiorKanban.tsx), not the
+    // <h2> lane header.
+    await board.getByRole('heading', { name: title, exact: true, level: 3 }).waitFor({ timeout: 10_000 })
   }
+}
+
+/**
+ * Assert the DAG view renders the graph and its dependency edges. Each edge
+ * carries an accessible `<title>` naming both endpoints, so the assertion reads
+ * the real edge set rather than counting drawn lines (AC-007).
+ */
+async function expectGraphShape(page: Page): Promise<void> {
+  const graph = page.getByRole('region', { name: 'Dior-agent node dependency graph' }).first()
+  await graph.waitFor({ timeout: 15_000 })
+  await graph.getByRole('heading', { name: 'Execution graph', exact: true }).waitFor({ timeout: 10_000 })
+  // `new-feature`'s five edges, including the fan-out where security-review and
+  // host-verify both depend on build-review.
+  for (const [from, to] of [
+    ['plan', 'plan-audit'],
+    ['plan-audit', 'build'],
+    ['build', 'build-review'],
+    ['build-review', 'security-review'],
+    ['build-review', 'host-verify'],
+  ]) {
+    await expect.poll(
+      () => graph.getByTitle(`${from} leads to ${to}`).count(),
+      { timeout: 10_000 },
+    ).toBeGreaterThan(0)
+  }
+  await graph.getByText('Execution frontier').waitFor({ timeout: 10_000 })
 }
 
 describe('Dior-agent profile overlay', () => {
@@ -301,6 +380,7 @@ describe.skipIf(MODE === 'record')('web e2e: Dior-agent HostVerify', () => {
   let agent: Agent
   let savedEnvironment: Record<string, string | undefined>
   let codexHome: string | undefined
+  let worktreeRoot: string | undefined
   // Durable seq of the seeded setup turn's `turn/end` (see openConversation);
   // scopes the "Dior opens no model turn" assertions to events at or after it.
   let dialogTurnEndSeq: number
@@ -308,8 +388,15 @@ describe.skipIf(MODE === 'record')('web e2e: Dior-agent HostVerify', () => {
   beforeAll(async () => {
     const gitPath = await resolveGitPath()
     codexHome = await mkdtemp(join(tmpdir(), 'dior-web-e2e-codex-'))
-    savedEnvironment = saveEnv(['DIOR_GIT_PATH', 'DIOR_CODEX_HOME', ...Object.keys(DIOR_ENV)])
-    Object.assign(process.env, DIOR_ENV, { DIOR_GIT_PATH: gitPath, DIOR_CODEX_HOME: codexHome })
+    // The worktree manager's `worktreeRoot` is `.required()`, so the profile
+    // refuses to load without it.
+    worktreeRoot = await mkdtemp(join(tmpdir(), 'dior-web-e2e-worktrees-'))
+    savedEnvironment = saveEnv(['DIOR_GIT_PATH', 'DIOR_CODEX_HOME', 'DIOR_WORKTREE_ROOT', ...Object.keys(DIOR_ENV)])
+    Object.assign(process.env, DIOR_ENV, {
+      DIOR_GIT_PATH: gitPath,
+      DIOR_CODEX_HOME: codexHome,
+      DIOR_WORKTREE_ROOT: worktreeRoot,
+    })
     scaffold = await launchWebScaffold({ extraOverlayPath: OVERLAY, extraInstallAnchors: INSTALL_ANCHORS })
     browser = await chromium.launch()
     page = await newEnglishPage(browser)
@@ -328,19 +415,28 @@ describe.skipIf(MODE === 'record')('web e2e: Dior-agent HostVerify', () => {
     await scaffold?.close()
     if (savedEnvironment !== undefined) restoreEnv(savedEnvironment)
     if (codexHome !== undefined) await rm(codexHome, { recursive: true, force: true })
+    if (worktreeRoot !== undefined) await rm(worktreeRoot, { recursive: true, force: true })
   })
 
-  it('creates a Dior run through the real slash command and renders five phases across six columns', async () => {
+  it('creates a Dior run through the real slash command and renders its graph across dynamic lanes', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-dior-agent-board'))
     const composer = page.locator('[data-composer-input][contenteditable="true"]').first()
     await composer.fill('/create-task')
     await composer.press('Enter')
     await expect.poll(() => composer.textContent()).toBe('/create-task ')
-    await composer.pressSequentially(OBJECTIVE)
+    // `--target-branch` is mandatory: Dior-agent never defaults to main or
+    // master, so the real command line the user types carries it.
+    await composer.pressSequentially(`${OBJECTIVE} --target-branch ${TARGET_BRANCH}`)
     await composer.press('Enter')
     await expect.poll(() => createTaskOutcome(agent.session.events)?.kind, { timeout: 15_000 }).toBe('success')
     const outcome = createTaskOutcome(agent.session.events)
-    expect(outcome?.text).toMatch(/^Dior-agent run dior-run-.* created \(status: (provisioning|ready)\)\.$/)
+    // The command names the workflow it selected and the reason it recorded.
+    expect(outcome?.text).toMatch(
+      /^Dior-agent run dior-run-.* created \(workflow: new-feature, reason: selected new-feature:.*, /u,
+    )
+    expect(outcome?.text).toMatch(
+      /nodes: 6, status: (provisioning|ready)\)\.$/u,
+    )
     await waitForDiorReady(scaffold, agent)
     assertNoModelOrTurnEvents(agent.session.events, dialogTurnEndSeq)
 
@@ -348,19 +444,23 @@ describe.skipIf(MODE === 'record')('web e2e: Dior-agent HostVerify', () => {
     await scaffold.ctx.diorController.configureVerification(agent, { expectedRevision: 0, verification })
     await openDiorTab(page)
     await expectBoardShape(page)
+    await expectGraphShape(page)
     expect(tripwire.pageErrors).toEqual([])
     expect(tripwire.warnings).toEqual([])
   }, 90_000)
 
   it('runs deterministic HostVerify from the browser and persists evidence, Goal completion, and trace reload', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-dior-agent-host-verify'))
-    for (const phase of SETUP_PHASES) await seedCompletedPhase(scaffold, agent, phase)
+    for (const node of SETUP_NODES) await seedCompletedNode(scaffold, agent, node)
     await page.getByRole('button', { name: 'Refresh', exact: true }).click()
-    await expect.poll(() => page.locator('article').filter({ hasText: 'HostVerify' }).getByText('Ready').count(), { timeout: 15_000 }).toBe(1)
-    await page.locator('article').filter({ hasText: 'HostVerify' }).getByRole('button', { name: 'Start', exact: true }).click()
+    // The HostVerify card is found by its GraphSpec title, which is the node's
+    // own data — the board renders titles as content, not locale keys.
+    const hostVerifyCard = page.locator('article').filter({ hasText: 'Host verification' })
+    await expect.poll(() => hostVerifyCard.getByText('Ready').count(), { timeout: 15_000 }).toBe(1)
+    await hostVerifyCard.getByRole('button', { name: 'Start', exact: true }).click()
     await expect.poll(() => {
       const view = scaffold.ctx.diorController.view(agent)
-      return view?.phases.find(phase => phase.id === 'host_verify')?.status
+      return view?.nodes.find(node => node.id === 'host-verify')?.status
     }, { timeout: 30_000 }).toBe('completed')
 
     await page.getByText('Host verification passed').waitFor({ timeout: 15_000 })
@@ -369,19 +469,28 @@ describe.skipIf(MODE === 'record')('web e2e: Dior-agent HostVerify', () => {
     await evidence.getByText('Artifact').waitFor()
     await evidence.getByText('Host', { exact: true }).waitFor()
     await expect.poll(() => evidence.getByText('Pass', { exact: true }).count(), { timeout: 10_000 }).toBe(3)
-    await page.getByRole('region', { name: 'Dior-agent calling trace' }).getByText('seed-workflow-review').waitFor()
+    await page.getByRole('region', { name: 'Dior-agent calling trace' }).getByText('seed-workflow-build-review').waitFor()
+
+    // HostVerify records its own receipt either way, so a passing gate leaves
+    // a `host_verify` receipt a reader can see (AC-016).
+    const receipts = page.getByRole('region', { name: 'Verification receipts' })
+    await receipts.getByText('HostVerify').waitFor({ timeout: 10_000 })
 
     const completed = requireControllerView(scaffold, agent)
     expect(completed.goalCompleted).toBe(true)
     expect(completed.goalCurrent?.phase).toBe('complete')
+    // The evidence names the node that produced it: HostVerify is one node kind
+    // the graph places, not a fixed fifth phase.
     expect(completed.hostEvidence).toEqual({
+      nodeId: 'host-verify',
       worktreePassed: true,
       artifactPassed: true,
       hostPassed: true,
       failureCodes: [],
     })
-    expect(completed.phases.map(phase => phase.id)).toEqual(PHASES)
-    expect(completed.phases.every(phase => phase.status === 'completed')).toBe(true)
+    expect(completed.nodes.map(node => node.id)).toEqual(NODES)
+    expect(completed.nodes.every(node => node.status === 'completed')).toBe(true)
+    expect(completed.receipts?.some(receipt => receipt.kind === 'host_verify' && receipt.passed)).toBe(true)
     assertNoModelOrTurnEvents(agent.session.events, dialogTurnEndSeq)
 
     await page.getByRole('button', { name: 'Refresh', exact: true }).click()
@@ -392,7 +501,7 @@ describe.skipIf(MODE === 'record')('web e2e: Dior-agent HostVerify', () => {
     acknowledgeReloadConnectionLoss(tripwire, warningStart)
     await openDiorTab(page)
     await page.getByText('Goal status: Complete').waitFor({ timeout: 15_000 })
-    await page.getByRole('region', { name: 'Dior-agent calling trace' }).getByText('seed-workflow-review').waitFor()
+    await page.getByRole('region', { name: 'Dior-agent calling trace' }).getByText('seed-workflow-build-review').waitFor()
     expect(tripwire.pageErrors).toEqual([])
     expect(tripwire.warnings).toEqual([])
   }, 120_000)

@@ -7,13 +7,13 @@ import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { TeamId, TeamTaskId } from '@deepseek-ai/dsh-experimental-agent-team'
 import type { CreateTeamTaskRequest, TeamTaskView } from '@deepseek-ai/dsh-experimental-agent-team'
+
 import DiorOrchestrationService, {
-  DIOR_PHASE_IDS,
   DiorRunId,
   foldDior,
-  type DiorProviderProfileInput,
   type DiorRunView,
 } from '../src/index.ts'
+import { diamondGraph, graph, linearGraph, node, profile } from './graph.ts'
 
 const contexts: Context[] = []
 
@@ -90,12 +90,15 @@ class FakeTeamService extends Service {
   }
 }
 
-function profile(): DiorProviderProfileInput {
-  return { providerName: 'deepseek', model: 'reasoner', reasoningEffort: 'medium' }
-}
-
-function profiles(): Record<(typeof DIOR_PHASE_IDS)[number], DiorProviderProfileInput> {
-  return Object.fromEntries(DIOR_PHASE_IDS.map(id => [id, profile()])) as Record<(typeof DIOR_PHASE_IDS)[number], DiorProviderProfileInput>
+/** The fields every valid start request carries besides its GraphSpec. */
+function request(overrides: Record<string, unknown> = {}): never {
+  return {
+    objective: 'ship Dior',
+    graphSpec: linearGraph(),
+    repository: 'github.com/deepseek-ai/deepseek-harness',
+    targetBranch: 'feature/dior-agent',
+    ...overrides,
+  } as never
 }
 
 function stubAgent(session: Session): Agent {
@@ -165,24 +168,74 @@ function currentView(ctx: Context, agent: Agent): DiorRunView {
   return view
 }
 
+/** Map every materialized node id to the subjects of the tasks blocking it. */
+function blockerSubjects(ctx: Context, agent: Agent, run: DiorRunView): Record<string, string[]> {
+  const tasks = new Map(ctx.agentTeams.listTasks(agent).map(task => [task.id, task] as const))
+  const entries = run.nodes.map((entry) => {
+    const task = tasks.get(entry.taskId as never)
+    if (task === undefined) throw new Error(`node ${entry.nodeId} has no task`)
+    return [entry.nodeId, task.blockedBy.map(id => tasks.get(id)?.description ?? id).sort()] as const
+  })
+  return Object.fromEntries(entries)
+}
+
 describe('Dior orchestration', () => {
   it('rejects invalid input before mutating the session or creating tasks', async () => {
     const { ctx, agent, session } = await setup()
     const before = structuredClone(session.events)
-    await expect(ctx.diorOrchestration.start(agent, { objective: ' ', profiles: profiles() }))
+    await expect(ctx.diorOrchestration.start(agent, request({ objective: ' ' })))
       .rejects.toMatchObject({ code: 'DIOR_INVALID_OBJECTIVE' })
-    await expect(ctx.diorOrchestration.start(agent, { objective: 'ship', profiles: {} as never }))
-      .rejects.toMatchObject({ code: 'DIOR_INVALID_PROFILE' })
+    await expect(ctx.diorOrchestration.start(agent, request({ repository: '' })))
+      .rejects.toMatchObject({ code: 'DIOR_INVALID_REPOSITORY' })
+    await expect(ctx.diorOrchestration.start(agent, request({ targetBranch: 42 })))
+      .rejects.toMatchObject({ code: 'DIOR_INVALID_REPOSITORY' })
     expect(session.events).toEqual(before)
     expect(FakeTeamService.calls).toBe(0)
   })
 
-  it('rejects direct configuration and every profile-boundary failure before intent', async () => {
+  it('creates zero Goal and zero tasks for every invalid GraphSpec', async () => {
+    const { ctx, agent, session } = await setup()
+    const invalidGraphs: unknown[] = [
+      undefined,
+      null,
+      'not a graph',
+      { ...linearGraph(), version: 2 },
+      { ...linearGraph(), nodes: [] },
+      // A cycle: parseGraphSpec rejects it, so nothing is materialized.
+      graph([
+        node({ id: 'a' as never, kind: 'plan', dependsOn: ['b'] as never }),
+        node({ id: 'b' as never, kind: 'review', dependsOn: ['a'] as never }),
+      ]),
+      // A dependency naming no node in the spec.
+      graph([node({ id: 'a' as never, kind: 'plan', dependsOn: ['ghost'] as never })]),
+      // A duplicate node id.
+      graph([node({ id: 'a' as never, kind: 'plan' }), node({ id: 'a' as never, kind: 'review' })]),
+      // A profileId resolving to no catalog entry.
+      graph([node({ id: 'a' as never, kind: 'plan', profileId: 'missing' })]),
+      // A mutating node with no downstream review at all.
+      graph([node({ id: 'a' as never, kind: 'execute', mutating: true })]),
+      // A mutating node reviewed only by a conditional node.
+      graph([
+        node({ id: 'a' as never, kind: 'execute', mutating: true }),
+        node({ id: 'b' as never, kind: 'review', dependsOn: ['a'] as never, conditional: true }),
+      ]),
+    ]
+    for (const graphSpec of invalidGraphs) {
+      await expect(ctx.diorOrchestration.start(agent, request({ graphSpec })))
+        .rejects.toMatchObject({ code: 'DIOR_INVALID_GRAPH' })
+    }
+    expect(session.events).toEqual([])
+    expect(FakeTeamService.calls).toBe(0)
+    expect(ctx.goals.get(agent)).toBeUndefined()
+    expect(ctx.diorOrchestration.view(agent)).toBeUndefined()
+  })
+
+  it('rejects direct configuration and every request-boundary failure before intent', async () => {
     const invalidConfigValues: Array<Partial<ConstructorParameters<typeof DiorOrchestrationService>[1]>> = [
       { maxObjectiveLength: 0 },
       { maxObjectiveLength: 16_385 },
-      { maxProfileTextLength: 0 },
-      { maxProfileTextLength: 257 },
+      { maxRepositoryTextLength: 0 },
+      { maxRepositoryTextLength: 1_025 },
       { maxIdempotencyKeyLength: 0 },
       { maxIdempotencyKeyLength: 257 },
       { maxFailureMessageLength: 0 },
@@ -202,90 +255,40 @@ describe('Dior orchestration', () => {
 
     const { ctx, agent, session } = await setup()
     const candidates: unknown[] = [
-      { objective: 'x', profiles: null },
-      { objective: 'x', profiles: { ...profiles(), plan: null } },
-      { objective: 'x', profiles: { ...profiles(), plan: { ...profile(), providerName: '' } } },
-      { objective: 'x', profiles: { ...profiles(), plan: { ...profile(), providerName: 'x'.repeat(257) } } },
-      { objective: 'x', profiles: { ...profiles(), plan: { ...profile(), unknown: true } } },
-      { objective: 'x', profiles: { ...profiles(), plan: { ...profile(), model: 1 } } },
-      { objective: 'x', profiles: { ...profiles(), plan: { ...profile(), reasoningEffort: ' ' } } },
-      { objective: 'x', profiles: { ...profiles(), plan: { ...profile(), bounds: null } } },
-      { objective: 'x', profiles: { ...profiles(), plan: { ...profile(), bounds: {} } } },
-      { objective: 'x', profiles: { ...profiles(), plan: { ...profile(), bounds: { unknown: 1 } } } },
-      { objective: 'x', profiles: { ...profiles(), plan: { ...profile(), bounds: { maxTurns: 0 } } } },
-      { objective: 'x', profiles: { ...profiles(), plan: { ...profile(), bounds: { maxTokens: 1.5 } } } },
-      { objective: 'x', profiles: { ...profiles(), plan: { ...profile(), bounds: { timeoutMs: Number.MAX_SAFE_INTEGER + 1 } } } },
-      { objective: 'x', profiles: { ...profiles(), plan: { ...profile(), approvalPolicy: 'unknown' } } },
-      { objective: 'x', profiles: profiles(), idempotencyKey: '' },
-      { objective: 'x', profiles: profiles(), idempotencyKey: 'x'.repeat(257) },
-      { objective: 'x', profiles: profiles(), signal: {} },
+      null,
+      request({ objective: 1 }),
+      request({ repository: '   ' }),
+      request({ repository: 'x'.repeat(1_025) }),
+      request({ targetBranch: 'x'.repeat(1_025) }),
+      request({ graphSpec: { ...linearGraph(), profiles: { default: { ...profile(), provider: 'unsupported' } } } }),
+      request({ idempotencyKey: '' }),
+      request({ idempotencyKey: 'x'.repeat(257) }),
+      request({ signal: {} }),
     ]
     for (const candidate of candidates) {
       await expect(ctx.diorOrchestration.start(agent, candidate as never)).rejects.toBeInstanceOf(Error)
     }
-    const unknownField = profiles()
-    unknownField.plan = { ...profile(), unknownField: true } as never
-    await expect(ctx.diorOrchestration.start(agent, { objective: 'x', profiles: unknownField }))
-      .rejects.toMatchObject({ code: 'DIOR_INVALID_PROFILE' })
     expect(session.events).toEqual([])
   })
 
-  it('validates every input and deployment bound before the intent effect', async () => {
-    const { ctx, agent, session } = await setup({ config: { maxObjectiveLength: 4, maxIdempotencyKeyLength: 4 } })
-    const invalid: unknown[] = [
-      null,
-      { objective: 1, profiles: profiles() },
-      { objective: 'okay', profiles: null },
-      { objective: 'okay', profiles: { ...profiles(), extra: profile() } },
-      { objective: 'okay', profiles: { ...profiles(), plan: null } },
-      { objective: 'okay', profiles: { ...profiles(), plan: { ...profile(), providerName: '' } } },
-      { objective: 'okay', profiles: { ...profiles(), plan: { ...profile(), model: 1 } } },
-      { objective: 'okay', profiles: { ...profiles(), plan: { ...profile(), reasoningEffort: ' ' } } },
-      { objective: 'okay', profiles: { ...profiles(), plan: { ...profile(), bounds: null } } },
-      { objective: 'okay', profiles: { ...profiles(), plan: { ...profile(), bounds: {} } } },
-      { objective: 'okay', profiles: { ...profiles(), plan: { ...profile(), bounds: { unknown: 1 } } } },
-      { objective: 'okay', profiles: { ...profiles(), plan: { ...profile(), bounds: { maxTurns: 0 } } } },
-      { objective: 'okay', profiles: { ...profiles(), plan: { ...profile(), bounds: { maxTokens: 1.5 } } } },
-      { objective: 'okay', profiles: { ...profiles(), plan: { ...profile(), bounds: { timeoutMs: Number.MAX_SAFE_INTEGER + 1 } } } },
-      { objective: 'okay', profiles: { ...profiles(), plan: { ...profile(), approvalPolicy: 'unknown' } } },
-      { objective: 'okay', profiles: profiles(), idempotencyKey: '' },
-      { objective: 'okay', profiles: profiles(), idempotencyKey: '12345' },
-      { objective: 'okay', profiles: profiles(), signal: {} },
-    ]
-    for (const request of invalid) {
-      await expect(ctx.diorOrchestration.start(agent, request as never)).rejects.toBeInstanceOf(Error)
-    }
-    expect(session.events).toEqual([])
-    expect(FakeTeamService.calls).toBe(0)
-
-    for (const field of ['maxObjectiveLength', 'maxProfileTextLength', 'maxIdempotencyKeyLength', 'maxFailureMessageLength', 'disposalTimeoutMs'] as const) {
-      const broken = new Context()
-      await broken.plugin(AgentRegistry)
-      expect(() => new DiorOrchestrationService(broken, { [field]: 0 })).toThrow()
-      await broken.fiber.dispose()
-    }
-    const tooLarge = new Context()
-    await tooLarge.plugin(AgentRegistry)
-    expect(() => new DiorOrchestrationService(tooLarge, { maxObjectiveLength: 16_385 })).toThrow()
-    await tooLarge.fiber.dispose()
-  })
-
-  it('records the intent before Goal/Team effects and creates a bounded linear graph', async () => {
+  it('records the intent before Goal/Team effects and materializes the declared graph', async () => {
     const { ctx, agent, session, getFlushCount } = await setup()
     const seen: string[] = []
     ctx.on('session/event', (_session, event) => { seen.push(event.type) })
-    const input = profiles()
-    input.plan = { ...profile(), bounds: { timeoutMs: 3 }, approvalPolicy: 'manual' }
-    const run = await ctx.diorOrchestration.start(agent, {
-      objective: '  ship Dior  ', profiles: input, idempotencyKey: '  run-1  ',
-    })
+    const run = await ctx.diorOrchestration.start(agent, request({
+      objective: '  ship Dior  ', idempotencyKey: '  run-1  ',
+    }))
     expect(run.status).toBe('ready')
     expect(run.objective).toBe('ship Dior')
     expect(run.idempotencyKey).toBe('run-1')
+    expect(run.repository).toBe('github.com/deepseek-ai/deepseek-harness')
+    expect(run.targetBranch).toBe('feature/dior-agent')
+    expect(run.worktree).toBeUndefined()
+    expect(run.graphSpec.workflowDefinitionId).toBe('fixture')
     expect(run.goal).toEqual({ id: run.goal?.id, initialRevision: 1 })
     expect(ctx.goals.get(agent)?.objective).toBe(`Dior-agent run ${run.id}`)
-    expect(run.phases).toEqual(DIOR_PHASE_IDS.map((id, index) => ({ id, taskId: `task-${index + 1}` })))
-    expect(run.profiles.plan).toEqual(input.plan)
+    expect(run.nodes.map(entry => entry.nodeId)).toEqual(['plan', 'audit', 'execute', 'review', 'verify'])
+    expect(run.nodes.every(entry => entry.taskId !== undefined)).toBe(true)
     expect(run.taskCurrent).toHaveLength(5)
     expect(seen[0]).toBe('dior/run')
     expect(seen.indexOf('goal/change')).toBeGreaterThan(0)
@@ -298,17 +301,54 @@ describe('Dior orchestration', () => {
       event.type !== 'team/task' || !event.data.task.description.includes('ship Dior'))).toBe(true)
   })
 
-  it('snapshots a profile with a maxTurns-only bound', async () => {
+  it('materializes a parallel DAG with exact per-node blockedBy sets', async () => {
     const { ctx, agent } = await setup()
-    const input = profiles()
-    input.plan = { ...profile(), bounds: { maxTurns: 2 } }
-    const run = await ctx.diorOrchestration.start(agent, { objective: 'bounded', profiles: input })
-    expect(run.profiles.plan.bounds).toEqual({ maxTurns: 2 })
+    const run = await ctx.diorOrchestration.start(agent, request({ graphSpec: diamondGraph() }))
+    expect(run.status).toBe('ready')
+    const ids: string[] = run.nodes.map(entry => entry.nodeId)
+    // `plan` precedes both branches, and `synthesis` follows both.
+    expect(ids[0]).toBe('plan')
+    expect(ids.indexOf('synthesis')).toBeGreaterThan(ids.indexOf('left'))
+    expect(ids.indexOf('synthesis')).toBeGreaterThan(ids.indexOf('right'))
+    expect(ids.indexOf('review')).toBe(4)
+
+    const blockers = blockerSubjects(ctx, agent, run)
+    const marker = (nodeId: string): string => `Dior-agent node ${nodeId} for ${run.id}`
+    expect(blockers).toEqual({
+      plan: [],
+      left: [marker('plan')],
+      right: [marker('plan')],
+      synthesis: [marker('left'), marker('right')].sort(),
+      review: [marker('synthesis')],
+    })
+
+    // The two branches are siblings, not a chain: neither blocks the other.
+    const tasks = ctx.agentTeams.listTasks(agent)
+    const left = tasks.find(task => task.description === marker('left'))
+    const right = tasks.find(task => task.description === marker('right'))
+    expect(left?.blockedBy).not.toContain(right?.id)
+    expect(right?.blockedBy).not.toContain(left?.id)
+  })
+
+  it('leaves every zero-dependency node ready to claim with no approval gate', async () => {
+    const { ctx, agent } = await setup()
+    const twoRoots = graph([
+      node({ id: 'plan-a' as never, kind: 'plan' }),
+      node({ id: 'plan-b' as never, kind: 'research' }),
+      node({ id: 'execute' as never, kind: 'execute', dependsOn: ['plan-a', 'plan-b'] as never, mutating: true }),
+      node({ id: 'review' as never, kind: 'review', dependsOn: ['execute'] as never }),
+    ])
+    const run = await ctx.diorOrchestration.start(agent, request({ graphSpec: twoRoots }))
+    expect(run.status).toBe('ready')
+    const readyByNode = Object.fromEntries(run.nodes.map((entry, index) =>
+      [entry.nodeId as string, run.taskCurrent[index]?.ready]))
+    expect(readyByNode).toEqual({ 'plan-a': true, 'plan-b': true, execute: false, review: false })
+    expect(run.taskCurrent.every(task => task.status === 'pending')).toBe(true)
   })
 
   it('returns deleted Team task tombstones in the joined view', async () => {
     const { ctx, agent, session } = await setup()
-    const run = await ctx.diorOrchestration.start(agent, { objective: 'deleted', profiles: profiles() })
+    const run = await ctx.diorOrchestration.start(agent, request())
     const task = session.events.find(event => event.type === 'team/task')
     if (task === undefined || task.type !== 'team/task') throw new Error('expected Team task')
     session.append('team/task', {
@@ -316,23 +356,23 @@ describe('Dior orchestration', () => {
       teamId: TeamId(agent.id),
       task: { ...task.data.task, revision: 2, status: 'deleted' },
     })
-    expect(ctx.diorOrchestration.view(agent)?.taskCurrent.find(item => item.id === run.phases[0]?.taskId)?.status)
+    expect(ctx.diorOrchestration.view(agent)?.taskCurrent.find(item => item.id === run.nodes[0]?.taskId)?.status)
       .toBe('deleted')
   })
 
   it('rejects duplicate start and requires explicit CAS resume for recoverable runs', async () => {
     const { ctx, agent, session } = await setup({ failAt: 3 })
-    await expect(ctx.diorOrchestration.start(agent, { objective: 'once', profiles: profiles() }))
+    await expect(ctx.diorOrchestration.start(agent, request({ objective: 'once' })))
       .rejects.toMatchObject({ code: 'DIOR_PROVISIONING_FAILED' })
     const failed = currentView(ctx, agent)
     const before = structuredClone(session.events)
-    await expect(ctx.diorOrchestration.start(agent, { objective: 'once', profiles: profiles() }))
+    await expect(ctx.diorOrchestration.start(agent, request({ objective: 'once' })))
       .rejects.toMatchObject({ code: 'DIOR_RESUME_REQUIRED' })
     expect(session.events).toEqual(before)
     FakeTeamService.failAt = 0
     const resumed = await ctx.diorOrchestration.resume(agent, { ref: { id: failed.id, revision: failed.revision } })
     expect(resumed.status).toBe('ready')
-    expect(resumed.phases.map(phase => phase.taskId)).toEqual([
+    expect(resumed.nodes.map(entry => entry.taskId)).toEqual([
       'task-1', 'task-2', 'task-3', 'task-4', 'task-5',
     ])
     expect(session.events.filter(event => event.type === 'team/task')).toHaveLength(5)
@@ -340,10 +380,39 @@ describe('Dior orchestration', () => {
       .rejects.toMatchObject({ code: 'DIOR_STALE_REVISION' })
   })
 
+  it('resumes an interrupted parallel materialization without duplicating tasks', async () => {
+    const { ctx, agent, session } = await setup({ failAt: 3 })
+    await expect(ctx.diorOrchestration.start(agent, request({ graphSpec: diamondGraph() })))
+      .rejects.toMatchObject({ code: 'DIOR_PROVISIONING_FAILED' })
+    const failed = currentView(ctx, agent)
+    const committedBefore = failed.nodes.filter(entry => entry.taskId !== undefined)
+    expect(committedBefore).toHaveLength(2)
+    expect(session.events.filter(event => event.type === 'team/task')).toHaveLength(2)
+
+    FakeTeamService.failAt = 0
+    const resumed = await ctx.diorOrchestration.resume(agent, { ref: { id: failed.id, revision: failed.revision } })
+    expect(resumed.status).toBe('ready')
+    // Every task committed before the interruption is reused, not recreated.
+    for (const prior of committedBefore) {
+      expect(resumed.nodes.find(entry => entry.nodeId === prior.nodeId)?.taskId).toBe(prior.taskId)
+    }
+    expect(session.events.filter(event => event.type === 'team/task')).toHaveLength(5)
+    expect(ctx.agentTeams.listTasks(agent)).toHaveLength(5)
+    // The recovered graph keeps the same blockedBy sets a clean run produces.
+    const marker = (nodeId: string): string => `Dior-agent node ${nodeId} for ${resumed.id}`
+    expect(blockerSubjects(ctx, agent, resumed)).toEqual({
+      plan: [],
+      left: [marker('plan')],
+      right: [marker('plan')],
+      synthesis: [marker('left'), marker('right')].sort(),
+      review: [marker('synthesis')],
+    })
+  })
+
   it('does not adopt a pre-existing Goal with the same user objective', async () => {
     const { ctx, agent } = await setup()
     const existing = ctx.goals.create(agent, { objective: 'same objective' })
-    await expect(ctx.diorOrchestration.start(agent, { objective: 'same objective', profiles: profiles() }))
+    await expect(ctx.diorOrchestration.start(agent, request({ objective: 'same objective' })))
       .rejects.toMatchObject({ code: 'DIOR_PROVISIONING_FAILED' })
     const failed = currentView(ctx, agent)
     expect(failed.goal).toBeUndefined()
@@ -354,7 +423,7 @@ describe('Dior orchestration', () => {
 
   it('recovers an owner mutation committed before the Dior checkpoint', async () => {
     const { ctx, agent, session } = await setup({ failAfterAppendAt: 1 })
-    await expect(ctx.diorOrchestration.start(agent, { objective: 'crash', profiles: profiles() }))
+    await expect(ctx.diorOrchestration.start(agent, request({ objective: 'crash' })))
       .rejects.toMatchObject({ code: 'DIOR_PROVISIONING_FAILED' })
     const failed = currentView(ctx, agent)
     FakeTeamService.failAfterAppendAt = 0
@@ -365,7 +434,7 @@ describe('Dior orchestration', () => {
 
   it('does not recreate an uncheckpointed task after its authoritative tombstone', async () => {
     const { ctx, agent, session } = await setup({ failAfterAppendAt: 1 })
-    await expect(ctx.diorOrchestration.start(agent, { objective: 'deleted gap', profiles: profiles() }))
+    await expect(ctx.diorOrchestration.start(agent, request({ objective: 'deleted gap' })))
       .rejects.toMatchObject({ code: 'DIOR_PROVISIONING_FAILED' })
     const failed = currentView(ctx, agent)
     const taskEvent = session.events.find(event => event.type === 'team/task')
@@ -386,17 +455,17 @@ describe('Dior orchestration', () => {
     const before = structuredClone(session.events)
     const preAborted = new AbortController()
     preAborted.abort()
-    await expect(ctx.diorOrchestration.start(agent, {
-      objective: 'cancelled', profiles: profiles(), signal: preAborted.signal,
-    })).rejects.toMatchObject({ code: 'DIOR_ABORTED' })
+    await expect(ctx.diorOrchestration.start(agent, request({
+      objective: 'cancelled', signal: preAborted.signal,
+    }))).rejects.toMatchObject({ code: 'DIOR_ABORTED' })
     expect(session.events).toEqual(before)
 
     const gate = Promise.withResolvers<undefined>()
     FakeTeamService.gate = gate.promise
     const controller = new AbortController()
-    const pending = ctx.diorOrchestration.start(agent, {
-      objective: 'interrupt', profiles: profiles(), signal: controller.signal,
-    })
+    const pending = ctx.diorOrchestration.start(agent, request({
+      objective: 'interrupt', signal: controller.signal,
+    }))
     await vi.waitFor(() => { expect(FakeTeamService.calls).toBe(1) })
     controller.abort()
     gate.resolve(undefined)
@@ -406,18 +475,18 @@ describe('Dior orchestration', () => {
 
   it('treats flush false or throw as non-success and leaves a recoverable state', async () => {
     const noDurability = await setup({ flush: 'false' })
-    await expect(noDurability.ctx.diorOrchestration.start(noDurability.agent, {
-      objective: 'no durability', profiles: profiles(),
-    })).rejects.toMatchObject({ code: 'DIOR_DURABILITY_UNAVAILABLE' })
+    await expect(noDurability.ctx.diorOrchestration.start(noDurability.agent, request({
+      objective: 'no durability',
+    }))).rejects.toMatchObject({ code: 'DIOR_DURABILITY_UNAVAILABLE' })
     expect(noDurability.ctx.diorOrchestration.view(noDurability.agent)?.status).toBe('failed')
     expect(FakeTeamService.calls).toBe(0)
     await noDurability.ctx.fiber.dispose()
     contexts.splice(contexts.indexOf(noDurability.ctx), 1)
 
     const finalFalse = await setup({ flushFailureAt: 8 })
-    await expect(finalFalse.ctx.diorOrchestration.start(finalFalse.agent, {
-      objective: 'final false', profiles: profiles(),
-    })).rejects.toMatchObject({ code: 'DIOR_PROVISIONING_FAILED' })
+    await expect(finalFalse.ctx.diorOrchestration.start(finalFalse.agent, request({
+      objective: 'final false',
+    }))).rejects.toMatchObject({ code: 'DIOR_PROVISIONING_FAILED' })
     expect(finalFalse.ctx.diorOrchestration.view(finalFalse.agent)?.status).toBe('failed')
   })
 
@@ -428,18 +497,18 @@ describe('Dior orchestration', () => {
       controller.abort()
       throw new Error('flush interrupted')
     })
-    await expect(ctx.diorOrchestration.start(agent, {
-      objective: 'interrupt flush', profiles: profiles(), signal: controller.signal,
-    })).rejects.toMatchObject({ code: 'DIOR_ABORTED' })
+    await expect(ctx.diorOrchestration.start(agent, request({
+      objective: 'interrupt flush', signal: controller.signal,
+    }))).rejects.toMatchObject({ code: 'DIOR_ABORTED' })
     expect(ctx.diorOrchestration.view(agent)?.status).toBe('interrupted')
   })
 
   it('accepts the exact objective boundary without putting it in Team descriptions', async () => {
     const { ctx, agent } = await setup({ config: { maxObjectiveLength: 4 } })
-    await expect(ctx.diorOrchestration.start(agent, { objective: '1234', profiles: profiles() }))
+    await expect(ctx.diorOrchestration.start(agent, request({ objective: '1234' })))
       .resolves.toMatchObject({ objective: '1234', status: 'ready' })
     const tooLong = await setup({ config: { maxObjectiveLength: 1 } })
-    await expect(tooLong.ctx.diorOrchestration.start(tooLong.agent, { objective: '12', profiles: profiles() }))
+    await expect(tooLong.ctx.diorOrchestration.start(tooLong.agent, request({ objective: '12' })))
       .rejects.toMatchObject({ code: 'DIOR_INVALID_OBJECTIVE' })
   })
 
@@ -447,8 +516,9 @@ describe('Dior orchestration', () => {
     const { ctx, agent, session } = await setup()
     const intent = {
       id: 'recovery-run', revision: 1, rootSessionId: agent.id, objective: 'recovery',
-      idempotencyKey: 'recovery', status: 'provisioning', phases: DIOR_PHASE_IDS.map(id => ({ id })),
-      profiles: profiles(),
+      idempotencyKey: 'recovery', status: 'provisioning', graphSpec: linearGraph(),
+      nodes: linearGraph().nodes.map(entry => ({ nodeId: entry.id })),
+      repository: 'repo', targetBranch: 'main',
     }
     session.append('dior/run', { version: 1, run: intent as never })
     ctx.goals.create(agent, { objective: 'Dior-agent run recovery-run' })
@@ -462,7 +532,9 @@ describe('Dior orchestration', () => {
     const foreign = Session.create(SessionId('foreign'))
     const current = {
       id: 'foreign-run', revision: 1, rootSessionId: foreign.id, objective: 'x', idempotencyKey: 'x',
-      status: 'provisioning', phases: DIOR_PHASE_IDS.map(id => ({ id })), profiles: profiles(),
+      status: 'provisioning', graphSpec: linearGraph(),
+      nodes: linearGraph().nodes.map(entry => ({ nodeId: entry.id })),
+      repository: 'repo', targetBranch: 'main',
     }
     session.append('dior/run', { version: 1, run: current as never })
     const state = ctx.sessionProjections.stateOf(session, 'dior')
@@ -473,7 +545,7 @@ describe('Dior orchestration', () => {
 
   it('drives the optional projection with a local full run snapshot', async () => {
     const { ctx, agent, session } = await setup({ withProjection: true })
-    await ctx.diorOrchestration.start(agent, { objective: 'projected', profiles: profiles() })
+    await ctx.diorOrchestration.start(agent, request({ objective: 'projected' }))
     expect(ctx.sessionProjections.snapshot(session, ['dior']).values.dior?.run?.objective).toBe('projected')
   })
 
@@ -484,14 +556,15 @@ describe('Dior orchestration', () => {
     const session = Session.create(SessionId('dior-missing-deps'))
     const agent = stubAgent(session)
     ctx.agents.register(agent)
-    await expect(ctx.diorOrchestration.start(agent, { objective: 'missing', profiles: profiles() }))
+    await expect(ctx.diorOrchestration.start(agent, request({ objective: 'missing' })))
       .rejects.toMatchObject({ code: 'DIOR_NOT_READY' })
     session.append('dior/run', {
       version: 1,
       run: {
         id: 'missing-dependency-run', revision: 1, rootSessionId: session.id, objective: 'missing',
-        idempotencyKey: 'missing', status: 'provisioning', phases: DIOR_PHASE_IDS.map(id => ({ id })),
-        profiles: profiles(),
+        idempotencyKey: 'missing', status: 'provisioning', graphSpec: linearGraph(),
+        nodes: linearGraph().nodes.map(entry => ({ nodeId: entry.id })),
+        repository: 'repo', targetBranch: 'main',
       },
     } as never)
     expect(ctx.diorOrchestration.view(agent)?.taskCurrent).toEqual([])
@@ -499,7 +572,7 @@ describe('Dior orchestration', () => {
     await ctx.fiber.dispose()
 
     const mounted = await setup({ failAt: 1 })
-    await expect(mounted.ctx.diorOrchestration.start(mounted.agent, { objective: 'ambiguous', profiles: profiles() }))
+    await expect(mounted.ctx.diorOrchestration.start(mounted.agent, request({ objective: 'ambiguous' })))
       .rejects.toMatchObject({ code: 'DIOR_PROVISIONING_FAILED' })
     const failed = currentView(mounted.ctx, mounted.agent)
     for (const id of ['task-1', 'task-2']) {
@@ -507,7 +580,8 @@ describe('Dior orchestration', () => {
         version: 1,
         teamId: TeamId(mounted.agent.id),
         task: {
-          id: TeamTaskId(id), revision: 99, subject: 'plan', description: `Dior-agent phase plan for ${failed.id}`,
+          id: TeamTaskId(id), revision: 99, subject: 'plan',
+          description: `Dior-agent node plan for ${failed.id}`,
           status: 'pending', blockedBy: [], writeScopes: [],
         },
       } as never)
@@ -524,29 +598,34 @@ describe('Dior orchestration', () => {
       teamId: TeamId(agent.id),
       task: {
         id: TeamTaskId('task-1'), revision: 1, subject: 'plan',
-        description: 'Dior-agent phase plan for other-run', status: 'pending', blockedBy: [], writeScopes: [],
+        description: 'Dior-agent node plan for other-run', status: 'pending', blockedBy: [], writeScopes: [],
       },
     } as never)
     session.append('dior/run', {
       version: 1,
       run: {
         id: 'owner-run', revision: 1, rootSessionId: session.id, objective: 'owner',
-        idempotencyKey: 'owner', status: 'provisioning', phases: [{ id: 'plan', taskId: 'task-1' }, ...DIOR_PHASE_IDS.slice(1).map(id => ({ id }))],
-        profiles: profiles(),
+        idempotencyKey: 'owner', status: 'provisioning', graphSpec: linearGraph(),
+        nodes: [
+          { nodeId: 'plan', taskId: 'task-1' },
+          ...linearGraph().nodes.slice(1).map(entry => ({ nodeId: entry.id })),
+        ],
+        repository: 'repo', targetBranch: 'main',
       },
     } as never)
     await expect(ctx.diorOrchestration.resume(agent, { ref: { id: DiorRunId('owner-run'), revision: 1 } }))
       .rejects.toMatchObject({ code: 'DIOR_PROVISIONING_FAILED' })
   })
 
-  it('fails closed when a matching task marker has the wrong predecessor', async () => {
+  it('fails closed when a matching node marker has the wrong dependencies', async () => {
     const { ctx, agent, session } = await setup()
     session.append('dior/run', {
       version: 1,
       run: {
-        id: 'bad-predecessor-run', revision: 1, rootSessionId: session.id, objective: 'bad predecessor',
-        idempotencyKey: 'bad-predecessor', status: 'provisioning', phases: DIOR_PHASE_IDS.map(id => ({ id })),
-        profiles: profiles(),
+        id: 'bad-blockers-run', revision: 1, rootSessionId: session.id, objective: 'bad blockers',
+        idempotencyKey: 'bad-blockers', status: 'provisioning', graphSpec: linearGraph(),
+        nodes: linearGraph().nodes.map(entry => ({ nodeId: entry.id })),
+        repository: 'repo', targetBranch: 'main',
       },
     } as never)
     session.append('team/task', {
@@ -554,18 +633,18 @@ describe('Dior orchestration', () => {
       teamId: TeamId(agent.id),
       task: {
         id: TeamTaskId('task-1'), revision: 1, subject: 'plan',
-        description: 'Dior-agent phase plan for bad-predecessor-run', status: 'pending',
+        description: 'Dior-agent node plan for bad-blockers-run', status: 'pending',
         blockedBy: [TeamTaskId('unexpected')], writeScopes: [],
       },
     } as never)
     await expect(ctx.diorOrchestration.resume(agent, {
-      ref: { id: DiorRunId('bad-predecessor-run'), revision: 1 },
+      ref: { id: DiorRunId('bad-blockers-run'), revision: 1 },
     })).rejects.toMatchObject({ code: 'DIOR_PROVISIONING_FAILED' })
   })
 
   it('reconstructs after HMR and uses the exact live Agent authority', async () => {
     const { ctx, agent, session, serviceFiber } = await setup()
-    const run = await ctx.diorOrchestration.start(agent, { objective: 'reload', profiles: profiles() })
+    const run = await ctx.diorOrchestration.start(agent, request({ objective: 'reload' }))
     const first = ctx.diorOrchestration
     await serviceFiber.dispose()
     expect(ctx.get('diorOrchestration')).toBeUndefined()
@@ -581,14 +660,14 @@ describe('Dior orchestration', () => {
     const first = ctx.diorOrchestration
     const gate = Promise.withResolvers<undefined>()
     FakeTeamService.gate = gate.promise
-    const pending = ctx.diorOrchestration.start(agent, { objective: 'dispose', profiles: profiles() })
+    const pending = ctx.diorOrchestration.start(agent, request({ objective: 'dispose' }))
     await vi.waitFor(() => { expect(FakeTeamService.calls).toBe(1) })
     const disposing = serviceFiber.dispose()
     gate.resolve(undefined)
     await disposing
     await expect(pending).rejects.toMatchObject({ code: 'DIOR_ABORTED' })
     expect(ctx.get('diorOrchestration')).toBeUndefined()
-    await expect(first.start(agent, { objective: 'disposed', profiles: profiles() }))
+    await expect(first.start(agent, request({ objective: 'disposed' })))
       .rejects.toMatchObject({ code: 'DIOR_DISPOSED' })
     const current = foldDior(agent.id, agent.session.events)
     if (current === undefined) throw new Error('expected interrupted run')
@@ -600,7 +679,7 @@ describe('Dior orchestration', () => {
     const { ctx, agent, serviceFiber } = await setup({ config: { disposalTimeoutMs: 10 } })
     const gate = Promise.withResolvers<undefined>()
     FakeTeamService.gate = gate.promise
-    const pending = ctx.diorOrchestration.start(agent, { objective: 'bounded dispose', profiles: profiles() })
+    const pending = ctx.diorOrchestration.start(agent, request({ objective: 'bounded dispose' }))
     await vi.waitFor(() => { expect(FakeTeamService.calls).toBe(1) })
     await serviceFiber.dispose()
     gate.resolve(undefined)
@@ -610,7 +689,7 @@ describe('Dior orchestration', () => {
 
   it('rejects resuming a ready run', async () => {
     const { ctx, agent } = await setup()
-    const run = await ctx.diorOrchestration.start(agent, { objective: 'ready', profiles: profiles() })
+    const run = await ctx.diorOrchestration.start(agent, request({ objective: 'ready' }))
     await expect(ctx.diorOrchestration.resume(agent, { ref: { id: run.id, revision: run.revision } }))
       .rejects.toMatchObject({ code: 'DIOR_ALREADY_EXISTS' })
   })
@@ -623,9 +702,9 @@ describe('Dior orchestration', () => {
       ok: false,
       error: { code: 'dior-rejected' },
     })
-    expect(await ctx.diorOrchestration.remoteStart(agent, { objective: 'remote', profiles: profiles() }))
+    expect(await ctx.diorOrchestration.remoteStart(agent, request({ objective: 'remote' })))
       .toMatchObject({ ok: true, value: { status: 'ready' } })
-    const duplicate = await ctx.diorOrchestration.remoteStart(agent, { objective: 'remote', profiles: profiles() })
+    const duplicate = await ctx.diorOrchestration.remoteStart(agent, request({ objective: 'remote' }))
     expect(duplicate).toMatchObject({ ok: false, error: { code: 'dior-rejected' } })
     expect(JSON.stringify(duplicate)).not.toContain('remote')
     const internals = ctx.diorOrchestration as unknown as {
@@ -639,7 +718,7 @@ describe('Dior orchestration', () => {
 
   it('maps resume failures and successes through Remote', async () => {
     const { ctx, agent } = await setup({ failAt: 1 })
-    await expect(ctx.diorOrchestration.start(agent, { objective: 'resume', profiles: profiles() }))
+    await expect(ctx.diorOrchestration.start(agent, request({ objective: 'resume' })))
       .rejects.toMatchObject({ code: 'DIOR_PROVISIONING_FAILED' })
     const failed = currentView(ctx, agent)
     const resumed = await ctx.diorOrchestration.remoteResume(agent, {
@@ -668,21 +747,23 @@ describe('Dior orchestration', () => {
       version: 1,
       run: {
         id: 'missing-goal-run', revision: 1, rootSessionId: session.id, objective: 'missing goal',
-        idempotencyKey: 'missing-goal', status: 'provisioning', phases: DIOR_PHASE_IDS.map(id => ({ id })),
-        profiles: profiles(),
+        idempotencyKey: 'missing-goal', status: 'provisioning', graphSpec: linearGraph(),
+        nodes: linearGraph().nodes.map(entry => ({ nodeId: entry.id })),
+        repository: 'repo', targetBranch: 'main',
       },
     } as never)
     session.append('team/task', {
       version: 1,
       teamId: TeamId(agent.id),
       task: {
-        id: TeamTaskId('task-1'), revision: 1, subject: 'plan', description: 'Dior-agent phase plan for missing-goal-run',
+        id: TeamTaskId('task-1'), revision: 1, subject: 'plan',
+        description: 'Dior-agent node plan for missing-goal-run',
         status: 'pending', blockedBy: [], writeScopes: [],
       },
     } as never)
     const resumed = await ctx.diorOrchestration.resume(agent, { ref: { id: DiorRunId('missing-goal-run'), revision: 1 } })
     expect(resumed.status).toBe('ready')
-    expect(resumed.phases[0]?.taskId).toBe('task-1')
+    expect(resumed.nodes[0]?.taskId).toBe('task-1')
   })
 
   it('bounds non-Error causes and contains a non-Error failure-flush rejection', async () => {
@@ -693,14 +774,14 @@ describe('Dior orchestration', () => {
       if (flushCount === 2) throw 'flush string failure'
       return true
     })
-    await expect(ctx.diorOrchestration.start(agent, { objective: 'bounded failure', profiles: profiles() }))
+    await expect(ctx.diorOrchestration.start(agent, request({ objective: 'bounded failure' })))
       .rejects.toMatchObject({ code: 'DIOR_PROVISIONING_FAILED' })
     expect(flushCount).toBeGreaterThanOrEqual(2)
   })
 
   it('keeps failure recording bounded for explicit non-Error causes', async () => {
     const { ctx, agent } = await setup({ failAt: 1, failValue: 'provider failed' })
-    await expect(ctx.diorOrchestration.start(agent, { objective: 'bounded failure', profiles: profiles() }))
+    await expect(ctx.diorOrchestration.start(agent, request({ objective: 'bounded failure' })))
       .rejects.toMatchObject({ code: 'DIOR_PROVISIONING_FAILED' })
     const run = currentView(ctx, agent)
     const internals = ctx.diorOrchestration as unknown as {

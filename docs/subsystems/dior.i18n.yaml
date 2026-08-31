@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write docs/subsystems/dior.md
-dior.md: 9d2ee656366b266121d42efd98e1c140becf3b35
-dior.zh.md: 486ad60dfd0678d5b5dc25d27d443305753d4014
+dior.md: 19e6880bf6fb4ec69816ba3d89ce9b43ae664ff6
+dior.zh.md: 47d223d4689687a363a32db998a105401d084e87

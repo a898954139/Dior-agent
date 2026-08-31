@@ -395,7 +395,25 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 'dior/control': DiorControllerChange
 ```
 
-来源：[`packages/experimental/dior-controller/src/types.ts:218`](../packages/experimental/dior-controller/src/types.ts)
+来源：[`packages/experimental/dior-controller/src/types.ts:361`](../packages/experimental/dior-controller/src/types.ts)
+
+<a id="diorgit--log-only"></a>
+
+#### `dior/git` — log-only
+
+```ts persistence-catalog
+/**
+ * Records one externally-visible Git mutation twice: once as the durable
+ * intent written before the gateway acts, and once as the outcome observed
+ * afterwards. The payload carries the recovery intent whose
+ * `idempotencyKey` a restart probes against, and the commit id, published
+ * ref, or pull request URL that was observed. Commit message prose, diff
+ * content, and command output are never copied into the log.
+ */
+'dior/git': DiorGitChange
+```
+
+来源：[`packages/experimental/dior-git-gateway/src/types.ts:421`](../packages/experimental/dior-git-gateway/src/types.ts)
 
 <a id="diormemorycandidate--log-only"></a>
 
@@ -409,7 +427,7 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 'dior/memory/candidate': DiorMemoryCandidateEvent
 ```
 
-来源：[`packages/experimental/dior-memory/src/types.ts:197`](../packages/experimental/dior-memory/src/types.ts)
+来源：[`packages/experimental/dior-memory/src/types.ts:203`](../packages/experimental/dior-memory/src/types.ts)
 
 <a id="diormemoryrecall--log-only"></a>
 
@@ -423,7 +441,7 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 'dior/memory/recall': DiorMemoryRecallEvent
 ```
 
-来源：[`packages/experimental/dior-memory/src/types.ts:192`](../packages/experimental/dior-memory/src/types.ts)
+来源：[`packages/experimental/dior-memory/src/types.ts:198`](../packages/experimental/dior-memory/src/types.ts)
 
 <a id="diornode-run--log-only"></a>
 
@@ -438,21 +456,38 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
  * the objective and result; workflow scripts, arguments, and result values
  * are never copied into the log.
  */
-'dior/node-run': DiorPhaseRunChange
+'dior/node-run': DiorNodeRunChange
 ```
 
-来源：[`packages/experimental/dior-phase-runner/src/types.ts:187`](../packages/experimental/dior-phase-runner/src/types.ts)
+来源：[`packages/experimental/dior-node-runner/src/types.ts:187`](../packages/experimental/dior-node-runner/src/types.ts)
 
 <a id="diorrun--log-only"></a>
 
 #### `dior/run` — log-only
 
 ```ts persistence-catalog
-/** Whole current Dior provisioning snapshot, recorded on its root Session. */
+/** Whole current Dior graph provisioning snapshot, recorded on its root Session. */
 'dior/run': { readonly version: 1; readonly run: DiorRunSnapshot }
 ```
 
 来源：[`packages/experimental/dior-agent/src/types.ts:201`](../packages/experimental/dior-agent/src/types.ts)
+
+<a id="diorworktree--log-only"></a>
+
+#### `dior/worktree` — log-only
+
+```ts persistence-catalog
+/**
+ * Records what the git gateway observed in one attempt worktree at the
+ * moment it staged or inspected changes: the worktree path, its branch and
+ * head, the node and attempt it belongs to, the dirty repository-relative
+ * paths, and any of those paths falling outside the operation's allowlist.
+ * File contents are never copied into the log.
+ */
+'dior/worktree': DiorWorktreeChange
+```
+
+来源：[`packages/experimental/dior-git-gateway/src/types.ts:429`](../packages/experimental/dior-git-gateway/src/types.ts)
 
 ### `feedback/*`
 

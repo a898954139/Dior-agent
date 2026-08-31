@@ -10,16 +10,11 @@ import {
   emptyDiorFoldState,
   foldDior,
 } from '../src/fold.ts'
-import type { DiorProviderProfileMap, DiorRunSnapshot } from '../src/types.ts'
-import { DIOR_PHASE_IDS, DiorRunId } from '../src/types.ts'
+import type { DiorRunSnapshot } from '../src/types.ts'
+import { DiorRunId } from '../src/types.ts'
+import { diamondGraph, linearGraph } from './graph.ts'
 
 const ROOT = SessionId('fold-root')
-
-function profiles(): DiorProviderProfileMap {
-  return Object.fromEntries(DIOR_PHASE_IDS.map(id => [id, {
-    providerName: 'deepseek', model: 'reasoner', reasoningEffort: 'medium',
-  }])) as unknown as DiorProviderProfileMap
-}
 
 function run(overrides: Partial<DiorRunSnapshot> = {}): DiorRunSnapshot {
   return {
@@ -29,8 +24,10 @@ function run(overrides: Partial<DiorRunSnapshot> = {}): DiorRunSnapshot {
     objective: 'ship',
     idempotencyKey: 'run-1',
     status: 'provisioning',
-    phases: DIOR_PHASE_IDS.map(id => ({ id })),
-    profiles: profiles(),
+    graphSpec: linearGraph(),
+    nodes: linearGraph().nodes.map(node => ({ nodeId: node.id })),
+    repository: 'repo',
+    targetBranch: 'main',
     ...overrides,
   } as unknown as DiorRunSnapshot
 }
@@ -44,7 +41,7 @@ function readyRun(overrides: Partial<DiorRunSnapshot> = {}): DiorRunSnapshot {
     ...overrides,
     status: 'ready',
     goal: { id: 'goal-1' as never, initialRevision: 1 },
-    phases: DIOR_PHASE_IDS.map((id, index) => ({ id, taskId: TeamTaskId(`task-${index + 1}`) })),
+    nodes: linearGraph().nodes.map((node, index) => ({ nodeId: node.id, taskId: TeamTaskId(`task-${index + 1}`) })),
   })
 }
 
@@ -55,7 +52,10 @@ describe('Dior replay fold', () => {
     const withTask = run({
       revision: 3,
       goal: { id: 'goal-1' as never, initialRevision: 1 },
-      phases: [{ id: 'plan', taskId: TeamTaskId('task-1') }, ...DIOR_PHASE_IDS.slice(1).map(id => ({ id }))],
+      nodes: [
+        { nodeId: 'plan' as never, taskId: TeamTaskId('task-1') },
+        ...linearGraph().nodes.slice(1).map(node => ({ nodeId: node.id })),
+      ],
     })
     const foreign = run({ rootSessionId: SessionId('foreign') })
     const folded = foldDior(ROOT, [
@@ -79,9 +79,17 @@ describe('Dior replay fold', () => {
       { ...current, revision: 4 },
       { ...current, revision: 3, objective: 'changed' },
       { ...current, revision: 3, idempotencyKey: 'changed' },
+      { ...current, revision: 3, repository: 'changed' },
+      { ...current, revision: 3, targetBranch: 'changed' },
+      { ...current, revision: 3, status: 'provisioning', graphSpec: diamondGraph(), nodes: diamondGraph().nodes.map(node => ({ nodeId: node.id })) },
       { ...current, revision: 3, status: 'provisioning', goal: undefined },
       { ...current, revision: 3, status: 'failed' },
-      { ...current, revision: 3, status: 'provisioning', phases: [{ id: 'plan', taskId: TeamTaskId('other') }, ...current.phases.slice(1)] },
+      {
+        ...current,
+        revision: 3,
+        status: 'provisioning',
+        nodes: [{ nodeId: 'plan', taskId: TeamTaskId('other') }, ...current.nodes.slice(1)],
+      },
     ]
     for (const candidate of mutations) {
       expect(() => { applyDiorEvent(state, event({ version: 1, run: candidate }, 1)) }).toThrow()
@@ -105,7 +113,7 @@ describe('Dior replay fold', () => {
     }).toThrow(/cannot transition from failed to ready/)
     expect(() => { decodeDiorRunChange({ version: 2, run: current }) }).toThrow(/persisted Dior-agent run payload is invalid/)
     expect(() => {
-      decodeDiorRunChange({ version: 1, run: { ...current, phases: [] } })
+      decodeDiorRunChange({ version: 1, run: { ...current, nodes: [] } })
     }).toThrow(/persisted Dior-agent run payload is invalid/)
     expect(() => {
       applyDiorEvent(emptyDiorFoldState(ROOT), event({ version: 1, run: current }))
@@ -118,19 +126,69 @@ describe('Dior replay fold', () => {
     }).toThrow(/persisted Dior-agent run payload is invalid/)
   })
 
-  it('rejects malformed phase/status/failure combinations before folding', () => {
+  it('rejects a persisted GraphSpec the contract parser would not accept', () => {
+    const cyclic = {
+      ...linearGraph(),
+      nodes: [
+        { ...linearGraph().nodes[0], dependsOn: ['verify'] },
+        ...linearGraph().nodes.slice(1),
+      ],
+    }
+    expect(() => diorRunSchema.parse(run({ graphSpec: cyclic as never }))).toThrow()
+  })
+
+  it('rejects a node set that is not exactly the GraphSpec node set', () => {
+    const current = readyRun()
+    const invalid: unknown[] = [
+      { ...current, nodes: current.nodes.slice(1) },
+      { ...current, nodes: [...current.nodes, { nodeId: 'extra', taskId: TeamTaskId('task-6') }] },
+      { ...current, nodes: current.nodes.map((node, index) => index === 0 ? { ...node, nodeId: 'unknown' } : node) },
+      {
+        ...current,
+        nodes: current.nodes.map((node, index) => index === 1 ? { ...node, nodeId: current.nodes[0]?.nodeId } : node),
+      },
+    ]
+    for (const candidate of invalid) expect(() => diorRunSchema.parse(candidate)).toThrow()
+  })
+
+  it('rejects malformed status/task/worktree combinations before folding', () => {
     const current = readyRun()
     const invalid: unknown[] = [
       { ...current, status: 'ready', failure: { code: 'failed', message: 'x' } },
       { ...current, status: 'failed', failure: undefined },
-      { ...current, phases: [{ ...current.phases[0], id: 'execute' }, ...current.phases.slice(1)] },
-      { ...current, phases: current.phases.map((phase, index) => index === 1 ? { ...phase, taskId: current.phases[0]?.taskId } : phase) },
-      { ...current, phases: current.phases.map((phase, index) => index === 1 ? { id: phase.id } : phase) },
+      { ...current, nodes: current.nodes.map((node, index) => index === 1 ? { ...node, taskId: current.nodes[0]?.taskId } : node) },
+      { ...current, nodes: current.nodes.map((node, index) => index === 1 ? { nodeId: node.nodeId } : node) },
       { ...current, failure: { code: 'bad code', message: 'x' }, status: 'failed' },
       { ...current, failure: { code: 'failed', message: ' ' }, status: 'failed' },
-      { ...current, profiles: { ...current.profiles, plan: { ...current.profiles.plan, bounds: {} } } },
+      { ...current, repository: '' },
+      { ...current, targetBranch: ' main' },
+      { ...current, worktree: { path: '/tmp/wt' } },
+      { ...current, worktree: { path: '/tmp/wt', branch: 'b', extra: 1 } },
     ]
     for (const candidate of invalid) expect(() => diorRunSchema.parse(candidate)).toThrow()
+    expect(() => diorRunSchema.parse({ ...current, worktree: { path: '/tmp/wt', branch: 'dior/run-1' } })).not.toThrow()
+  })
+
+  it('holds the worktree reference immutable once recorded', () => {
+    const withWorktree = run({ revision: 2, worktree: { path: '/tmp/wt', branch: 'dior/run-1' } })
+    const state = emptyDiorFoldState(ROOT)
+    applyDiorEvent(state, event({ version: 1, run: run() }))
+    applyDiorEvent(state, event({ version: 1, run: withWorktree }))
+    expect(() => {
+      applyDiorEvent(state, event({ version: 1, run: { ...withWorktree, revision: 3, worktree: undefined } }))
+    }).toThrow(/worktree reference changed/)
+    expect(() => {
+      applyDiorEvent(state, event({
+        version: 1,
+        run: { ...withWorktree, revision: 3, worktree: { path: '/tmp/other', branch: 'dior/run-1' } },
+      }))
+    }).toThrow(/worktree reference changed/)
+    expect(() => {
+      applyDiorEvent(state, event({
+        version: 1,
+        run: { ...withWorktree, revision: 3, worktree: { path: '/tmp/wt', branch: 'dior/other' } },
+      }))
+    }).toThrow(/worktree reference changed/)
   })
 
   it('projects only the initialized root and ignores foreign or malformed events', () => {

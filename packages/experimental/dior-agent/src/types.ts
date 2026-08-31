@@ -1,15 +1,10 @@
-/** Client-safe Dior-agent provisioning, replay, and projection vocabulary. */
+/** Client-safe Dior-agent graph provisioning, replay, and projection vocabulary. */
 
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { GoalId } from '@deepseek-ai/dsh-goal/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TeamTaskId } from '@deepseek-ai/dsh-experimental-agent-team'
-
-/** The fixed order of the Dior-agent lifecycle. */
-export const DIOR_PHASE_IDS = ['plan', 'plan_audit', 'execute', 'review', 'host_verify'] as const
-
-/** One phase in the fixed Dior-agent lifecycle. */
-export type DiorPhaseId = (typeof DIOR_PHASE_IDS)[number]
+import type { DiorNodeId, GraphSpec, PhaseProfile } from '@deepseek-ai/dsh-experimental-dior-contracts'
 
 /** Stable identity of one Dior-agent provisioning run. */
 export type DiorRunId = Branded<'DiorRunId'>
@@ -31,42 +26,29 @@ export interface DiorGoalRef {
   readonly initialRevision: number
 }
 
-/** Bounded provider settings retained in one run snapshot. */
-export interface DiorProviderBounds {
-  /** Maximum model turns admitted to the phase. */
-  readonly maxTurns?: number
-  /** Maximum output tokens admitted to one model request. */
-  readonly maxTokens?: number
-  /** Maximum milliseconds admitted to the phase. */
-  readonly timeoutMs?: number
-}
+/**
+ * Provider profile stored in a durable run event. The GraphSpec profile
+ * catalog is the only source; every node's `profileId` resolves here.
+ */
+export type DiorProviderProfileSnapshot = PhaseProfile
 
-/** Explicit approval policy captured with one phase profile. */
-export type DiorApprovalPolicy = 'manual' | 'automatic' | 'required' | 'not-required'
+/** Profile catalog carried by one run's GraphSpec, keyed by profile id. */
+export type DiorProviderProfileMap = GraphSpec['profiles']
 
-/** Provider profile accepted at the start boundary. */
-export interface DiorProviderProfileInput {
-  readonly providerName: string
-  readonly model: string
-  readonly reasoningEffort: string
-  readonly bounds?: DiorProviderBounds
-  readonly approvalPolicy?: DiorApprovalPolicy
-}
-
-/** Detached provider profile stored in a durable run event. */
-export type DiorProviderProfileSnapshot = DiorProviderProfileInput
-
-/** Provider profile selected for every fixed phase. */
-export type DiorProviderProfileMap = {
-  readonly [Phase in DiorPhaseId]: DiorProviderProfileSnapshot
-}
-
-/** One fixed phase's immutable Team task reference. */
-export interface DiorPhaseSnapshot {
-  /** Fixed phase identifier. */
-  readonly id: DiorPhaseId
-  /** Team task created for this phase, absent until recovery/provisioning reaches it. */
+/** One materialized node's immutable Team task reference. */
+export interface DiorNodeSnapshot {
+  /** GraphSpec node identity this task was created for. */
+  readonly nodeId: DiorNodeId
+  /** Team task created for this node, absent until materialization reaches it. */
   readonly taskId?: TeamTaskId
+}
+
+/** Worktree identity recorded once the run's isolated checkout exists. */
+export interface DiorWorktreeRef {
+  /** Absolute worktree path owned by this run. */
+  readonly path: string
+  /** Branch checked out in the worktree. */
+  readonly branch: string
 }
 
 /** Recoverable state of one run's cross-service provisioning. */
@@ -100,10 +82,16 @@ export interface DiorRunSnapshot extends DiorRunRef {
   readonly status: DiorRunStatus
   /** Goal reference, once Goal creation has committed. */
   readonly goal?: DiorGoalRef
-  /** Exactly five fixed phase-to-task references. */
-  readonly phases: readonly DiorPhaseSnapshot[]
-  /** Per-run immutable provider profile snapshots. */
-  readonly profiles: DiorProviderProfileMap
+  /** Validated outer DAG this run materializes; immutable after the intent. */
+  readonly graphSpec: GraphSpec
+  /** One task reference per GraphSpec node, in the materialization order. */
+  readonly nodes: readonly DiorNodeSnapshot[]
+  /** Repository the run operates on, normalized at the start boundary. */
+  readonly repository: string
+  /** Branch the run's work is ultimately aimed at. */
+  readonly targetBranch: string
+  /** Isolated worktree for the run, absent until a worktree manager creates one. */
+  readonly worktree?: DiorWorktreeRef
   /** Sanitized failure for failed or interrupted provisioning. */
   readonly failure?: DiorFailure
 }
@@ -126,6 +114,8 @@ export interface DiorTaskCurrent {
   readonly id: TeamTaskId
   readonly revision: number
   readonly status: 'pending' | 'in_progress' | 'completed' | 'deleted'
+  /** Whether every blocking predecessor has completed, so the node may be claimed. */
+  readonly ready: boolean
 }
 
 /** Durable run plus current Goal/Team owner views. */
@@ -139,7 +129,10 @@ export interface DiorRunView extends DiorRunSnapshot {
 /** Input for one human-startable Dior-agent run. */
 export interface DiorStartRequest {
   readonly objective: string
-  readonly profiles: DiorProviderProfileMap
+  /** Unvalidated GraphSpec; `parseGraphSpec` runs before any side effect. */
+  readonly graphSpec: unknown
+  readonly repository: string
+  readonly targetBranch: string
   /** Optional caller-supplied idempotency key; generated when omitted. */
   readonly idempotencyKey?: string
   /** Caller cancellation for the complete provisioning operation. */
@@ -152,10 +145,17 @@ export interface DiorResumeRequest {
   readonly signal?: AbortSignal
 }
 
-/** Client-serializable start input; cancellation remains a Host-only capability. */
+/**
+ * Client-serializable start input; cancellation remains a Host-only capability.
+ * `graphSpec` is declared as {@link GraphSpec} so the Remote boundary carries a
+ * constrained wire type; the Host still runs `parseGraphSpec` before any side
+ * effect, because a Remote caller's value is untrusted regardless of its type.
+ */
 export interface DiorRemoteStartRequest {
   readonly objective: string
-  readonly profiles: DiorProviderProfileMap
+  readonly graphSpec: GraphSpec
+  readonly repository: string
+  readonly targetBranch: string
   readonly idempotencyKey?: string
 }
 
@@ -179,8 +179,8 @@ export type DiorRemoteResult<T> =
 export interface Config {
   /** Maximum normalized objective length. */
   readonly maxObjectiveLength?: number
-  /** Maximum normalized provider/model/reasoning text length. */
-  readonly maxProfileTextLength?: number
+  /** Maximum normalized repository and target-branch length. */
+  readonly maxRepositoryTextLength?: number
   /** Maximum idempotency-key length. */
   readonly maxIdempotencyKeyLength?: number
   /** Maximum durable/Remote failure message length. */
@@ -197,7 +197,7 @@ export interface DiorProjection {
 
 declare module '@deepseek-ai/dsh-session/types' {
   interface SessionEventMap {
-    /** Whole current Dior provisioning snapshot, recorded on its root Session. */
+    /** Whole current Dior graph provisioning snapshot, recorded on its root Session. */
     'dior/run': { readonly version: 1; readonly run: DiorRunSnapshot }
   }
 }

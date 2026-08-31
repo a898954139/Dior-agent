@@ -215,9 +215,12 @@ flowchart TD
     pkg_experimental_dior_agent_presets["experimental-dior-agent-presets"]
     pkg_experimental_dior_agent_profile["experimental-dior-agent-profile"]
     pkg_experimental_dior_agent_web_profile["experimental-dior-agent-web-profile"]
+    pkg_experimental_dior_contracts["experimental-dior-contracts"]
     pkg_experimental_dior_controller["experimental-dior-controller"]
     pkg_experimental_dior_memory["experimental-dior-memory"]
-    pkg_experimental_dior_phase_runner["experimental-dior-phase-runner"]
+    pkg_experimental_dior_node_runner["experimental-dior-node-runner"]
+    pkg_experimental_dior_workflow_catalog["experimental-dior-workflow-catalog"]
+    pkg_experimental_dior_worktree_manager["experimental-dior-worktree-manager"]
     pkg_experimental_dior_worktree_verifier["experimental-dior-worktree-verifier"]
     pkg_experimental_inspector["experimental-inspector"]
     pkg_experimental_tool_agent_team["experimental-tool-agent-team"]
@@ -418,6 +421,11 @@ flowchart TD
   pkg_subprocess_e2b --> pkg_invariants
   pkg_subprocess_e2b --> pkg_subprocess
   pkg_subprocess_e2b --> pkg_timeout
+  pkg_experimental_dior_contracts --> pkg_brand
+  pkg_experimental_dior_contracts --> pkg_invariants
+  pkg_experimental_dior_worktree_manager --> pkg_brand
+  pkg_experimental_dior_worktree_manager --> pkg_invariants
+  pkg_experimental_dior_worktree_manager --> pkg_subprocess
   pkg_host_plugin_inventory --> pkg_brand
   pkg_host_plugin_inventory --> pkg_invariants
   pkg_host_plugin_inventory --> pkg_typert_protocol
@@ -451,6 +459,8 @@ flowchart TD
   pkg_credentials_local --> pkg_home_paths
   pkg_credentials_local --> pkg_invariants
   pkg_credentials_local --> pkg_launch_environment
+  pkg_experimental_dior_workflow_catalog --> pkg_experimental_dior_contracts
+  pkg_experimental_dior_workflow_catalog --> pkg_invariants
   pkg_experimental_dior_worktree_verifier --> pkg_invariants
   pkg_experimental_dior_worktree_verifier --> pkg_subprocess
   pkg_experimental_dior_worktree_verifier --> pkg_subprocess_local
@@ -1368,16 +1378,17 @@ flowchart TD
   pkg_experimental_command_dior_agent --> pkg_commands
   pkg_experimental_command_dior_agent --> pkg_experimental_dior_agent
   pkg_experimental_command_dior_agent --> pkg_invariants
-  pkg_experimental_dior_phase_runner --> pkg_agent
-  pkg_experimental_dior_phase_runner --> pkg_experimental_agent_team
-  pkg_experimental_dior_phase_runner --> pkg_experimental_dior_agent
-  pkg_experimental_dior_phase_runner --> pkg_invariants
-  pkg_experimental_dior_phase_runner --> pkg_llm
-  pkg_experimental_dior_phase_runner --> pkg_session
-  pkg_experimental_dior_phase_runner --> pkg_session_projection
-  pkg_experimental_dior_phase_runner --> pkg_subagent
-  pkg_experimental_dior_phase_runner --> pkg_typert_protocol
-  pkg_experimental_dior_phase_runner --> pkg_workflow
+  pkg_experimental_dior_node_runner --> pkg_agent
+  pkg_experimental_dior_node_runner --> pkg_experimental_agent_team
+  pkg_experimental_dior_node_runner --> pkg_experimental_dior_agent
+  pkg_experimental_dior_node_runner --> pkg_experimental_dior_contracts
+  pkg_experimental_dior_node_runner --> pkg_invariants
+  pkg_experimental_dior_node_runner --> pkg_llm
+  pkg_experimental_dior_node_runner --> pkg_session
+  pkg_experimental_dior_node_runner --> pkg_session_projection
+  pkg_experimental_dior_node_runner --> pkg_subagent
+  pkg_experimental_dior_node_runner --> pkg_typert_protocol
+  pkg_experimental_dior_node_runner --> pkg_workflow
   pkg_client_locale --> pkg_api_remotes
   pkg_client_locale --> pkg_client_connection
   pkg_client_locale --> pkg_client_ui_renderer
@@ -1388,10 +1399,11 @@ flowchart TD
   pkg_experimental_dior_controller --> pkg_experimental_agent_team
   pkg_experimental_dior_controller --> pkg_experimental_dior_agent
   pkg_experimental_dior_controller --> pkg_experimental_dior_memory
-  pkg_experimental_dior_controller --> pkg_experimental_dior_phase_runner
+  pkg_experimental_dior_controller --> pkg_experimental_dior_node_runner
   pkg_experimental_dior_controller --> pkg_experimental_dior_worktree_verifier
   pkg_experimental_dior_controller --> pkg_goal
   pkg_experimental_dior_controller --> pkg_invariants
+  pkg_experimental_dior_controller --> pkg_llm
   pkg_experimental_dior_controller --> pkg_session
   pkg_experimental_dior_controller --> pkg_session_projection
   pkg_experimental_dior_controller --> pkg_typert_protocol
@@ -1583,7 +1595,7 @@ flowchart TD
   pkg_experimental_client_ui_dior_agent --> pkg_client_ui_session
   pkg_experimental_client_ui_dior_agent --> pkg_client_ui_slots
   pkg_experimental_client_ui_dior_agent --> pkg_experimental_dior_controller
-  pkg_experimental_client_ui_dior_agent --> pkg_experimental_dior_phase_runner
+  pkg_experimental_client_ui_dior_agent --> pkg_experimental_dior_node_runner
   pkg_experimental_client_ui_dior_agent --> pkg_invariants
   pkg_experimental_client_ui_dior_agent --> pkg_session
   pkg_experimental_client_ui_dior_agent --> pkg_typert_protocol
@@ -1823,6 +1835,8 @@ flowchart TD
 | [`client-modules`](../packages/client/modules) | `client` | [`host-webserver`](../packages/host/webserver), [`invariants`](../packages/runtime-diagnostics/invariants) |
 | [`credentials`](../packages/credentials/credentials) | `credentials` | [`brand`](../packages/util/brand), [`invariants`](../packages/runtime-diagnostics/invariants) |
 | [`subprocess-e2b`](../packages/e2b/subprocess-e2b) | `e2b` | [`e2b`](../packages/e2b/e2b), [`invariants`](../packages/runtime-diagnostics/invariants), [`subprocess`](../packages/subprocess/subprocess), [`timeout`](../packages/util/timeout) |
+| [`experimental-dior-contracts`](../packages/experimental/dior-contracts) | `experimental` | [`brand`](../packages/util/brand), [`invariants`](../packages/runtime-diagnostics/invariants) |
+| [`experimental-dior-worktree-manager`](../packages/experimental/dior-worktree-manager) | `experimental` | [`brand`](../packages/util/brand), [`invariants`](../packages/runtime-diagnostics/invariants), [`subprocess`](../packages/subprocess/subprocess) |
 | [`host-plugin-inventory`](../packages/host/plugin-inventory) | `host` | [`brand`](../packages/util/brand), [`invariants`](../packages/runtime-diagnostics/invariants), [`typert-protocol`](../packages/typert/protocol) |
 | [`anonymous-user-id`](../packages/identity/anonymous-user-id) | `identity` | [`brand`](../packages/util/brand), [`home-paths`](../packages/util/home-paths), [`invariants`](../packages/runtime-diagnostics/invariants) |
 | [`storage-domain`](../packages/storage/storage-domain) | `storage` | [`invariants`](../packages/runtime-diagnostics/invariants), [`storage`](../packages/storage/storage) |
@@ -1834,6 +1848,7 @@ flowchart TD
 | [`attachment-local`](../packages/attachment/attachment-local) | `attachment` | [`attachment`](../packages/attachment/attachment), [`home-paths`](../packages/util/home-paths), [`invariants`](../packages/runtime-diagnostics/invariants) |
 | [`client-hmr`](../packages/client/hmr) | `client` | [`client-modules`](../packages/client/modules), [`host-webserver`](../packages/host/webserver), [`invariants`](../packages/runtime-diagnostics/invariants) |
 | [`credentials-local`](../packages/credentials/credentials-local) | `credentials` | [`atomic-write`](../packages/util/atomic-write), [`credentials`](../packages/credentials/credentials), [`home-paths`](../packages/util/home-paths), [`invariants`](../packages/runtime-diagnostics/invariants), [`launch-environment`](../packages/util/launch-environment) |
+| [`experimental-dior-workflow-catalog`](../packages/experimental/dior-workflow-catalog) | `experimental` | [`experimental-dior-contracts`](../packages/experimental/dior-contracts), [`invariants`](../packages/runtime-diagnostics/invariants) |
 | [`experimental-dior-worktree-verifier`](../packages/experimental/dior-worktree-verifier) | `experimental` | [`invariants`](../packages/runtime-diagnostics/invariants), [`subprocess`](../packages/subprocess/subprocess), [`subprocess-local`](../packages/subprocess/subprocess-local) |
 | [`experimental-inspector`](../packages/experimental/inspector) | `experimental` | [`client-modules`](../packages/client/modules), [`host-webserver`](../packages/host/webserver), [`invariants`](../packages/runtime-diagnostics/invariants) |
 | [`session`](../packages/core/session) | `core` | [`brand`](../packages/util/brand), [`invariants`](../packages/runtime-diagnostics/invariants), [`llm`](../packages/llm/llm), [`scope`](../packages/core/scope), [`typert-protocol`](../packages/typert/protocol) |
@@ -1991,9 +2006,9 @@ flowchart TD
 | [`subagent-dsh-sdk`](../packages/subagent/subagent-dsh-sdk) | `subagent` | [`agent`](../packages/core/agent), [`invariants`](../packages/runtime-diagnostics/invariants), [`llm`](../packages/llm/llm), [`sdk-client`](../packages/sdk/client), [`session`](../packages/core/session), [`subagent`](../packages/subagent/subagent), [`subprocess`](../packages/subprocess/subprocess) |
 | [`client-ui-settings`](../packages/client/ui-settings) | `client` | [`api-remotes`](../packages/api/remotes), [`client-connection`](../packages/client/connection), [`invariants`](../packages/runtime-diagnostics/invariants), [`settings`](../packages/settings/settings) |
 | [`experimental-command-dior-agent`](../packages/experimental/command-dior-agent) | `experimental` | [`commands`](../packages/interaction/commands), [`experimental-dior-agent`](../packages/experimental/dior-agent), [`invariants`](../packages/runtime-diagnostics/invariants) |
-| [`experimental-dior-phase-runner`](../packages/experimental/dior-phase-runner) | `experimental` | [`agent`](../packages/core/agent), [`experimental-agent-team`](../packages/experimental/agent-team), [`experimental-dior-agent`](../packages/experimental/dior-agent), [`invariants`](../packages/runtime-diagnostics/invariants), [`llm`](../packages/llm/llm), [`session`](../packages/core/session), [`session-projection`](../packages/session/session-projection), [`subagent`](../packages/subagent/subagent), [`typert-protocol`](../packages/typert/protocol), [`workflow`](../packages/workflow/workflow) |
+| [`experimental-dior-node-runner`](../packages/experimental/dior-node-runner) | `experimental` | [`agent`](../packages/core/agent), [`experimental-agent-team`](../packages/experimental/agent-team), [`experimental-dior-agent`](../packages/experimental/dior-agent), [`experimental-dior-contracts`](../packages/experimental/dior-contracts), [`invariants`](../packages/runtime-diagnostics/invariants), [`llm`](../packages/llm/llm), [`session`](../packages/core/session), [`session-projection`](../packages/session/session-projection), [`subagent`](../packages/subagent/subagent), [`typert-protocol`](../packages/typert/protocol), [`workflow`](../packages/workflow/workflow) |
 | [`client-locale`](../packages/client/locale) | `client` | [`api-remotes`](../packages/api/remotes), [`client-connection`](../packages/client/connection), [`client-ui-renderer`](../packages/client/ui-renderer), [`client-ui-settings`](../packages/client/ui-settings), [`invariants`](../packages/runtime-diagnostics/invariants), [`settings`](../packages/settings/settings) |
-| [`experimental-dior-controller`](../packages/experimental/dior-controller) | `experimental` | [`agent`](../packages/core/agent), [`experimental-agent-team`](../packages/experimental/agent-team), [`experimental-dior-agent`](../packages/experimental/dior-agent), [`experimental-dior-memory`](../packages/experimental/dior-memory), [`experimental-dior-phase-runner`](../packages/experimental/dior-phase-runner), [`experimental-dior-worktree-verifier`](../packages/experimental/dior-worktree-verifier), [`goal`](../packages/goal/goal), [`invariants`](../packages/runtime-diagnostics/invariants), [`session`](../packages/core/session), [`session-projection`](../packages/session/session-projection), [`typert-protocol`](../packages/typert/protocol) |
+| [`experimental-dior-controller`](../packages/experimental/dior-controller) | `experimental` | [`agent`](../packages/core/agent), [`experimental-agent-team`](../packages/experimental/agent-team), [`experimental-dior-agent`](../packages/experimental/dior-agent), [`experimental-dior-memory`](../packages/experimental/dior-memory), [`experimental-dior-node-runner`](../packages/experimental/dior-node-runner), [`experimental-dior-worktree-verifier`](../packages/experimental/dior-worktree-verifier), [`goal`](../packages/goal/goal), [`invariants`](../packages/runtime-diagnostics/invariants), [`llm`](../packages/llm/llm), [`session`](../packages/core/session), [`session-projection`](../packages/session/session-projection), [`typert-protocol`](../packages/typert/protocol) |
 | [`client-ui-settings-models`](../packages/client/ui-settings-models) | `client` | [`api-remotes`](../packages/api/remotes), [`client-locale`](../packages/client/locale), [`client-ui-renderer`](../packages/client/ui-renderer), [`client-ui-settings`](../packages/client/ui-settings), [`invariants`](../packages/runtime-diagnostics/invariants) |
 | [`client-ui-settings-plugin-inventory`](../packages/client/ui-settings-plugin-inventory) | `client` | [`api-remotes`](../packages/api/remotes), [`client-locale`](../packages/client/locale), [`client-ui-renderer`](../packages/client/ui-renderer), [`client-ui-settings`](../packages/client/ui-settings), [`invariants`](../packages/runtime-diagnostics/invariants) |
 | [`client-ui-settings-plugins`](../packages/client/ui-settings-plugins) | `client` | [`api-remotes`](../packages/api/remotes), [`client-connection`](../packages/client/connection), [`client-locale`](../packages/client/locale), [`client-ui-renderer`](../packages/client/ui-renderer), [`client-ui-settings`](../packages/client/ui-settings), [`invariants`](../packages/runtime-diagnostics/invariants) |
@@ -2015,7 +2030,7 @@ flowchart TD
 | [`client-ui-trajectory`](../packages/client/ui-trajectory) | `client` | [`agent`](../packages/core/agent), [`api-session-controller`](../packages/api/session-controller), [`attachment`](../packages/attachment/attachment), [`client-locale`](../packages/client/locale), [`client-ui-conversation`](../packages/client/ui-conversation), [`client-ui-renderer`](../packages/client/ui-renderer), [`client-ui-session`](../packages/client/ui-session), [`compaction`](../packages/compaction/compaction), [`invariants`](../packages/runtime-diagnostics/invariants), [`llm`](../packages/llm/llm), [`session`](../packages/core/session), [`tools`](../packages/core/tools) |
 | [`client-ui-user-questions`](../packages/client/ui-user-questions) | `client` | [`api-remotes`](../packages/api/remotes), [`api-session-controller`](../packages/api/session-controller), [`client-locale`](../packages/client/locale), [`client-ui-conversation`](../packages/client/ui-conversation), [`client-ui-renderer`](../packages/client/ui-renderer), [`client-ui-session`](../packages/client/ui-session), [`invariants`](../packages/runtime-diagnostics/invariants), [`session`](../packages/core/session), [`typert-protocol`](../packages/typert/protocol), [`user-questions`](../packages/interaction/user-questions) |
 | [`experimental-client-ui-agent-team`](../packages/experimental/client-ui-agent-team) | `experimental` | [`api-remotes`](../packages/api/remotes), [`api-session-controller`](../packages/api/session-controller), [`client-locale`](../packages/client/locale), [`client-ui-conversation`](../packages/client/ui-conversation), [`client-ui-primitives`](../packages/client/ui-primitives), [`client-ui-renderer`](../packages/client/ui-renderer), [`client-ui-session`](../packages/client/ui-session), [`client-ui-slots`](../packages/client/ui-slots), [`experimental-agent-team`](../packages/experimental/agent-team), [`invariants`](../packages/runtime-diagnostics/invariants), [`session`](../packages/core/session), [`typert-protocol`](../packages/typert/protocol) |
-| [`experimental-client-ui-dior-agent`](../packages/experimental/client-ui-dior-agent) | `experimental` | [`api-remotes`](../packages/api/remotes), [`api-session-controller`](../packages/api/session-controller), [`client-locale`](../packages/client/locale), [`client-ui-conversation`](../packages/client/ui-conversation), [`client-ui-primitives`](../packages/client/ui-primitives), [`client-ui-renderer`](../packages/client/ui-renderer), [`client-ui-session`](../packages/client/ui-session), [`client-ui-slots`](../packages/client/ui-slots), [`experimental-dior-controller`](../packages/experimental/dior-controller), [`experimental-dior-phase-runner`](../packages/experimental/dior-phase-runner), [`invariants`](../packages/runtime-diagnostics/invariants), [`session`](../packages/core/session), [`typert-protocol`](../packages/typert/protocol) |
+| [`experimental-client-ui-dior-agent`](../packages/experimental/client-ui-dior-agent) | `experimental` | [`api-remotes`](../packages/api/remotes), [`api-session-controller`](../packages/api/session-controller), [`client-locale`](../packages/client/locale), [`client-ui-conversation`](../packages/client/ui-conversation), [`client-ui-primitives`](../packages/client/ui-primitives), [`client-ui-renderer`](../packages/client/ui-renderer), [`client-ui-session`](../packages/client/ui-session), [`client-ui-slots`](../packages/client/ui-slots), [`experimental-dior-controller`](../packages/experimental/dior-controller), [`experimental-dior-node-runner`](../packages/experimental/dior-node-runner), [`invariants`](../packages/runtime-diagnostics/invariants), [`session`](../packages/core/session), [`typert-protocol`](../packages/typert/protocol) |
 | [`client-ui-chat`](../packages/client/ui-chat) | `client` | [`agent`](../packages/core/agent), [`api-remotes`](../packages/api/remotes), [`api-session-controller`](../packages/api/session-controller), [`api-workspace-controller`](../packages/api/workspace-controller), [`attachment`](../packages/attachment/attachment), [`client-locale`](../packages/client/locale), [`client-ui-approval`](../packages/client/ui-approval), [`client-ui-conversation`](../packages/client/ui-conversation), [`client-ui-layout`](../packages/client/ui-layout), [`client-ui-renderer`](../packages/client/ui-renderer), [`client-ui-session`](../packages/client/ui-session), [`client-ui-settings`](../packages/client/ui-settings), [`client-ui-workspace`](../packages/client/ui-workspace), [`commands`](../packages/interaction/commands), [`compaction`](../packages/compaction/compaction), [`invariants`](../packages/runtime-diagnostics/invariants), [`llm`](../packages/llm/llm), [`llm-retry`](../packages/llm/llm-retry), [`session`](../packages/core/session), [`session-stats`](../packages/session/session-stats), [`settings`](../packages/settings/settings), [`token-meter`](../packages/llm/token-meter), [`tools`](../packages/core/tools), [`util-workspace-path`](../packages/util/workspace-path) |
 | [`client-ui-commands`](../packages/client/ui-commands) | `client` | [`api-remotes`](../packages/api/remotes), [`api-session-controller`](../packages/api/session-controller), [`client-locale`](../packages/client/locale), [`client-ui-conversation`](../packages/client/ui-conversation), [`client-ui-input-trigger`](../packages/client/ui-input-trigger), [`client-ui-renderer`](../packages/client/ui-renderer), [`client-ui-session`](../packages/client/ui-session), [`commands`](../packages/interaction/commands), [`invariants`](../packages/runtime-diagnostics/invariants), [`session`](../packages/core/session) |
 | [`client-ui-reference`](../packages/client/ui-reference) | `client` | [`api-remotes`](../packages/api/remotes), [`api-session-controller`](../packages/api/session-controller), [`client-connection`](../packages/client/connection), [`client-locale`](../packages/client/locale), [`client-ui-input-trigger`](../packages/client/ui-input-trigger), [`file-reference`](../packages/context/file-reference), [`invariants`](../packages/runtime-diagnostics/invariants), [`session-reference`](../packages/context/session-reference), [`typert-protocol`](../packages/typert/protocol), [`util-workspace-path`](../packages/util/workspace-path) |

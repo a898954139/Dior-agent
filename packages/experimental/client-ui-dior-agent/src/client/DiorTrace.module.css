@@ -112,3 +112,15 @@
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
+
+.metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+}
+
+.metric {
+  white-space: nowrap;
+}

@@ -186,8 +186,8 @@ flowchart LR
   pkg_experimental_client_ui_dior_agent["experimental-client-ui-dior-agent"]
   pkg_experimental_dior_memory["experimental-dior-memory"]
   svc_diorMemory["ctx.diorMemory<br/>Dior-agent bounded memory recall"]
-  pkg_experimental_dior_phase_runner["experimental-dior-phase-runner"]
-  svc_diorPhaseRunner["ctx.diorPhaseRunner<br/>Dior-agent phase attempt runner"]
+  pkg_experimental_dior_node_runner["experimental-dior-node-runner"]
+  svc_diorNodeRunner["ctx.diorNodeRunner<br/>Dior-agent phase attempt runner"]
   pkg_experimental_dior_worktree_verifier["experimental-dior-worktree-verifier"]
   svc_diorWorktreeVerifier["ctx.diorWorktreeVerifier<br/>Dior-agent read-only HostVerify"]
   pkg_inspector["inspector"]
@@ -263,7 +263,7 @@ flowchart LR
   pkg_experimental_dior_agent --> svc_diorOrchestration
   pkg_experimental_dior_controller --> svc_diorController
   pkg_experimental_dior_memory --> svc_diorMemory
-  pkg_experimental_dior_phase_runner --> svc_diorPhaseRunner
+  pkg_experimental_dior_node_runner --> svc_diorNodeRunner
   pkg_experimental_dior_worktree_verifier --> svc_diorWorktreeVerifier
   pkg_file_reference --> svc_fileReferences
   pkg_file_reference_local --> svc_fileReferences
@@ -380,7 +380,7 @@ flowchart LR
   svc_diorMemory --> pkg_experimental_dior_controller
   svc_diorOrchestration --> pkg_experimental_command_dior_agent
   svc_diorOrchestration --> pkg_experimental_dior_controller
-  svc_diorPhaseRunner --> pkg_experimental_dior_controller
+  svc_diorNodeRunner --> pkg_experimental_dior_controller
   svc_diorWorktreeVerifier --> pkg_experimental_dior_controller
   svc_directoryPicker --> pkg_api_workspace_controller
   svc_dynamicCordisRunner --> pkg_tool_cordis
@@ -548,7 +548,7 @@ flowchart LR
 | `ctx.diorOrchestration` | `core` | [`experimental-dior-agent`](../packages/experimental/dior-agent) | - | [`experimental-command-dior-agent`](../packages/experimental/command-dior-agent), [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | Creates one root-scoped five-phase run by committing the Goal and linear Team task references; later mutable facts stay with Goal, Team, and the controller. |
 | `ctx.diorController` | `core` | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | [`experimental-client-ui-dior-agent`](../packages/experimental/client-ui-dior-agent) | - | Coordinates exact-revision phase controls across the core run, Team tasks, bounded memory recall, phase attempts, Host verification, and Goal completion without owning model execution or worktree mutation. |
 | `ctx.diorMemory` | `core` | [`experimental-dior-memory`](../packages/experimental/dior-memory) | - | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | Reads fixed trusted memory files into explicitly untrusted model context and records reviewable learning candidates whose file writes require separate CAS acceptance. |
-| `ctx.diorPhaseRunner` | `core` | [`experimental-dior-phase-runner`](../packages/experimental/dior-phase-runner) | - | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | Runs one already-authorized phase by delegating a bounded leader through subagents and a bounded workflow script through the workflow engine, returning a holder-owned result handle. |
+| `ctx.diorNodeRunner` | `core` | [`experimental-dior-node-runner`](../packages/experimental/dior-node-runner) | - | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | Runs one already-authorized phase by delegating a bounded leader through subagents and a bounded workflow script through the workflow engine, returning a holder-owned result handle. |
 | `ctx.diorWorktreeVerifier` | `core` | [`experimental-dior-worktree-verifier`](../packages/experimental/dior-worktree-verifier) | - | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | Verifies an explicitly supplied Git worktree, allow-listed artifact bytes, and Host path stability through local subprocess Git calls without creating, switching, merging, repairing, or deleting a checkout. |
 | `ctx.inspector` | `core` | `inspector` | - | - | - | Owns the Worker-hosted CDP target and the transport-independent Host and Client observation and Cordis-tree query API. |
 | `ctx.jobs` | `seam` | [`jobs`](../packages/jobs/jobs) | [`jobs-local`](../packages/jobs/jobs-local) | [`tool-bash`](../packages/shell/tool-bash), [`tool-terminal`](../packages/terminal/tool-terminal), [`tool-subagent`](../packages/subagent/tool-subagent), [`tool-jobs`](../packages/jobs/tool-jobs) | - | Producers (background bash, PTY sends, and subagent delegations) register running work; tool-jobs is the model-facing controller that reads, lists, and kills it; jobs-local is the process-local registry. |

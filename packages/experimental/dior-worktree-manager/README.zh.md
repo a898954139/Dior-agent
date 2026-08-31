@@ -7,7 +7,7 @@ kind: "package-reference"
 
 [English](README.md) | 中文
 
-## 摘要
+## 概述
 
 这个私有实验包为每一次 Dior-agent 运行尝试提供独立的 Git 工作树与独立的任务分支，使某个节点的工作与主检出以及其他每一次尝试相互隔离。它注册 `ctx.diorWorktreeManager`，提供 `create`、`status`、`cleanup` 三个操作，基于 `subprocess` 能力实现。Git 以显式 argv 和经过清理的环境调用，绝不经由 shell；本包不包含任何合并、发布或删除分支的操作。
 
@@ -169,7 +169,7 @@ Git 运行时通过固定的 argv 保护项禁用了 hooks、fsmonitor、外部 
 - **词法包含性检查会放行符号链接** —— 位于托管根内部却指向外部的链接可以通过路径检查，随后被规范工作树登记检查拒绝。这一拒绝是成立的，但它来自 Git 而非路径校验器。
 
 <a id="dev-note"></a>
-### 开发者说明
+### 开发备注
 
 <details>
 <summary>面向维护者的工作背景 —— 点击展开</summary>

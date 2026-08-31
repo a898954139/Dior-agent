@@ -9,8 +9,10 @@ import GoalService from '@deepseek-ai/dsh-goal'
 import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SubagentService from '@deepseek-ai/dsh-subagent'
-import TeamService, { TeamTaskId } from '@deepseek-ai/dsh-experimental-agent-team'
-import DiorOrchestrationService, { DIOR_PHASE_IDS, type DiorProviderProfileInput } from '../src/index.ts'
+import TeamService from '@deepseek-ai/dsh-experimental-agent-team'
+import { MAX_NODES } from '@deepseek-ai/dsh-experimental-dior-contracts'
+import DiorOrchestrationService from '../src/index.ts'
+import { diamondGraph } from './graph.ts'
 
 const contexts: Context[] = []
 const roots: string[] = []
@@ -20,12 +22,6 @@ class FlushObserver extends Service {
     super(ctx, 'diorFlushObserver')
     ctx.on('session/flush', () => {})
   }
-}
-
-function profiles(): Record<(typeof DIOR_PHASE_IDS)[number], DiorProviderProfileInput> {
-  return Object.fromEntries(DIOR_PHASE_IDS.map(id => [id, {
-    providerName: 'spawn', model: 'mock', reasoningEffort: 'medium',
-  }])) as Record<(typeof DIOR_PHASE_IDS)[number], DiorProviderProfileInput>
 }
 
 function lead(ctx: Context) {
@@ -55,7 +51,16 @@ afterEach(async () => {
 })
 
 describe('Dior orchestration with the real Agent Teams service', () => {
-  it('persists the intent/checkpoints and creates the real linear task board', async () => {
+  it('keeps the GraphSpec node bound under the real Team task limit', () => {
+    // Both are real imported values: a graph that validates can never exceed
+    // the task budget the Team service enforces at its default configuration.
+    const defaultMaxTasks = (TeamService.Config({}) as { maxTasks: number }).maxTasks
+    expect(MAX_NODES).toBe(128)
+    expect(defaultMaxTasks).toBe(256)
+    expect(MAX_NODES).toBeLessThan(defaultMaxTasks)
+  })
+
+  it('persists the intent/checkpoints and creates the real parallel task board', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-dior-real-team-'))
     roots.push(root)
     const ctx = new Context()
@@ -70,17 +75,26 @@ describe('Dior orchestration with the real Agent Teams service', () => {
     await ctx.plugin(DiorOrchestrationService)
     const agent = lead(ctx)
 
-    const run = await ctx.diorOrchestration.start(agent, { objective: 'real Team', profiles: profiles() })
+    const run = await ctx.diorOrchestration.start(agent, {
+      objective: 'real Team',
+      graphSpec: diamondGraph(),
+      repository: 'repo',
+      targetBranch: 'main',
+    })
     expect(run.status).toBe('ready')
     const tasks = ctx.agentTeams.listTasks(agent)
-    expect(tasks.map(task => [task.subject, task.blockedBy])).toEqual([
-      ['plan', []],
-      ['plan_audit', [TeamTaskId(tasks[0]!.id)]],
-      ['execute', [TeamTaskId(tasks[1]!.id)]],
-      ['review', [TeamTaskId(tasks[2]!.id)]],
-      ['host_verify', [TeamTaskId(tasks[3]!.id)]],
-    ])
-    expect(run.phases.map(phase => phase.taskId)).toEqual(tasks.map(task => task.id))
+    const byNode = new Map(run.nodes.map(entry => [entry.nodeId as string, entry.taskId] as const))
+    const blockedBy = (nodeId: string): string[] =>
+      [...tasks.find(task => task.id === byNode.get(nodeId))?.blockedBy ?? []].sort()
+
+    expect(blockedBy('plan')).toEqual([])
+    expect(blockedBy('left')).toEqual([byNode.get('plan')])
+    expect(blockedBy('right')).toEqual([byNode.get('plan')])
+    expect(blockedBy('synthesis')).toEqual([byNode.get('left'), byNode.get('right')].sort())
+    expect(blockedBy('review')).toEqual([byNode.get('synthesis')])
+
+    // The real board agrees that both branch roots are dispatchable at once.
+    expect(tasks.filter(task => task.ready).map(task => task.id)).toEqual([byNode.get('plan')])
     expect(run.goal).toEqual({ id: run.goal?.id, initialRevision: 1 })
   })
 })

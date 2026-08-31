@@ -10,6 +10,9 @@ export type MemoryFileName = 'MEMORY.md' | 'USER.md'
 /** Why a human-facing review produced one learning candidate. */
 export type MemoryCandidateOrigin = 'review' | 'host_verify'
 
+/** Closed subject taxonomy a learning candidate must declare. */
+export type MemoryCandidateCategory = 'user' | 'project' | 'skill-domain'
+
 /** Stable identity of one reviewable learning candidate. */
 export type MemoryCandidateId = Branded<'MemoryCandidateId'>
 
@@ -97,6 +100,7 @@ export interface MemoryCandidateSnapshot {
   /** SHA-256 digest used by the idempotent file marker. */
   readonly contentSha256: string
   readonly origin: MemoryCandidateOrigin
+  readonly category: MemoryCandidateCategory
   readonly status: MemoryCandidateStatus
 }
 
@@ -144,6 +148,8 @@ export interface MemoryCandidateInput {
   readonly target?: MemoryFileName
   /** Review stage that produced the candidate; defaults to `review`. */
   readonly origin?: MemoryCandidateOrigin
+  /** Subject taxonomy for the candidate; defaults to `project`. */
+  readonly category?: MemoryCandidateCategory
 }
 
 /** Compare-and-set request for one candidate transition. */

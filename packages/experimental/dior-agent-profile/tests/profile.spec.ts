@@ -8,13 +8,14 @@ import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { describe, expect, it } from 'vitest'
 import * as yaml from 'js-yaml'
-import { Context } from '@deepseek-ai/cordis'
+import { Context, Service } from '@deepseek-ai/cordis'
 import Include, {
   applyEntryPatches,
   entryListSchema,
 } from '@deepseek-ai/cordis-plugin-include'
 import Loader, { type EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
 import InvariantRegistry from '@deepseek-ai/dsh-invariants'
+import CommandRuntime from '@deepseek-ai/dsh-commands'
 import * as ProfileInvariant from '../src/invariant.ts'
 
 interface PatchEntry extends EntryOptions {
@@ -43,22 +44,27 @@ const teamsPatchPath = join(repositoryRoot, 'packages/experimental/agent-team-pr
 const builtEntryPath = join(packageRoot, 'lib/index.js')
 const builtInvariantEntryPath = join(packageRoot, 'lib/invariant.js')
 
-const phaseIds = ['plan', 'plan_audit', 'execute', 'review', 'host_verify'] as const
-const phaseEnvNames = Object.fromEntries(phaseIds.map(phase => [
-  phase,
+/** The three model-bearing catalog roles; `host` is fixed deterministic metadata, not environment-driven. */
+const modelRoleIds = ['reasoning', 'critique', 'implementation'] as const
+const roleEnvNames = Object.fromEntries(modelRoleIds.map(role => [
+  role,
   {
-    model: `DIOR_${phase.toUpperCase()}_MODEL`,
-    reasoningEffort: `DIOR_${phase.toUpperCase()}_REASONING_EFFORT`,
+    provider: `DIOR_${role.toUpperCase()}_PROVIDER`,
+    model: `DIOR_${role.toUpperCase()}_MODEL`,
+    reasoningEffort: `DIOR_${role.toUpperCase()}_REASONING_EFFORT`,
   },
-])) as Record<(typeof phaseIds)[number], { model: string; reasoningEffort: string }>
+])) as Record<(typeof modelRoleIds)[number], { provider: string; model: string; reasoningEffort: string }>
 
 const fixtureEnvironmentKeys = [
   'DSH_HOME',
   'DIOR_GIT_PATH',
+  'DIOR_GH_PATH',
   'DIOR_CODEX_HOME',
-  ...phaseIds.flatMap(phase => [
-    phaseEnvNames[phase].model,
-    phaseEnvNames[phase].reasoningEffort,
+  'DIOR_WORKTREE_ROOT',
+  ...modelRoleIds.flatMap(role => [
+    roleEnvNames[role].provider,
+    roleEnvNames[role].model,
+    roleEnvNames[role].reasoningEffort,
   ]),
 ]
 
@@ -67,10 +73,13 @@ const profileDependencies = {
   '@deepseek-ai/dsh-subagent-claude-code': 'workspace:^',
   '@deepseek-ai/dsh-experimental-dior-memory': 'workspace:^',
   '@deepseek-ai/dsh-experimental-dior-worktree-verifier': 'workspace:^',
+  '@deepseek-ai/dsh-experimental-dior-worktree-manager': 'workspace:^',
+  '@deepseek-ai/dsh-experimental-dior-git-gateway': 'workspace:^',
   '@deepseek-ai/dsh-experimental-dior-agent': 'workspace:^',
   '@deepseek-ai/dsh-experimental-dior-agent-presets': 'workspace:^',
-  '@deepseek-ai/dsh-experimental-dior-phase-runner': 'workspace:^',
+  '@deepseek-ai/dsh-experimental-dior-node-runner': 'workspace:^',
   '@deepseek-ai/dsh-experimental-dior-controller': 'workspace:^',
+  '@deepseek-ai/dsh-experimental-dior-workflow-catalog': 'workspace:^',
   '@deepseek-ai/dsh-experimental-command-dior-agent': 'workspace:^',
 } as const
 
@@ -138,9 +147,11 @@ function fixtureEnvironment(root: string): Record<string, string> {
     ['DSH_HOME', root],
     ['DIOR_GIT_PATH', execFileSync('which', ['git'], { encoding: 'utf8' }).trim()],
     ['DIOR_CODEX_HOME', join(root, 'codex-home')],
-    ...phaseIds.flatMap(phase => [
-      [phaseEnvNames[phase].model, `fixture-${phase}-model`] as [string, string],
-      [phaseEnvNames[phase].reasoningEffort, `fixture-${phase}-reasoning`] as [string, string],
+    ['DIOR_WORKTREE_ROOT', join(root, 'worktrees')],
+    ...modelRoleIds.flatMap(role => [
+      [roleEnvNames[role].provider, 'codex'] as [string, string],
+      [roleEnvNames[role].model, `fixture-${role}-model`] as [string, string],
+      [roleEnvNames[role].reasoningEffort, `fixture-${role}-reasoning`] as [string, string],
     ]),
   ]
   return Object.fromEntries(entries)
@@ -213,6 +224,92 @@ async function bootRows(rows: readonly PatchEntry[], environment: Record<string,
   return { context, root, configs }
 }
 
+/** Reject the promise if it has not settled by `timeoutMs`, with a diagnostic naming what hung. */
+function withBootTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<never>((_resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`${label} did not settle within ${timeoutMs}ms — a fiber is likely stuck pending on an unresolved injected service`))
+      }, timeoutMs)
+      timer.unref()
+    }),
+  ])
+}
+
+/** Minimal live `diorOrchestration` stand-in: registers the service `command-dior-agent` injects, nothing else. */
+class StubDiorOrchestration extends Service {
+  constructor(ctx: Context) { super(ctx, 'diorOrchestration') }
+}
+
+/**
+ * Boot every row the composed profile inserts, keeping each row's REAL
+ * module name (no `fixture:` rename), so the Loader resolves `inject`
+ * requirements exactly as a real deployment would. This is what
+ * `bootRows`'s renamed-fixture stubs cannot exercise: whether the composed
+ * patch chain actually mounts every service a consumer injects. A row whose
+ * service the patch forgets to mount leaves the consumer's fiber pending
+ * forever rather than failing a config-capture assertion, so `command-dior-agent`
+ * and `dior-workflow-catalog` load as their real modules, `dior-agent` loads
+ * as a minimal live stand-in registering the `diorOrchestration` service name
+ * `command-dior-agent` also injects, and every other row — providers and
+ * services needing a capability graph this test does not build (`agents`,
+ * `sessions`, `fs`, `subprocess`) — loads as a dormant stub that registers no
+ * service, matching how those rows are not on `command-dior-agent`'s
+ * `inject` path.
+ */
+async function bootComposedProfile(environment: Record<string, string>): Promise<Context> {
+  const rows = composedRows()
+  const root = await mkdtemp(join(tmpdir(), 'dsh-dior-agent-profile-boot-'))
+  const configPath = join(root, 'cordis.yml')
+  await writeFile(configPath, yaml.dump(rows, {
+    schema: entryListSchema,
+    lineWidth: -1,
+    noRefs: true,
+  }))
+
+  const modules = new Map<string, unknown>([
+    ['@deepseek-ai/dsh-commands', CommandRuntime],
+    ['@deepseek-ai/dsh-experimental-dior-workflow-catalog', await import('@deepseek-ai/dsh-experimental-dior-workflow-catalog')],
+    ['@deepseek-ai/dsh-experimental-command-dior-agent', await import('@deepseek-ai/dsh-experimental-command-dior-agent')],
+    ['@deepseek-ai/dsh-experimental-dior-agent', StubDiorOrchestration],
+  ])
+  for (const row of flattenRows(rows)) {
+    const name = requiredText(row.name, 'row module')
+    if (modules.has(name)) continue
+    modules.set(name, { name: `stub:${name}`, apply: () => {} })
+  }
+
+  const context = new Context()
+  context.baseUrl = `${pathToFileURL(root).href}/`
+  context.provide('dshHomePath', (...segments: string[]) => join(root, ...segments))
+  await context.plugin(Loader)
+  context.loader.builtins.include = Include
+  context.loader.internal = {
+    version: 'v2',
+    async import(specifier: string) {
+      const module = modules.get(specifier)
+      if (module === undefined) throw new Error(`unexpected Loader import: ${specifier}`)
+      return module
+    },
+  } as unknown as NonNullable<typeof context.loader.internal>
+  const restore = setEnvironment(environment)
+  try {
+    await context.loader.create({
+      name: 'cordis:include',
+      config: { path: pathToFileURL(configPath).href },
+    })
+    await withBootTimeout(context.loader.await(), 5_000, 'profile boot')
+  } catch (error: unknown) {
+    await context.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+    throw error
+  } finally {
+    restore()
+  }
+  return context
+}
+
 function composedRows(): PatchEntry[] {
   let rows = applyEntryPatches([], parseList(basePatchPath), () => {})
   rows = applyEntryPatches(rows, parseList(teamsPatchPath), () => {})
@@ -237,9 +334,12 @@ describe('Dior-agent Host profile bundle', () => {
       'dior-claude',
       'dior-memory',
       'dior-worktree-verifier',
+      'dior-worktree-manager',
+      'dior-git-gateway',
       'dior-agent',
-      'dior-phase-runner',
+      'dior-node-runner',
       'dior-controller',
+      'dior-workflow-catalog',
       'command-dior-agent',
     ])
     expect(new Set(rows.map(row => requiredText(row.id, 'profile id'))).size).toBe(rows.length)
@@ -284,14 +384,37 @@ describe('Dior-agent Host profile bundle', () => {
         },
       },
     })
+    expect(findInserted(patches, 'dior-worktree-manager')).toMatchObject({
+      name: '@deepseek-ai/dsh-experimental-dior-worktree-manager',
+      config: {
+        gitPath: {
+          __jsExpr: "process.env.DIOR_GIT_PATH || (() => { throw new Error('DIOR_GIT_PATH is required') })()",
+        },
+        worktreeRoot: {
+          __jsExpr: "process.env.DIOR_WORKTREE_ROOT || (() => { throw new Error('DIOR_WORKTREE_ROOT is required') })()",
+        },
+      },
+    })
+    expect(findInserted(patches, 'dior-git-gateway')).toMatchObject({
+      name: '@deepseek-ai/dsh-experimental-dior-git-gateway',
+      config: {
+        gitPath: {
+          __jsExpr: "process.env.DIOR_GIT_PATH || (() => { throw new Error('DIOR_GIT_PATH is required') })()",
+        },
+        pullRequestClientPath: { __jsExpr: 'process.env.DIOR_GH_PATH' },
+      },
+    })
     expect(findInserted(patches, 'dior-agent')).toMatchObject({
       name: '@deepseek-ai/dsh-experimental-dior-agent',
     })
-    expect(findInserted(patches, 'dior-phase-runner')).toMatchObject({
-      name: '@deepseek-ai/dsh-experimental-dior-phase-runner',
+    expect(findInserted(patches, 'dior-node-runner')).toMatchObject({
+      name: '@deepseek-ai/dsh-experimental-dior-node-runner',
     })
     expect(findInserted(patches, 'dior-controller')).toMatchObject({
       name: '@deepseek-ai/dsh-experimental-dior-controller',
+    })
+    expect(findInserted(patches, 'dior-workflow-catalog')).toMatchObject({
+      name: '@deepseek-ai/dsh-experimental-dior-workflow-catalog',
     })
     expect(findInserted(patches, 'command-dior-agent')).toMatchObject({
       name: '@deepseek-ai/dsh-experimental-command-dior-agent',
@@ -313,9 +436,12 @@ describe('Dior-agent Host profile bundle', () => {
     expect(ids.filter(id => id === 'dior-claude')).toHaveLength(1)
     expect(ids.filter(id => id === 'dior-memory')).toHaveLength(1)
     expect(ids.filter(id => id === 'dior-worktree-verifier')).toHaveLength(1)
+    expect(ids.filter(id => id === 'dior-worktree-manager')).toHaveLength(1)
+    expect(ids.filter(id => id === 'dior-git-gateway')).toHaveLength(1)
     expect(ids.filter(id => id === 'dior-agent')).toHaveLength(1)
-    expect(ids.filter(id => id === 'dior-phase-runner')).toHaveLength(1)
+    expect(ids.filter(id => id === 'dior-node-runner')).toHaveLength(1)
     expect(ids.filter(id => id === 'dior-controller')).toHaveLength(1)
+    expect(ids.filter(id => id === 'dior-workflow-catalog')).toHaveLength(1)
     expect(ids.filter(id => id === 'command-dior-agent')).toHaveLength(1)
     expect(flattenRows(rows).findIndex(row => row.id === 'dior-agent'))
       .toBeGreaterThan(flattenRows(teamsRows).length - 1)
@@ -330,6 +456,14 @@ describe('Dior-agent Host profile bundle', () => {
       expect(composition.configs.get('dior-memory')).toEqual({ root: join(composition.root, 'dior-agent') })
       expect(composition.configs.get('dior-worktree-verifier')).toEqual({
         gitPath: environment.DIOR_GIT_PATH,
+      })
+      expect(composition.configs.get('dior-worktree-manager')).toEqual({
+        gitPath: environment.DIOR_GIT_PATH,
+        worktreeRoot: environment.DIOR_WORKTREE_ROOT,
+      })
+      expect(composition.configs.get('dior-git-gateway')).toEqual({
+        gitPath: environment.DIOR_GIT_PATH,
+        pullRequestClientPath: undefined,
       })
       expect(composition.configs.get('dior-codex')).toMatchObject({
         providerName: 'dior-codex',
@@ -348,19 +482,20 @@ describe('Dior-agent Host profile bundle', () => {
         disallowedTools: ['Edit', 'Write', 'NotebookEdit', 'PowerShell', 'REPL'],
       })
       const commandConfig = composition.configs.get('command-dior-agent') as {
-        profiles: Record<(typeof phaseIds)[number], Record<string, unknown>>
+        profiles: Record<(typeof modelRoleIds)[number] | 'host', Record<string, unknown>>
       }
-      for (const phase of phaseIds) {
-        expect(commandConfig.profiles[phase]).toMatchObject({
-          providerName: phase === 'plan' || phase === 'review'
-            ? 'dior-claude'
-            : phase === 'plan_audit'
-              ? 'dior-codex-audit'
-              : phase === 'host_verify' ? 'deterministic-host' : 'dior-codex',
-          model: phase === 'host_verify' ? 'host-verify' : environment[phaseEnvNames[phase].model],
-          reasoningEffort: phase === 'host_verify' ? 'deterministic' : environment[phaseEnvNames[phase].reasoningEffort],
+      for (const role of modelRoleIds) {
+        expect(commandConfig.profiles[role]).toEqual({
+          provider: environment[roleEnvNames[role].provider],
+          model: environment[roleEnvNames[role].model],
+          reasoningEffort: environment[roleEnvNames[role].reasoningEffort],
         })
       }
+      expect(commandConfig.profiles.host).toEqual({
+        provider: 'deepseek',
+        model: 'host-verify',
+        reasoningEffort: 'deterministic',
+      })
     } finally {
       await composition.context.fiber.dispose()
       await rm(composition.root, { recursive: true, force: true })
@@ -368,11 +503,27 @@ describe('Dior-agent Host profile bundle', () => {
     }
   })
 
-  it('fails during Loader evaluation when a required phase environment value is absent', async () => {
+  it('resolves an optional configured pull-request client path without failing the load', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-dior-profile-gh-path-'))
+    const environment: Record<string, string> = { ...fixtureEnvironment(root), DIOR_GH_PATH: join(root, 'gh') }
+    const composition = await bootRows(composedRows(), environment)
+    try {
+      expect(composition.configs.get('dior-git-gateway')).toEqual({
+        gitPath: environment.DIOR_GIT_PATH,
+        pullRequestClientPath: environment.DIOR_GH_PATH,
+      })
+    } finally {
+      await composition.context.fiber.dispose()
+      await rm(composition.root, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('fails during Loader evaluation when a required role environment value is absent', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-dior-profile-missing-env-'))
     const environment = fixtureEnvironment(root)
-    delete environment.DIOR_PLAN_MODEL
-    await expect(bootRows(composedRows(), environment)).rejects.toThrow('DIOR_PLAN_MODEL')
+    delete environment.DIOR_REASONING_PROVIDER
+    await expect(bootRows(composedRows(), environment)).rejects.toThrow('DIOR_REASONING_PROVIDER')
     await rm(root, { recursive: true, force: true })
   })
 
@@ -380,7 +531,18 @@ describe('Dior-agent Host profile bundle', () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-dior-profile-missing-git-'))
     const environment = fixtureEnvironment(root)
     delete environment.DIOR_GIT_PATH
-    await expect(bootRows(composedRows(), environment)).rejects.toThrow('DIOR_GIT_PATH')
+    // Both dior-worktree-verifier and dior-git-gateway fail loud on the same
+    // missing DIOR_GIT_PATH, so the Loader's aggregate error collapses to its
+    // generic multi-entry message rather than surfacing one row's text.
+    await expect(bootRows(composedRows(), environment)).rejects.toThrow('loader entries failed to apply')
+    await rm(root, { recursive: true, force: true })
+  })
+
+  it('fails during Loader evaluation when the required worktree root is absent', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-dior-profile-missing-worktree-root-'))
+    const environment = fixtureEnvironment(root)
+    delete environment.DIOR_WORKTREE_ROOT
+    await expect(bootRows(composedRows(), environment)).rejects.toThrow('DIOR_WORKTREE_ROOT')
     await rm(root, { recursive: true, force: true })
   })
 
@@ -395,25 +557,53 @@ describe('Dior-agent Host profile bundle', () => {
   it('uses raw Loader expressions for required values and fixed host metadata', () => {
     const command = findInserted(parseList(profilePatchPath), 'command-dior-agent')
     const profiles = (command.config as { profiles: Record<string, Record<string, unknown>> }).profiles
-    for (const phase of phaseIds) {
-      const profile = profiles[phase]
-      if (profile === undefined) throw new Error(`missing ${phase} profile`)
-      if (phase === 'host_verify') {
-        expect(profile).toEqual({
-          providerName: 'deterministic-host',
-          model: 'host-verify',
-          reasoningEffort: 'deterministic',
-          approvalPolicy: 'not-required',
-        })
-        continue
-      }
-      expect(profile.providerName).toBe(phase === 'plan' || phase === 'review'
-        ? 'dior-claude'
-        : phase === 'plan_audit' ? 'dior-codex-audit' : 'dior-codex')
-      expect(expression(profile.model)).toContain(`process.env.${phaseEnvNames[phase].model}`)
-      expect(expression(profile.reasoningEffort)).toContain(`process.env.${phaseEnvNames[phase].reasoningEffort}`)
+    for (const role of modelRoleIds) {
+      const profile = profiles[role]
+      if (profile === undefined) throw new Error(`missing ${role} profile`)
+      expect(expression(profile.provider)).toContain(`process.env.${roleEnvNames[role].provider}`)
+      expect(expression(profile.model)).toContain(`process.env.${roleEnvNames[role].model}`)
+      expect(expression(profile.reasoningEffort)).toContain(`process.env.${roleEnvNames[role].reasoningEffort}`)
+      expect(expression(profile.provider)).toContain('throw new Error')
       expect(expression(profile.model)).toContain('throw new Error')
       expect(expression(profile.reasoningEffort)).toContain('throw new Error')
+    }
+    expect(profiles.host).toEqual({
+      provider: 'deepseek',
+      model: 'host-verify',
+      reasoningEffort: 'deterministic',
+    })
+  })
+
+  it('fails gitPath loud but leaves pullRequestClientPath as a bare optional passthrough', () => {
+    const gateway = findInserted(parseList(profilePatchPath), 'dior-git-gateway')
+    const config = gateway.config as { gitPath: unknown; pullRequestClientPath: unknown }
+    expect(expression(config.gitPath)).toContain('process.env.DIOR_GIT_PATH')
+    expect(expression(config.gitPath)).toContain('throw new Error')
+    expect(expression(config.pullRequestClientPath)).toBe('process.env.DIOR_GH_PATH')
+  })
+
+  it('fails both gitPath and worktreeRoot loud for the worktree manager', () => {
+    const manager = findInserted(parseList(profilePatchPath), 'dior-worktree-manager')
+    const config = manager.config as { gitPath: unknown; worktreeRoot: unknown }
+    expect(expression(config.gitPath)).toContain('process.env.DIOR_GIT_PATH')
+    expect(expression(config.gitPath)).toContain('throw new Error')
+    expect(expression(config.worktreeRoot)).toContain('process.env.DIOR_WORKTREE_ROOT')
+    expect(expression(config.worktreeRoot)).toContain('throw new Error')
+  })
+
+  it('boots to completion with every service /create-task injects present, and registers /create-task', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-dior-profile-full-boot-'))
+    const environment = fixtureEnvironment(root)
+    const context = await bootComposedProfile(environment)
+    try {
+      expect(context.get('commands')).toBeDefined()
+      expect(context.get('diorOrchestration')).toBeDefined()
+      expect(context.get('diorWorkflowCatalog')).toBeDefined()
+      const commandNames = context.commands.list({} as never).map(command => command.name)
+      expect(commandNames).toContain('create-task')
+    } finally {
+      await context.fiber.dispose()
+      await rm(root, { recursive: true, force: true })
     }
   })
 

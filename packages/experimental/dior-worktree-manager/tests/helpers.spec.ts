@@ -114,17 +114,17 @@ describe('config validation', () => {
     expectReject(() => resolveConfig({ gitPath: '/a/../b' } as never), 'path-traversal', /must not contain/)
     expectReject(() => resolveConfig({ gitPath: '/a/./b' } as never), 'invalid-input', /normalized/)
     expectReject(
-      () => resolveConfig({ gitPath: GIT_PATH, worktreeRoot: ROOT, maxOutputBytes: 0 } as never),
+      () => resolveConfig({ gitPath: GIT_PATH, worktreeRoot: ROOT, maxOutputBytes: 0 }),
       'invalid-input',
       /positive safe integer/,
     )
     expectReject(
-      () => resolveConfig({ gitPath: GIT_PATH, worktreeRoot: ROOT, timeoutMs: MAX_TIMER_DELAY_MS + 1 } as never),
+      () => resolveConfig({ gitPath: GIT_PATH, worktreeRoot: ROOT, timeoutMs: MAX_TIMER_DELAY_MS + 1 }),
       'invalid-input',
       /no greater than/,
     )
     expectReject(
-      () => resolveConfig({ gitPath: GIT_PATH, worktreeRoot: ROOT, graceMs: MAX_TIMER_DELAY_MS + 1 } as never),
+      () => resolveConfig({ gitPath: GIT_PATH, worktreeRoot: ROOT, graceMs: MAX_TIMER_DELAY_MS + 1 }),
       'invalid-input',
       /no greater than/,
     )
@@ -178,11 +178,11 @@ describe('request validation', () => {
   it('detaches an accepted status request and normalizes expected paths', () => {
     const signal = new AbortController().signal
     const request = validateStatusRequest(
-      statusInput({ expectedPaths: ['docs\\note.md', 'src/index.ts'] }),
+      statusInput({ expectedPaths: ['notes\\example.txt', 'src/index.ts'] }),
       config,
     )
 
-    expect(request.expectedPaths).toEqual(['docs/note.md', 'src/index.ts'])
+    expect(request.expectedPaths).toEqual(['notes/example.txt', 'src/index.ts'])
     expect(request.signal).toBeUndefined()
     expect(validateStatusRequest(statusInput({ signal }), config).signal).toBe(signal)
   })
@@ -395,6 +395,7 @@ describe('lifecycle helpers', () => {
     await expect(awaitWithAbort(Promise.resolve('value'), idle.signal)).resolves.toBe('value')
     await expect(awaitWithAbort(Promise.reject(new Error('inner')), idle.signal)).rejects.toThrow('inner')
     // A primitive rejection is normalized into an Error before it reaches a caller.
+    // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- non-Error rejection is the case under test
     await expect(awaitWithAbort(Promise.reject('primitive'), idle.signal)).rejects.toThrow('primitive')
 
     // An already-aborted signal is classified synchronously, before any await.
@@ -462,5 +463,5 @@ function fakeHandle(overrides: Partial<SubprocessHandle>): SubprocessHandle {
     terminate: () => {},
     waitForExit: async () => true,
     ...overrides,
-  } as SubprocessHandle
+  }
 }

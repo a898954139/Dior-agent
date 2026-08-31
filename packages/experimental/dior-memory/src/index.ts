@@ -247,6 +247,7 @@ export class DiorMemoryService extends Service {
           content: candidateInput.content,
           contentSha256: sha256Text(candidateInput.content),
           origin: candidateInput.origin,
+          category: candidateInput.category,
           status: 'pending',
         }
         await this.appendAndFlush(agent, 'dior/memory/candidate', {

@@ -3,20 +3,17 @@
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands'
-import { DiorError, DIOR_PHASE_IDS } from '@deepseek-ai/dsh-experimental-dior-agent'
-import type {
-  DiorProviderProfileMap,
-  DiorProviderProfileSnapshot,
-  DiorStartRequest,
-} from '@deepseek-ai/dsh-experimental-dior-agent'
+import { DiorError } from '@deepseek-ai/dsh-experimental-dior-agent'
+import type { DiorStartRequest } from '@deepseek-ai/dsh-experimental-dior-agent'
+import type {} from '@deepseek-ai/dsh-experimental-dior-workflow-catalog'
+import type { PhaseProfile } from '@deepseek-ai/dsh-experimental-dior-contracts/types'
 
 export const name = 'command-dior-agent'
-export const inject = ['commands', 'diorOrchestration']
+export const inject = ['commands', 'diorOrchestration', 'diorWorkflowCatalog']
 
-const USAGE = 'Usage: /create-task <objective>'
-const APPROVAL_POLICIES = ['manual', 'automatic', 'required', 'not-required'] as const
-const BOUND_FIELDS = ['maxTurns', 'maxTokens', 'timeoutMs'] as const
-const PROFILE_FIELDS = ['providerName', 'model', 'reasoningEffort', 'bounds', 'approvalPolicy'] as const
+const USAGE = 'Usage: /create-task <objective> [--repository <path>] --target-branch <branch>'
+const MAX_FLAG_VALUE_LENGTH = 1_024
+const PROFILE_FIELDS = ['provider', 'model', 'reasoningEffort'] as const
 const CONFIG_FIELDS = ['profiles'] as const
 
 /** Reject fields outside one explicitly owned configuration object. */
@@ -30,45 +27,18 @@ function rejectUnknownFields<T extends Record<string, unknown>>(
   return value
 }
 
-/** Bound values accepted by one Dior provider profile. */
-const boundsConfig = z.transform(
-  z.object({
-    maxTurns: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER),
-    maxTokens: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER),
-    timeoutMs: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER),
-  }),
-  (value) => {
-    rejectUnknownFields(value, [...BOUND_FIELDS], 'provider profile bounds')
-    if (Object.keys(value).length === 0) {
-      throw new TypeError('provider profile bounds must contain at least one limit')
-    }
-    return value
-  },
-)
-
-/** Provider profile configured for one Dior phase. */
+/** Provider profile bound to one catalog profile id (`reasoning`, `critique`, `implementation`, `host`). */
 const profileConfig = z.transform(
   z.object({
-    providerName: z.string().min(1).required(),
+    provider: z.union(['claude-code', 'codex', 'deepseek']),
     model: z.string().min(1).required(),
     reasoningEffort: z.string().min(1).required(),
-    bounds: z.union([boundsConfig, z.never()]),
-    approvalPolicy: z.union([...APPROVAL_POLICIES]),
   }),
-  value => rejectUnknownFields(value, [...PROFILE_FIELDS], 'provider profile'),
+  value => rejectUnknownFields(value, [...PROFILE_FIELDS], 'catalog profile'),
 )
 
-/** Explicit provider profiles required by the fixed five-phase Dior run. */
-const profilesConfig = z.transform(
-  z.object({
-    plan: profileConfig.required(),
-    plan_audit: profileConfig.required(),
-    execute: profileConfig.required(),
-    review: profileConfig.required(),
-    host_verify: profileConfig.required(),
-  }),
-  value => rejectUnknownFields(value, [...DIOR_PHASE_IDS], 'Dior profiles'),
-)
+/** Optional profile catalog overriding the selected workflow definition's own defaults. */
+const profilesConfig = z.union([z.dict(profileConfig), z.never()])
 
 /** Stable command errors for known Dior business rejection codes. */
 const DIOR_ERROR_TEXT: Readonly<Record<string, string>> = {
@@ -76,61 +46,126 @@ const DIOR_ERROR_TEXT: Readonly<Record<string, string>> = {
   DIOR_NOT_READY: 'Dior-agent is not ready because a required service is unavailable.',
   DIOR_INVALID_CONFIG: 'Dior-agent rejected its deployment configuration.',
   DIOR_INVALID_OBJECTIVE: 'Dior-agent rejected the objective.',
-  DIOR_INVALID_PROFILE: 'Dior-agent rejected one or more phase profiles.',
+  DIOR_INVALID_GRAPH: 'Dior-agent rejected the generated workflow graph.',
+  DIOR_INVALID_REPOSITORY: 'Dior-agent rejected the repository or target branch.',
   DIOR_ALREADY_EXISTS: 'Dior-agent already has a run for this agent.',
   DIOR_RESUME_REQUIRED: 'Dior-agent has an incomplete run; resume it before starting another.',
   DIOR_ABORTED: 'Dior-agent creation was cancelled.',
   DIOR_DURABILITY_UNAVAILABLE: 'Dior-agent cannot start because Session durability is unavailable.',
-  DIOR_PROVISIONING_FAILED: 'Dior-agent could not provision all five phases.',
+  DIOR_PROVISIONING_FAILED: 'Dior-agent could not provision the selected workflow.',
   DIOR_INVALID_EVENT: 'Dior-agent rejected its durable event stream.',
   DIOR_DISPOSED: 'Dior-agent is unavailable because its service is disposed.',
 }
 
-/** Explicit provider profiles required by the fixed five-phase Dior run. */
+/** Optional deployment-bound profile catalog, keyed by catalog profile id. */
 export interface Config {
-  /** One provider profile for each fixed Dior phase. */
-  readonly profiles: DiorProviderProfileMap
+  /** Profile catalog overriding the selected workflow definition's own defaults. */
+  readonly profiles?: { readonly [profileId: string]: PhaseProfile }
 }
 
-/** Loader schema for the explicit five-phase provider profile map. */
+/** Loader schema for the optional deployment-bound profile catalog. */
 export const Config: z<Config> = z.transform(
-  z.object({ profiles: profilesConfig.required() }),
+  z.object({ profiles: profilesConfig }),
   value => rejectUnknownFields(value, [...CONFIG_FIELDS], 'command-dior-agent configuration'),
 ) as z<Config>
 
-/** Detach configured profile objects before a command can hand them to a service. */
-function resolveProfiles(config: Config): DiorProviderProfileMap {
-  return Object.fromEntries(DIOR_PHASE_IDS.map((phase) => {
-    const profile: DiorProviderProfileSnapshot = config.profiles[phase]
-    return [phase, {
-      ...profile,
-      ...profile.bounds === undefined ? {} : { bounds: { ...profile.bounds } },
-    }]
-  })) as DiorProviderProfileMap
+/** One parsed `/create-task` invocation before the catalog and orchestration service run. */
+interface ParsedInvocation {
+  readonly objective: string
+  readonly repository: string | undefined
+  readonly targetBranch: string
 }
 
-/** Execute one objective-only Dior start without opening a model turn. */
+/** Recognized `/create-task` flags; `--target-branch` is mandatory, `--repository` is optional. */
+const FLAGS = new Map<string, 'repository' | 'targetBranch'>([
+  ['--repository', 'repository'],
+  ['--target-branch', 'targetBranch'],
+])
+
+/**
+ * Split `/create-task`'s raw input into its objective text and `--repository`/
+ * `--target-branch` flag values. Parsing is fail-closed: an unknown flag, a
+ * flag missing its value, or a duplicate flag is rejected rather than
+ * guessed at.
+ * @param rawInput - the exact text following the command name.
+ * @returns the objective and any supplied flag values, or an error message.
+ */
+function parseInvocationLine(rawInput: string): ParsedInvocation | string {
+  const tokens = rawInput.split(/\s+/u).filter(token => token.length > 0)
+  const objectiveWords: string[] = []
+  const values = new Map<'repository' | 'targetBranch', string>()
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index] as string
+    const flag = FLAGS.get(token)
+    if (flag === undefined) {
+      objectiveWords.push(token)
+      continue
+    }
+    const value = tokens[index + 1]
+    if (value === undefined) return `${token} requires a value`
+    if (value.length > MAX_FLAG_VALUE_LENGTH) return `${token} value exceeds ${MAX_FLAG_VALUE_LENGTH} characters`
+    if (values.has(flag)) return `${token} was supplied more than once`
+    values.set(flag, value)
+    index += 1
+  }
+  const objective = objectiveWords.join(' ')
+  if (objective.length === 0) return USAGE
+  const targetBranch = values.get('targetBranch')
+  if (targetBranch === undefined) {
+    return '/create-task requires --target-branch <branch>: Dior-agent never defaults to main or master.'
+  }
+  return { objective, repository: values.get('repository'), targetBranch }
+}
+
+/**
+ * Resolve the repository an explicit `--repository` flag did not name. The
+ * default is the calling agent's current session workspace, read explicitly
+ * here rather than defaulted inside the orchestration service.
+ * @param invocation - the command invocation whose agent owns the session.
+ * @returns the explicit repository flag value, or the agent's session cwd.
+ */
+function resolveRepository(explicit: string | undefined, invocation: CommandInvocation): string | undefined {
+  return explicit ?? invocation.agent.session.header.cwd
+}
+
+/** Execute one `/create-task` invocation: parse, select, materialize, and start. */
 async function executeCreateTask(
   ctx: Context,
-  profiles: DiorProviderProfileMap,
+  profiles: { readonly [profileId: string]: PhaseProfile } | undefined,
   invocation: CommandInvocation,
   signal: AbortSignal,
 ): Promise<CommandResult> {
-  const objective = invocation.rawInput.trim()
-  if (objective.length === 0) return { kind: 'error', text: USAGE }
+  const parsed = parseInvocationLine(invocation.rawInput)
+  if (typeof parsed === 'string') return { kind: 'error', text: parsed }
+  const repository = resolveRepository(parsed.repository, invocation)
+  if (repository === undefined) {
+    return {
+      kind: 'error',
+      text: '/create-task could not resolve a repository: pass --repository <path> or run it from a session with a workspace.',
+    }
+  }
   if (signal.aborted) {
     return { kind: 'error', text: 'Dior-agent task creation cancelled.' }
   }
   try {
+    const selection = ctx.diorWorkflowCatalog.select(parsed.objective)
+    const graphSpec = ctx.diorWorkflowCatalog.materialize(
+      selection.id,
+      selection.reason,
+      profiles === undefined ? undefined : structuredClone(profiles),
+    )
     const request: DiorStartRequest & { readonly signal: AbortSignal } = {
-      objective,
-      profiles: structuredClone(profiles),
+      objective: parsed.objective,
+      graphSpec,
+      repository,
+      targetBranch: parsed.targetBranch,
       signal,
     }
     const run = await ctx.diorOrchestration.start(invocation.agent, request)
     return {
       kind: 'success',
-      text: `Dior-agent run ${run.id} created (status: ${run.status}).`,
+      text: `Dior-agent run ${run.id} created (workflow: ${selection.id}, reason: ${selection.reason}, `
+        + `nodes: ${run.graphSpec.nodes.length}, status: ${run.status}).`,
     }
   } catch (error: unknown) {
     if (error instanceof DiorError) {
@@ -142,7 +177,7 @@ async function executeCreateTask(
 
 /** Register the global `/create-task` command for every composed command adapter. */
 export function apply(ctx: Context, config: Config): void {
-  const profiles = resolveProfiles(config)
+  const profiles = config.profiles === undefined ? undefined : structuredClone(config.profiles)
   const lifetime = new AbortController()
   let accepting = true
   const active = new Set<Promise<CommandResult>>()
@@ -167,7 +202,7 @@ export function apply(ctx: Context, config: Config): void {
     const unregister = ctx.commands.register({
       name: 'create-task',
       description: 'Create a Dior-agent task',
-      input: { hint: '<objective>' },
+      input: { hint: '<objective> [--repository <path>] --target-branch <branch>' },
       recordInput: false,
       handler,
     })

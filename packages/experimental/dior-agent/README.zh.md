@@ -1,5 +1,5 @@
 ---
-description: "私有 Dior-agent package，透过既有 Goal 与 Agent Teams service 把一次 run 记录为可持久化的五阶段计划。"
+description: "私有 Dior-agent package，把一份已验证的 GraphSpec materialize 成一个 durable Goal 与每个 node 一份 Agent Teams task。"
 kind: "package-reference"
 ---
 
@@ -9,9 +9,11 @@ kind: "package-reference"
 
 ## 概述
 
-这个私有实验性 package 把一次 Dior-agent run 记录为可持久化的五阶段计划：`plan`、`plan_audit`、`execute`、`review` 与 `host_verify`。它组合现有 Goal 与 Agent Teams service，以 root Session 作为 replay authority，并为每个 phase 保存本次 run 的 provider profile snapshot。
+这个私有实验性 package 依据一份已验证的 `GraphSpec` materialize 一次 Dior-agent run：建立一个 Goal，并为图上每个 node 建立一份 Agent Teams task，其 `blockedBy` 就是该 node 的 `dependsOn` 前置集合。它组合现有 Goal 与 Agent Teams service，把本次 run 的 GraphSpec（含其 profile catalog）保存为 immutable snapshot，并以 root Session 作为 replay authority。
 
-第一阶段只建立 durable state，不启动 model turn、不执行任务，也不进行 host verification。
+图的形状是 data 而不是 code：node kind、依赖关系与 profile 全部来自 GraphSpec，因此线性的五 node 链与并行的 diamond 走同一条 materialize 路径。
+
+这个阶段只建立 durable state，不启动 model turn、不执行 node，也不进行 host verification。
 
 ## 目录
 
@@ -26,13 +28,21 @@ kind: "package-reference"
 <a id="use-this-package"></a>
 ## 使用本包
 
-`DiorOrchestrationService` 通过 `ctx.diorOrchestration` 提供。`start(agent, request)` 要求传入 exact live Agent、非空 objective，以及每个固定 phase 各一份 provider profile。它会先追加并 flush 可恢复的 provisioning intent，再建立一个 Goal 与五个线性相依的 Team task，为每份 immutable reference 做 checkpoint，追加完整的 `ready` snapshot，flush root Session，然后返回 join 后的 view。
+`DiorOrchestrationService` 通过 `ctx.diorOrchestration` 提供。`start(agent, request)` 要求传入 exact live Agent、非空 objective、一份 `graphSpec`、一个 `repository` 与一个 `targetBranch`。
 
-`view(agent)` 从 Agent 的 Session event fold 当前 run，并 join 当前 Goal/Team owner view，不复制它们的 mutable facts。Goal 与 Team ownership 由有界的 run-id marker 绑定，recovery 会验证 exact phase marker 与前置 dependency；它也会扫描包含 deleted tombstone 的历史 Team task event，因此不会重建尚未 checkpoint 就被删除的 task。不会采用无关 task 或相同 user objective 的 Goal。无效 request、重复 run、stale Agent object、缺少 service 与 provisioning failure 都会被拒绝。如果 Goal 或前面的 task 已提交后较后的 Team task 失败，呼叫拒绝前会先持久化经过清理的 failed snapshot。interrupted 或 failed run 只能用明确的 `{ id, revision }` compare-and-set reference resume；recovery 会重用已经提交的 task prefix，不建立第二个 run。
+GraphSpec 会先经过 `@deepseek-ai/dsh-experimental-dior-contracts` 的 `parseGraphSpec` 验证，**发生在任何 side effect 之前**，因此被拒绝的图不会建立 Goal、Team task 或 Session event。验证通过后，`start` 追加并 flush 可恢复的 provisioning intent，建立一个 Goal，再按 topological order 为每个 node 建立 Team task，并为每份 immutable reference 做 checkpoint。每个 node 的 `blockedBy` 是其 `dependsOn` 所解析到的 task id 集合，因此互相独立的分支之间没有任何顺序约束；run 进入 `ready` 时，每个零依赖 node 都立即可被 claim。materialization 与第一个可分派 node 之间没有审批 gate。
 
-### Profile snapshot
+`view(agent)` 从 Agent 的 Session event fold 当前 run，并 join 当前 Goal/Team owner view，不复制它们的 mutable facts。每份 join 后的 task 会回报 `ready`，其定义由 Team board 决定：所有阻塞前置都已完成。
 
-每份 phase profile 记录 `providerName`、`model` 与 `reasoningEffort`。可选 `bounds` 接受正数的 `maxTurns`、`maxTokens` 或 `timeoutMs` 限制；可选 `approvalPolicy` 记录 manual、automatic、required 或 not-required policy。provisioning 前会标准化并脱离 input object 的 ownership。
+### 幂等 replay
+
+Goal 与 Team ownership 由有界的 run-id marker 绑定。每个 node 的 Team task description 内嵌 node id，使其成为该 node 的 idempotency key：resume 后的 provisioning 无论建立顺序如何都能辨认自己已提交的 task，绝不会建立第二份。recovery 会验证 exact node marker 与其预期的 blocker 集合，并扫描包含 deleted tombstone 的历史 Team task event，因此不会重建尚未 checkpoint 就被删除的 task。不会采用无关 task 或相同 user objective 的 Goal。
+
+无效 request、重复 run、stale Agent object、缺少 service 与 provisioning failure 都会被拒绝。如果 Goal 或前面的 task 已提交后较后的 Team task 失败，呼叫拒绝前会先持久化经过清理的 failed snapshot。interrupted 或 failed run 只能用明确的 `{ id, revision }` compare-and-set reference resume。
+
+### Run snapshot 字段
+
+durable `dior/run` snapshot 携带 `graphSpec`、`nodes`（每个图 node 一份 `{ nodeId, taskId? }`，按 materialization order 排列）、`repository`、`targetBranch` 与可选的 `worktree`。GraphSpec、repository 与 target branch 在 intent 之后 immutable；Goal 与 worktree reference 一旦记录即 immutable。node 的 profile 存放在 GraphSpec 自己的 profile catalog，由每个 node 的 `profileId` 解析。
 
 Failure record 与 Remote error 只使用有界的稳定文字；raw provider 或 persistence cause 只保留在 Host diagnostics，不会复制进 durable run snapshot。
 
@@ -50,6 +60,10 @@ Failure record 与 Remote error 只使用有界的稳定文字；raw provider �
 
 `./invariant` companion 会针对已提交 prefix 验证每份 Dior event。
 
+replay fold 会对持久化的图重新执行 `parseGraphSpec`，因此一份携带了 live `start` 本会拒绝之图的 log 会 fold 失败，而不是 replay 成 validator 从未接受过的 state。
+
+`MAX_NODES`（128）低于 Agent Teams 的默认 `maxTasks`（256），因此任何通过验证的图都不可能耗尽 team 的 task 预算。这个关系在 `tests/real-team.spec.ts` 中以两个真实常量断言，而不是假定。
+
 </details>
 
 -----
@@ -61,11 +75,11 @@ Failure record 与 Remote error 只使用有界的稳定文字；raw provider �
 
 #### What the model sees
 
-本包本身不注册任何 model-facing tool 或 prompt。`start()` 与 `view()` 都是 Host-side service call，用来建立或读取 durable Goal/Team/Session state；这个阶段不会开启任何 model turn。透过 `providerName`、`model` 与 `reasoningEffort` 记录的 provider profile 会以 durable snapshot 形式保存，供之后的 phase-execution consumer 读取。
+本包本身不注册任何 model-facing tool 或 prompt。`start()` 与 `view()` 都是 Host-side service call，用来建立或读取 durable Goal/Team/Session state；这个阶段不会开启任何 model turn。node 的 title 与 instructions 是 GraphSpec data，供之后的 node-execution consumer 读取；GraphSpec 的 profile catalog 记录每个 node 的 `provider`、`model` 与 `reasoningEffort`。
 
 #### Token effect
 
-无。本包只建立 durable state，不消耗 model token；provider resolution 与 phase execution 仍由之后的 consumer（例如 `ctx.diorPhaseRunner`）负责。
+无。本包只建立 durable state，不消耗 model token；provider resolution 与 node execution 仍由之后的 consumer（例如 `ctx.diorNodeRunner`）负责。
 
 #### KV Cache effect
 
@@ -76,11 +90,11 @@ Failure record 与 Remote error 只使用有界的稳定文字；raw provider �
 <a id="known-limitations-and-deferred-work"></a>
 
 - **实验性与私有**——本包不进入正式发布，也不承诺稳定性。
-- **仅负责 provisioning**——目前只建立 durable Goal 与 Team state，不驱动任何 phase、不开启 model turn、不执行 task，也不进行 host verification。
-- **每个 root Session 只有一个 current run**——除了明确的 compare-and-set resume 之外，retry 与 control 会在后续 slice 实作。
-- **没有自动 worktree 管理**——worktree creation、merge、repair 与 cleanup 仍属于本包之外的未来 capability。
+- **仅负责 provisioning**——目前只 materialize durable Goal 与 Team state，不驱动任何 node、不开启 model turn、不执行 task，也不进行 host verification。
+- **每个 root Session 只有一个 current run**——除了明确的 compare-and-set resume 之外，retry 与 control 属于 controller。
+- **worktree 字段由其他 owner 写入**——本包在 durable snapshot 中携带 `worktree` 并在写入后保持其 immutable，但自己不建立、修复或清理任何 worktree。
 - **没有自动 retry**——interrupted 或 failed run 只能透过明确的 `{ id, revision }` compare-and-set reference resume，没有隐式 retry。
-- **Provider profile 仅供 replay**——profile 仅供 replay 记录；provider resolution 与 model execution 留给后续 consumer。
+- **图的 immutability 不可重新协商**——GraphSpec 在 provisioning intent 时即固定；换一份图就是换一次 run。
 
 <a id="dev-note"></a>
 ### 开发备注

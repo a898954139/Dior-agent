@@ -1,4 +1,4 @@
-/** Dior-agent's durable five-phase orchestration policy. */
+/** Dior-agent's durable graph provisioning policy. */
 
 import { randomUUID } from 'node:crypto'
 import { Context } from '@deepseek-ai/cordis'
@@ -10,6 +10,8 @@ import type { SessionStore } from '@deepseek-ai/dsh-session'
 import type { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { TeamId, TeamService, TeamTaskView } from '@deepseek-ai/dsh-experimental-agent-team'
+import { DiorContractError, parseGraphSpec } from '@deepseek-ai/dsh-experimental-dior-contracts'
+import type { DiorNodeId, GraphSpec, GraphSpecNode } from '@deepseek-ai/dsh-experimental-dior-contracts'
 import { DiorError } from './error.ts'
 import {
   applyDiorProjection,
@@ -21,12 +23,8 @@ import type {
   DiorFailure,
   DiorGoalCurrent,
   DiorGoalRef,
-  DiorPhaseId,
-  DiorPhaseSnapshot,
+  DiorNodeSnapshot,
   DiorProjection,
-  DiorProviderBounds,
-  DiorProviderProfileMap,
-  DiorProviderProfileSnapshot,
   DiorRemoteResumeRequest,
   DiorRemoteResult,
   DiorRemoteStartRequest,
@@ -37,7 +35,7 @@ import type {
   DiorStartRequest,
   DiorTaskCurrent,
 } from './types.ts'
-import { DIOR_PHASE_IDS, DiorRunId } from './types.ts'
+import { DiorRunId } from './types.ts'
 
 // Type-only imports keep the Host service declarations available without
 // pulling optional package runtime entrypoints into this package's module.
@@ -46,7 +44,7 @@ import type {} from '@deepseek-ai/dsh-experimental-agent-team'
 import type {} from '@deepseek-ai/dsh-session-projection'
 
 export type * from './types.ts'
-export { DIOR_PHASE_IDS, DiorRunId } from './types.ts'
+export { DiorRunId } from './types.ts'
 export { DiorError } from './error.ts'
 export {
   applyDiorEvent,
@@ -65,22 +63,15 @@ declare module '@deepseek-ai/cordis' {
 }
 
 const DEFAULT_MAX_OBJECTIVE_LENGTH = 16_384
-const DEFAULT_MAX_PROFILE_TEXT_LENGTH = 256
+const DEFAULT_MAX_REPOSITORY_TEXT_LENGTH = 1_024
 const DEFAULT_MAX_IDEMPOTENCY_KEY_LENGTH = 256
 const DEFAULT_MAX_FAILURE_MESSAGE_LENGTH = 512
 const DEFAULT_DISPOSAL_TIMEOUT_MS = 5_000
-const PHASE_TASK_DESCRIPTIONS: Readonly<Record<DiorPhaseId, string>> = {
-  plan: 'Dior-agent phase plan',
-  plan_audit: 'Dior-agent phase plan_audit',
-  execute: 'Dior-agent phase execute',
-  review: 'Dior-agent phase review',
-  host_verify: 'Dior-agent phase host_verify',
-}
 
 /** Config values after direct-constructor validation. */
 interface ResolvedConfig {
   readonly maxObjectiveLength: number
-  readonly maxProfileTextLength: number
+  readonly maxRepositoryTextLength: number
   readonly maxIdempotencyKeyLength: number
   readonly maxFailureMessageLength: number
   readonly disposalTimeoutMs: number
@@ -89,7 +80,9 @@ interface ResolvedConfig {
 /** Validated request used by the provisioning path. */
 interface ResolvedStartRequest {
   readonly objective: string
-  readonly profiles: DiorProviderProfileMap
+  readonly graphSpec: GraphSpec
+  readonly repository: string
+  readonly targetBranch: string
   readonly idempotencyKey?: string
   readonly signal?: AbortSignal
 }
@@ -134,91 +127,28 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** Normalize one bounded non-empty profile text field. */
-function profileText(value: unknown, field: string, maxLength: number): string {
+/** Normalize one bounded non-empty repository or branch field. */
+function repositoryText(value: unknown, field: string, maxLength: number): string {
   if (typeof value !== 'string' || value.trim().length === 0) {
-    throw new DiorError(`provider profile ${field} must be a non-empty string`, 'DIOR_INVALID_PROFILE')
+    throw new DiorError(`Dior ${field} must be a non-empty string`, 'DIOR_INVALID_REPOSITORY')
   }
   const normalized = value.trim()
   if (normalized.length > maxLength) {
-    throw new DiorError(`provider profile ${field} exceeds ${maxLength} characters`, 'DIOR_INVALID_PROFILE')
+    throw new DiorError(`Dior ${field} exceeds ${maxLength} characters`, 'DIOR_INVALID_REPOSITORY')
   }
   return normalized
 }
 
-/** Normalize one positive provider bound. */
-function profileBound(value: unknown, field: string): number {
-  if (!Number.isSafeInteger(value) || (value as number) < 1) {
-    throw new DiorError(`provider profile bounds.${field} must be a positive safe integer`, 'DIOR_INVALID_PROFILE')
+/** Validate the caller's GraphSpec through the contract parser before any effect. */
+function resolveGraphSpec(value: unknown): GraphSpec {
+  try {
+    return parseGraphSpec(value)
+  } catch (error: unknown) {
+    // parseGraphSpec rejects only with DiorContractError, whose message is
+    // already bounded and safe for a durable and Remote surface.
+    const detail = (error as DiorContractError).message
+    throw new DiorError(`Dior GraphSpec was rejected: ${detail}`, 'DIOR_INVALID_GRAPH')
   }
-  return value as number
-}
-
-/** Normalize optional profile bounds without retaining caller-owned objects. */
-function resolveBounds(value: unknown): DiorProviderBounds | undefined {
-  if (value === undefined) return undefined
-  if (!isRecord(value)) {
-    throw new DiorError('provider profile bounds must be a record', 'DIOR_INVALID_PROFILE')
-  }
-  const keys = Object.keys(value).sort()
-  const allowed = ['maxTokens', 'maxTurns', 'timeoutMs']
-  if (keys.some(key => !allowed.includes(key))) {
-    throw new DiorError('provider profile bounds contains an unknown field', 'DIOR_INVALID_PROFILE')
-  }
-  if (keys.length === 0) {
-    throw new DiorError('provider profile bounds must contain at least one limit', 'DIOR_INVALID_PROFILE')
-  }
-  return {
-    ...value['maxTurns'] === undefined ? {} : { maxTurns: profileBound(value['maxTurns'], 'maxTurns') },
-    ...value['maxTokens'] === undefined ? {} : { maxTokens: profileBound(value['maxTokens'], 'maxTokens') },
-    ...value['timeoutMs'] === undefined ? {} : { timeoutMs: profileBound(value['timeoutMs'], 'timeoutMs') },
-  }
-}
-
-/** Normalize one provider profile into a detached snapshot value. */
-function resolveProfile(value: unknown, maxTextLength: number): DiorProviderProfileSnapshot {
-  if (!isRecord(value)) {
-    throw new DiorError('each Dior phase requires a provider profile', 'DIOR_INVALID_PROFILE')
-  }
-  const allowed = ['approvalPolicy', 'bounds', 'model', 'providerName', 'reasoningEffort']
-  if (Object.keys(value).some(key => !allowed.includes(key))) {
-    throw new DiorError('provider profile contains an unknown field', 'DIOR_INVALID_PROFILE')
-  }
-  const approvalPolicy = value['approvalPolicy']
-  if (approvalPolicy !== undefined
-    && approvalPolicy !== 'manual'
-    && approvalPolicy !== 'automatic'
-    && approvalPolicy !== 'required'
-    && approvalPolicy !== 'not-required') {
-    throw new DiorError('provider profile approvalPolicy is invalid', 'DIOR_INVALID_PROFILE')
-  }
-  const bounds = resolveBounds(value['bounds'])
-  return {
-    providerName: profileText(value['providerName'], 'providerName', maxTextLength),
-    model: profileText(value['model'], 'model', maxTextLength),
-    reasoningEffort: profileText(value['reasoningEffort'], 'reasoningEffort', maxTextLength),
-    ...bounds === undefined ? {} : { bounds },
-    ...approvalPolicy === undefined ? {} : { approvalPolicy },
-  }
-}
-
-/** Validate and detach all required profiles in fixed phase order. */
-function resolveProfiles(value: unknown, maxTextLength: number): DiorProviderProfileMap {
-  if (!isRecord(value)) {
-    throw new DiorError('Dior profiles must be a record', 'DIOR_INVALID_PROFILE')
-  }
-  const keys = Object.keys(value).sort()
-  const expected = [...DIOR_PHASE_IDS].sort()
-  if (keys.length !== expected.length || keys.some((key, index) => key !== expected[index])) {
-    throw new DiorError(
-      `Dior profiles must provide exactly ${DIOR_PHASE_IDS.join(', ')}`,
-      'DIOR_INVALID_PROFILE',
-    )
-  }
-  return Object.fromEntries(DIOR_PHASE_IDS.map(phase => [
-    phase,
-    resolveProfile(value[phase], maxTextLength),
-  ])) as DiorProviderProfileMap
 }
 
 /** Normalize a caller-supplied idempotency key. */
@@ -261,11 +191,15 @@ function resolveStartRequest(request: DiorStartRequest, config: ResolvedConfig):
       'DIOR_INVALID_OBJECTIVE',
     )
   }
+  const repository = repositoryText(request['repository'], 'repository', config.maxRepositoryTextLength)
+  const targetBranch = repositoryText(request['targetBranch'], 'targetBranch', config.maxRepositoryTextLength)
   const idempotencyKey = resolveIdempotencyKey(request['idempotencyKey'], config.maxIdempotencyKeyLength)
   const signal = resolveSignal(request['signal'])
   return {
     objective,
-    profiles: resolveProfiles(request['profiles'], config.maxProfileTextLength),
+    graphSpec: resolveGraphSpec(request['graphSpec']),
+    repository,
+    targetBranch,
     ...idempotencyKey === undefined ? {} : { idempotencyKey },
     ...signal === undefined ? {} : { signal },
   }
@@ -276,9 +210,13 @@ function assertNotAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted === true) throw new DiorError('Dior operation was cancelled', 'DIOR_ABORTED')
 }
 
-/** Render one bounded durable Team task description independent of objective length. */
-function phaseDescription(phase: DiorPhaseId, runId: string): string {
-  return `${PHASE_TASK_DESCRIPTIONS[phase]} for ${runId}`
+/**
+ * Render one bounded durable Team task description. The node id makes the
+ * marker the per-node idempotency key: a resumed provisioning recognizes its
+ * own committed task without depending on creation order.
+ */
+function nodeDescription(nodeId: DiorNodeId, runId: string): string {
+  return `Dior-agent node ${nodeId} for ${runId}`
 }
 
 /** Build the immutable Goal reference captured at creation. */
@@ -289,6 +227,43 @@ function goalRef(view: GoalView): DiorGoalRef {
 /** Build the bounded exact-run marker retained in the Goal objective. */
 function goalObjective(runId: string): string {
   return `Dior-agent run ${runId}`
+}
+
+/**
+ * Order nodes so every node follows all of its dependencies (Kahn's
+ * algorithm). The GraphSpec parser has already rejected cycles and missing
+ * dependencies, so every node is emitted exactly once.
+ * @param nodes - validated GraphSpec nodes.
+ * @returns the same nodes in a dependency-respecting order.
+ */
+function topologicalOrder(nodes: readonly GraphSpecNode[]): readonly GraphSpecNode[] {
+  const remaining = new Map(nodes.map(node => [node.id, new Set(node.dependsOn)] as const))
+  const dependents = new Map<DiorNodeId, DiorNodeId[]>()
+  for (const node of nodes) {
+    for (const dep of node.dependsOn) {
+      const existing = dependents.get(dep)
+      if (existing === undefined) dependents.set(dep, [node.id])
+      else existing.push(node.id)
+    }
+  }
+  const byId = new Map(nodes.map(node => [node.id, node] as const))
+  const ready = nodes.filter(node => node.dependsOn.length === 0).map(node => node.id)
+  const ordered: GraphSpecNode[] = []
+  while (ready.length > 0) {
+    const id = ready.shift() as DiorNodeId
+    ordered.push(byId.get(id) as GraphSpecNode)
+    remaining.delete(id)
+    for (const dependent of dependents.get(id) ?? []) {
+      const pending = remaining.get(dependent)
+      /* v8 ignore next -- a dependent already emitted cannot reappear in an acyclic graph. */
+      if (pending === undefined) continue
+      pending.delete(id)
+      if (pending.size === 0) ready.push(dependent)
+    }
+  }
+  /* v8 ignore next -- parseGraphSpec rejects every cycle, so nothing can remain unordered. */
+  if (ordered.length !== nodes.length) throw new DiorError('Dior GraphSpec is not orderable', 'DIOR_INVALID_GRAPH')
+  return ordered
 }
 
 /** Sanitize one failure for durable and Remote surfaces. */
@@ -315,45 +290,44 @@ function failureSnapshot(
   }
 }
 
-/** Whether a Team task is the fixed task created by one Dior phase. */
+/** Whether a Team task is the exact task this run created for one node. */
 function isDiorTask(
   task: TeamTaskView,
   runId: string,
-  phase: DiorPhaseId,
-  predecessor: TeamTaskView['id'] | undefined,
+  node: GraphSpecNode,
+  blockedBy: readonly TeamTaskView['id'][],
 ): boolean {
-  const blockedBy = predecessor === undefined ? [] : [predecessor]
-  return task.subject === phase
-    && task.description === phaseDescription(phase, runId)
-    && JSON.stringify(task.blockedBy) === JSON.stringify(blockedBy)
+  return task.subject === node.kind
+    && task.description === nodeDescription(node.id, runId)
+    && JSON.stringify([...task.blockedBy].sort()) === JSON.stringify([...blockedBy].sort())
 }
 
 /** Return one unique recovered Team task or fail closed on ambiguity. */
 function recoveredTask(
   tasks: readonly TeamTaskView[],
   runId: string,
-  phase: DiorPhaseId,
-  predecessor: TeamTaskView['id'] | undefined,
+  node: GraphSpecNode,
+  blockedBy: readonly TeamTaskView['id'][],
 ): TeamTaskView | undefined {
-  const marked = tasks.filter(task => task.subject === phase && task.description === phaseDescription(phase, runId))
-  if (marked.some(task => !isDiorTask(task, runId, phase, predecessor))) {
-    throw new DiorError(`Dior Team task for phase ${phase} has an invalid predecessor`, 'DIOR_PROVISIONING_FAILED')
+  const marked = tasks.filter(task => task.description === nodeDescription(node.id, runId))
+  if (marked.some(task => !isDiorTask(task, runId, node, blockedBy))) {
+    throw new DiorError(`Dior Team task for node ${node.id} has invalid dependencies`, 'DIOR_PROVISIONING_FAILED')
   }
-  const matches = marked
-  if (matches.length > 1) {
-    throw new DiorError(`multiple Team tasks match Dior phase ${phase}`, 'DIOR_PROVISIONING_FAILED')
+  if (marked.length > 1) {
+    throw new DiorError(`multiple Team tasks match Dior node ${node.id}`, 'DIOR_PROVISIONING_FAILED')
   }
-  return matches[0]
+  return marked[0]
 }
 
 /** Recover Team task markers from the authoritative root log, including tombstones. */
-function historicalDiorTasks(agent: Agent, runId: string): TeamTaskView[] {
+function historicalDiorTasks(agent: Agent, run: DiorRunSnapshot): TeamTaskView[] {
   const latest = new Map<string, TeamTaskView>()
   const teamId = agent.id as unknown as TeamId
+  const markers = new Map(run.graphSpec.nodes.map(node => [nodeDescription(node.id, run.id), node] as const))
   for (const event of agent.session.events) {
     if (event.type !== 'team/task' || event.data.teamId !== teamId) continue
-    const phase = DIOR_PHASE_IDS.find(candidate => event.data.task.description === phaseDescription(candidate, runId))
-    if (phase === undefined || event.data.task.subject !== phase) continue
+    const node = markers.get(event.data.task.description)
+    if (node === undefined || event.data.task.subject !== node.kind) continue
     const task = event.data.task
     latest.set(task.id, {
       id: task.id,
@@ -376,7 +350,7 @@ export class DiorOrchestrationService extends TypertRemoteService {
 
   static Config: z<Config> = z.object({
     maxObjectiveLength: z.number().step(1).min(1).default(DEFAULT_MAX_OBJECTIVE_LENGTH),
-    maxProfileTextLength: z.number().step(1).min(1).default(DEFAULT_MAX_PROFILE_TEXT_LENGTH),
+    maxRepositoryTextLength: z.number().step(1).min(1).default(DEFAULT_MAX_REPOSITORY_TEXT_LENGTH),
     maxIdempotencyKeyLength: z.number().step(1).min(1).default(DEFAULT_MAX_IDEMPOTENCY_KEY_LENGTH),
     maxFailureMessageLength: z.number().step(1).min(1).default(DEFAULT_MAX_FAILURE_MESSAGE_LENGTH),
     disposalTimeoutMs: z.number().step(1).min(1).default(DEFAULT_DISPOSAL_TIMEOUT_MS),
@@ -390,7 +364,7 @@ export class DiorOrchestrationService extends TypertRemoteService {
     super(ctx, 'diorOrchestration')
     this.config = {
       maxObjectiveLength: boundedLimit('maxObjectiveLength', config.maxObjectiveLength ?? DEFAULT_MAX_OBJECTIVE_LENGTH, 16_384),
-      maxProfileTextLength: boundedLimit('maxProfileTextLength', config.maxProfileTextLength ?? DEFAULT_MAX_PROFILE_TEXT_LENGTH, 256),
+      maxRepositoryTextLength: boundedLimit('maxRepositoryTextLength', config.maxRepositoryTextLength ?? DEFAULT_MAX_REPOSITORY_TEXT_LENGTH, 1_024),
       maxIdempotencyKeyLength: boundedLimit('maxIdempotencyKeyLength', config.maxIdempotencyKeyLength ?? DEFAULT_MAX_IDEMPOTENCY_KEY_LENGTH, 256),
       maxFailureMessageLength: boundedLimit('maxFailureMessageLength', config.maxFailureMessageLength ?? DEFAULT_MAX_FAILURE_MESSAGE_LENGTH, 512),
       disposalTimeoutMs: positiveLimit('disposalTimeoutMs', config.disposalTimeoutMs ?? DEFAULT_DISPOSAL_TIMEOUT_MS),
@@ -418,7 +392,7 @@ export class DiorOrchestrationService extends TypertRemoteService {
         init: header => ({ rootSessionId: header.id, run: null }),
         apply: applyDiorProjection,
         wire: { viewSchema: projectionSchema, view: state => state },
-        stateVersion: 2,
+        stateVersion: 3,
       })
     })
   }
@@ -440,12 +414,13 @@ export class DiorOrchestrationService extends TypertRemoteService {
       : { id: goal.id, revision: goal.revision, phase: goal.phase }
     const taskCurrent: DiorTaskCurrent[] = teams === undefined
       ? []
-      : snapshot.phases.flatMap(phase => phase.taskId === undefined
+      : snapshot.nodes.flatMap(node => node.taskId === undefined
         ? []
-        : [teams.getTask(agent, phase.taskId)].map(task => ({
+        : [teams.getTask(agent, node.taskId)].map(task => ({
           id: task.id,
           revision: task.revision,
           status: task.status,
+          ready: task.ready,
         })))
     return {
       ...snapshot,
@@ -455,9 +430,10 @@ export class DiorOrchestrationService extends TypertRemoteService {
   }
 
   /**
-   * Begin one run after recording a durable provisioning intent.
+   * Begin one run after validating its GraphSpec and recording a durable
+   * provisioning intent. An invalid GraphSpec creates no Goal and no task.
    * @param agent - exact live Agent authorizing the run.
-   * @param request - objective, profile snapshots, optional idempotency key, and cancellation.
+   * @param request - objective, GraphSpec, repository, target branch, optional idempotency key, and cancellation.
    * @returns the ready run with joined owner views after every checkpoint flushes.
    */
   async start(agent: Agent, request: DiorStartRequest): Promise<DiorRunView> {
@@ -480,8 +456,10 @@ export class DiorOrchestrationService extends TypertRemoteService {
       objective: spec.objective,
       idempotencyKey: spec.idempotencyKey ?? runId,
       status: 'provisioning',
-      phases: DIOR_PHASE_IDS.map(id => ({ id })),
-      profiles: structuredClone(spec.profiles),
+      graphSpec: structuredClone(spec.graphSpec),
+      nodes: topologicalOrder(spec.graphSpec.nodes).map(node => ({ nodeId: node.id })),
+      repository: spec.repository,
+      targetBranch: spec.targetBranch,
     }
     const committed: CommitMarker = { value: false }
     return await this.trackOperation(spec.signal, async (signal) => {
@@ -552,7 +530,7 @@ export class DiorOrchestrationService extends TypertRemoteService {
   /**
    * Start one run through Typert while retaining sanitized business errors.
    * @param agent - Exact live root Agent that will own the run.
-   * @param request - Client-safe objective, profiles, and optional idempotency key.
+   * @param request - Client-safe objective, GraphSpec, repository, target branch, and optional idempotency key.
    * @returns The ready joined run or a sanitized rejection.
    */
   @Remote('start')
@@ -593,6 +571,24 @@ export class DiorOrchestrationService extends TypertRemoteService {
     return { goals, teams, sessions }
   }
 
+  /**
+   * Resolve the Team task ids one node's `dependsOn` maps to. Returns
+   * `undefined` while any predecessor is still unmaterialized, which keeps a
+   * node's blocker set exact rather than partially applied.
+   */
+  private blockersFor(
+    node: GraphSpecNode,
+    tasksByNode: ReadonlyMap<DiorNodeId, TeamTaskView['id']>,
+  ): readonly TeamTaskView['id'][] | undefined {
+    const blockers: TeamTaskView['id'][] = []
+    for (const dep of node.dependsOn) {
+      const taskId = tasksByNode.get(dep)
+      if (taskId === undefined) return undefined
+      blockers.push(taskId)
+    }
+    return blockers
+  }
+
   /** Recover immutable references already committed by owner services. */
   private recoverReferences(agent: Agent, run: DiorRunSnapshot, dependencies: DiorDependencies): DiorRunSnapshot {
     let goal = run.goal
@@ -602,45 +598,42 @@ export class DiorOrchestrationService extends TypertRemoteService {
     }
     const tasksById = new Map<string, TeamTaskView>()
     for (const task of dependencies.teams.listTasks(agent)) tasksById.set(task.id, task)
-    for (const task of historicalDiorTasks(agent, run.id)) tasksById.set(task.id, task)
+    for (const task of historicalDiorTasks(agent, run)) tasksById.set(task.id, task)
     const existingTasks = [...tasksById.values()]
-    let phases = run.phases
-    const recovered: DiorPhaseSnapshot[] = []
+    const nodesById = new Map(run.graphSpec.nodes.map(node => [node.id, node] as const))
+    const tasksByNode = new Map<DiorNodeId, TeamTaskView['id']>()
+    for (const node of run.nodes) {
+      if (node.taskId !== undefined) tasksByNode.set(node.nodeId, node.taskId)
+    }
     let changed = goal !== run.goal
-    let missing = false
-    for (const phase of run.phases) {
-      let taskId = phase.taskId
-      if (taskId === undefined && !missing) {
-        const predecessor = recovered.at(-1)?.taskId
-        const task = recoveredTask(existingTasks, run.id, phase.id, predecessor)
-        if (task !== undefined) taskId = task.id
-        else missing = true
-      }
-      /* v8 ignore next -- the strict fold already rejects a non-prefix phase reference. */
-      if (missing && phase.taskId !== undefined) {
-        throw new DiorError('Dior Team task references are not a recoverable prefix', 'DIOR_PROVISIONING_FAILED')
-      }
-      if (taskId !== phase.taskId) changed = true
-      if (taskId !== undefined && phase.taskId === undefined) {
-        const predecessor = recovered.at(-1)?.taskId
-        const task = dependencies.teams.getTask(agent, taskId)
-        if (!isDiorTask(task, run.id, phase.id, predecessor) || task.status === 'deleted') {
-          throw new DiorError(`Dior Team task for phase ${phase.id} is not owned by this run`, 'DIOR_PROVISIONING_FAILED')
+    const recovered: DiorNodeSnapshot[] = []
+    for (const entry of run.nodes) {
+      const node = nodesById.get(entry.nodeId) as GraphSpecNode
+      let taskId = entry.taskId
+      if (taskId === undefined) {
+        const blockers = this.blockersFor(node, tasksByNode)
+        const task = blockers === undefined ? undefined : recoveredTask(existingTasks, run.id, node, blockers)
+        if (task !== undefined) {
+          taskId = task.id
+          tasksByNode.set(node.id, task.id)
+          changed = true
+          if (task.status === 'deleted') {
+            throw new DiorError(`Dior Team task for node ${node.id} is not owned by this run`, 'DIOR_PROVISIONING_FAILED')
+          }
         }
       }
-      recovered.push({ id: phase.id, ...taskId === undefined ? {} : { taskId } })
+      recovered.push({ nodeId: entry.nodeId, ...taskId === undefined ? {} : { taskId } })
     }
-    if (changed) phases = recovered
     if (!changed) return run
     return {
       ...run,
       revision: run.revision + 1,
       ...goal === undefined ? {} : { goal },
-      phases,
+      nodes: recovered,
     }
   }
 
-  /** Provision the missing Goal/task prefix and finalize with a durable ready snapshot. */
+  /** Provision the missing Goal and node tasks, then finalize with a durable ready snapshot. */
   private async provision(
     agent: Agent,
     initial: DiorRunSnapshot,
@@ -663,29 +656,34 @@ export class DiorOrchestrationService extends TypertRemoteService {
         current = { ...current, revision: current.revision + 1, goal: created }
         await this.appendAndFlush(agent, current, signal)
       }
-      let previousTaskId: TeamTaskView['id'] | undefined
-      for (const [index, phase] of DIOR_PHASE_IDS.entries()) {
+      const nodesById = new Map(current.graphSpec.nodes.map(node => [node.id, node] as const))
+      const tasksByNode = new Map<DiorNodeId, TeamTaskView['id']>()
+      for (const [index, entry] of current.nodes.entries()) {
         assertNotAborted(signal)
-        const existing = current.phases[index]
-        if (existing?.taskId !== undefined) {
-          const recovered = dependencies.teams.getTask(agent, existing.taskId)
-          if (!isDiorTask(recovered, current.id, phase, previousTaskId) || recovered.status === 'deleted') {
-            throw new DiorError(`Dior Team task for phase ${phase} is not owned by this run`, 'DIOR_PROVISIONING_FAILED')
+        const node = nodesById.get(entry.nodeId) as GraphSpecNode
+        const blockers = this.blockersFor(node, tasksByNode)
+        /* v8 ignore next -- run.nodes is stored in topological order, so every predecessor is already mapped. */
+        if (blockers === undefined) throw new DiorError(`Dior node ${node.id} precedes its dependencies`, 'DIOR_PROVISIONING_FAILED')
+        const existingTaskId = current.nodes[index]?.taskId
+        if (existingTaskId !== undefined) {
+          const recoveredTaskView = dependencies.teams.getTask(agent, existingTaskId)
+          if (!isDiorTask(recoveredTaskView, current.id, node, blockers) || recoveredTaskView.status === 'deleted') {
+            throw new DiorError(`Dior Team task for node ${node.id} is not owned by this run`, 'DIOR_PROVISIONING_FAILED')
           }
-          previousTaskId = existing.taskId
+          tasksByNode.set(node.id, existingTaskId)
           continue
         }
         const task = await dependencies.teams.createTask(agent, {
-          subject: phase,
-          description: phaseDescription(phase, current.id),
-          blockedBy: previousTaskId === undefined ? [] : [previousTaskId],
+          subject: node.kind,
+          description: nodeDescription(node.id, current.id),
+          blockedBy: blockers,
         })
-        const phases = current.phases.map((candidate, candidateIndex) => candidateIndex === index
-          ? { id: candidate.id, taskId: task.id }
+        const nodes = current.nodes.map((candidate, candidateIndex) => candidateIndex === index
+          ? { nodeId: candidate.nodeId, taskId: task.id }
           : candidate)
-        current = { ...current, revision: current.revision + 1, phases }
+        current = { ...current, revision: current.revision + 1, nodes }
         await this.appendAndFlush(agent, current, signal)
-        previousTaskId = task.id
+        tasksByNode.set(node.id, task.id)
       }
       assertNotAborted(signal)
       const ready: DiorRunSnapshot = { ...current, revision: current.revision + 1, status: 'ready' }

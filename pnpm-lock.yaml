@@ -4845,12 +4845,15 @@ importers:
       '@deepseek-ai/dsh-client-ui-slots':
         specifier: workspace:^
         version: link:../../client/ui-slots
+      '@deepseek-ai/dsh-experimental-dior-contracts':
+        specifier: workspace:^
+        version: link:../dior-contracts
       '@deepseek-ai/dsh-experimental-dior-controller':
         specifier: workspace:^
         version: link:../dior-controller
-      '@deepseek-ai/dsh-experimental-dior-phase-runner':
+      '@deepseek-ai/dsh-experimental-dior-node-runner':
         specifier: workspace:^
-        version: link:../dior-phase-runner
+        version: link:../dior-node-runner
       '@deepseek-ai/dsh-invariants':
         specifier: workspace:^
         version: link:../../runtime-diagnostics/invariants
@@ -4897,6 +4900,12 @@ importers:
       '@deepseek-ai/dsh-experimental-dior-agent':
         specifier: workspace:^
         version: link:../dior-agent
+      '@deepseek-ai/dsh-experimental-dior-contracts':
+        specifier: workspace:^
+        version: link:../dior-contracts
+      '@deepseek-ai/dsh-experimental-dior-workflow-catalog':
+        specifier: workspace:^
+        version: link:../dior-workflow-catalog
       '@deepseek-ai/dsh-invariants':
         specifier: workspace:^
         version: link:../../runtime-diagnostics/invariants
@@ -4931,6 +4940,9 @@ importers:
       '@deepseek-ai/dsh-experimental-agent-team':
         specifier: workspace:^
         version: link:../agent-team
+      '@deepseek-ai/dsh-experimental-dior-contracts':
+        specifier: workspace:^
+        version: link:../dior-contracts
       '@deepseek-ai/dsh-goal':
         specifier: workspace:^
         version: link:../../goal/goal
@@ -5028,12 +5040,21 @@ importers:
       '@deepseek-ai/dsh-experimental-dior-controller':
         specifier: workspace:^
         version: link:../dior-controller
+      '@deepseek-ai/dsh-experimental-dior-git-gateway':
+        specifier: workspace:^
+        version: link:../dior-git-gateway
       '@deepseek-ai/dsh-experimental-dior-memory':
         specifier: workspace:^
         version: link:../dior-memory
-      '@deepseek-ai/dsh-experimental-dior-phase-runner':
+      '@deepseek-ai/dsh-experimental-dior-node-runner':
         specifier: workspace:^
-        version: link:../dior-phase-runner
+        version: link:../dior-node-runner
+      '@deepseek-ai/dsh-experimental-dior-workflow-catalog':
+        specifier: workspace:^
+        version: link:../dior-workflow-catalog
+      '@deepseek-ai/dsh-experimental-dior-worktree-manager':
+        specifier: workspace:^
+        version: link:../dior-worktree-manager
       '@deepseek-ai/dsh-experimental-dior-worktree-verifier':
         specifier: workspace:^
         version: link:../dior-worktree-verifier
@@ -5053,6 +5074,9 @@ importers:
       '@deepseek-ai/cordis-plugin-loader':
         specifier: workspace:^
         version: link:../../../vendor/loader
+      '@deepseek-ai/dsh-commands':
+        specifier: workspace:^
+        version: link:../../interaction/commands
       '@deepseek-ai/dsh-invariants':
         specifier: workspace:^
         version: link:../../runtime-diagnostics/invariants
@@ -5124,9 +5148,9 @@ importers:
       '@deepseek-ai/dsh-experimental-dior-memory':
         specifier: workspace:^
         version: link:../dior-memory
-      '@deepseek-ai/dsh-experimental-dior-phase-runner':
+      '@deepseek-ai/dsh-experimental-dior-node-runner':
         specifier: workspace:^
-        version: link:../dior-phase-runner
+        version: link:../dior-node-runner
       '@deepseek-ai/dsh-goal':
         specifier: workspace:^
         version: link:../../goal/goal
@@ -5148,6 +5172,30 @@ importers:
       '@deepseek-ai/dsh-typert-protocol':
         specifier: workspace:^
         version: link:../../typert/protocol
+
+  packages/experimental/dior-git-gateway:
+    devDependencies:
+      '@deepseek-ai/cordis':
+        specifier: workspace:^
+        version: link:../../../vendor/cordis
+      '@deepseek-ai/dsh-agent':
+        specifier: workspace:^
+        version: link:../../core/agent
+      '@deepseek-ai/dsh-experimental-dior-contracts':
+        specifier: workspace:^
+        version: link:../dior-contracts
+      '@deepseek-ai/dsh-invariants':
+        specifier: workspace:^
+        version: link:../../runtime-diagnostics/invariants
+      '@deepseek-ai/dsh-session':
+        specifier: workspace:^
+        version: link:../../core/session
+      '@deepseek-ai/dsh-subprocess':
+        specifier: workspace:^
+        version: link:../../subprocess/subprocess
+      '@deepseek-ai/dsh-subprocess-local':
+        specifier: workspace:^
+        version: link:../../subprocess/subprocess-local
 
   packages/experimental/dior-memory:
     dependencies:
@@ -5186,7 +5234,7 @@ importers:
         specifier: workspace:^
         version: link:../../core/session
 
-  packages/experimental/dior-phase-runner:
+  packages/experimental/dior-node-runner:
     dependencies:
       '@deepseek-ai/dsh-llm':
         specifier: workspace:^
