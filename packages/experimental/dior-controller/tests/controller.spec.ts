@@ -934,7 +934,8 @@ describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
 
   it('maps every Remote wrapper to a bounded business result', async () => {
     const test = await harness()
-    expect(test.ctx.diorController.remoteView(test.agent)).toEqual({ ok: true, value: null })
+    // A ready core projects the revision-0 pending view even before durable state.
+    expect(test.ctx.diorController.remoteView(test.agent)).toMatchObject({ ok: true, value: { revision: 0 } })
     const started = await test.ctx.diorController.remoteStartNode(test.agent, request)
     expect(started.ok).toBe(true)
     const rejected = await test.ctx.diorController.remoteStartNode(test.agent, request)
@@ -1630,9 +1631,28 @@ describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
     expect(test.runner.starts[0]?.['objective']).toBe('objective')
   })
 
-  it('returns a null Remote view before any controller state exists', async () => {
+  it('projects a revision-0 pending view for a provisioned run before any controller state exists', async () => {
+    // The board must render a freshly provisioned run to offer the first
+    // start; the projection is read-only and durability begins with that
+    // first mutation's revision-0 CAS.
     const test = await harness()
+    const view = test.ctx.diorController.view(test.agent)
+    expect(view?.revision).toBe(0)
+    expect(view?.runState).toBe('running')
+    expect(view?.nodes.map(item => item.status)).toEqual(['pending', 'pending', 'pending', 'pending'])
+    expect(view?.nodes.every(item => item.attempts.length === 0)).toBe(true)
+    expect(foldDiorController(test.agent.id, test.session.events)).toBeUndefined()
+    const started = await test.ctx.diorController.startNode(test.agent, { nodeId: 'plan' as never, expectedRevision: 0 })
+    expect(started.nodes.find(item => item.id === 'plan')?.status).toBe('completed')
+  })
+
+  it('returns a null Remote view before a run is provisioned', async () => {
+    const test = await harness()
+    test.core.viewUndefined = true
     expect(test.ctx.diorController.remoteView(test.agent)).toEqual({ ok: true, value: null })
+    expect(test.ctx.diorController.view(test.agent)).toBeUndefined()
+    test.core.viewUndefined = false
+    test.core.status = 'provisioning'
     expect(test.ctx.diorController.view(test.agent)).toBeUndefined()
   })
 

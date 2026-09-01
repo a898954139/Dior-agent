@@ -614,9 +614,24 @@ export class DiorControllerService extends TypertRemoteService {
    */
   view(agent: Agent): DiorControllerView | undefined {
     this.assertLive(agent)
-    const run = foldDiorController(agent.id, agent.session.events)
-    if (run === undefined) return undefined
+    const folded = foldDiorController(agent.id, agent.session.events)
     const core = service<CoreService>(this.ctx, 'diorOrchestration')?.view(agent)
+    let run = folded
+    if (run === undefined) {
+      // A freshly provisioned run has no durable controller state until its
+      // first mutation appends one (ensureState at expected revision 0), yet
+      // the board must render that run to offer the first start at all.
+      // Project the same initial snapshot read-only at revision 0 — the CAS
+      // every first mutation expects — and leave durability to the mutation.
+      let ready: CoreView
+      try {
+        ready = coreReady(core)
+      } catch {
+        // No provisioned run (or one still provisioning) simply has no view yet.
+        return undefined
+      }
+      run = { ...this.initialState(agent, ready), revision: 0 }
+    }
     if (core === undefined) throw new DiorControllerError('Dior core service is unavailable', 'DIOR_CONTROLLER_NOT_READY')
     const teams = service<TeamsService>(this.ctx, 'agentTeams')
     const taskCurrent = teams === undefined
