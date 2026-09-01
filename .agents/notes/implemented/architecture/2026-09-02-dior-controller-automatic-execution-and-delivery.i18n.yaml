@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-09-02-dior-controller-automatic-execution-and-delivery.md
-2026-09-02-dior-controller-automatic-execution-and-delivery.md: 7b3645b0da334cdee24941d324774c561ad0c717
-2026-09-02-dior-controller-automatic-execution-and-delivery.zh.md: 1f23923e031d02e83ef7a860ddf1922081b8f1f7
+2026-09-02-dior-controller-automatic-execution-and-delivery.md: b12b41d583475e4f1358fb257334bd9630c833e2
+2026-09-02-dior-controller-automatic-execution-and-delivery.zh.md: 526c9339ada92bf05ebad04e315b0b735dff173f

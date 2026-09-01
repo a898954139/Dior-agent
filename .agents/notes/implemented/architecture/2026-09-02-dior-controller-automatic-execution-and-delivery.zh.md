@@ -30,6 +30,10 @@ AC-006 與 AC-019 承諾 run 會自行執行：`/create-task` 建好 DAG，系�
 
 `vitest run packages/experimental/dior-controller/tests --coverage`：5 個檔案共 185 個測試通過，且 `packages/experimental/dior-controller/src` 沒有任何未覆蓋行、沒有任何 threshold `ERROR`。四個測試直接釘住新行為：一張完整 graph 由 create-task 觸發一路跑到交付完成，過程中沒有任何 per-node 呼叫；三段交付失敗序列（commit、無 failure code 的 push、pull request）各自以 `git-failure` 進入 blocked 並各自由 `retryNode` 修復，最終在 fake gateway 的計數器上停在 4 次 commit／3 次 push／2 次 pull request；只剩 conditional 工作未派發時 run 維持 `running`；以及不變動 worktree 的 research graph 不交付任何東西。
 
+單元覆蓋證明機制，`apps/cli/tests/dior-agent-auto-delivery.e2e.ts` 證明產品。它以出貨 Web layer 自己的 `autoContinue: true` row 啟動真實的 `dsh` 子行程，對著真實的 Git repository 與 bare remote，經由真實的 `/create-task` 建立一個 run，然後不再呼叫任何東西——沒有 `startNode`，沒有 gateway 呼叫。node 執行由 stub `diorNodeRunner` 承擔（出貨的 row 被停用），因此整個 run 是 deterministic 且無金鑰的，而 controller 的每道 gate 依然生效。這個 run 自行走到 `complete`：controller 依序啟動了 `plan → plan-audit → build → build-review`，跳過未觸發的 conditional `security-review` 且不因此卡住 goal，通過 HostVerify 三段與重新推導的 test receipt，然後 commit、push 並開出 pull request。斷言讀的是 Git 而非報告——用 `ls-remote` 在 bare remote 上檢查被推送的 branch，用 `git show` 檢查交付檔案的位元組，並檢查 commit message 的 `Dior-Run:` trailer 與 `Checks run:` 行——同時確認 target branch 從未移動（AC-021）。
+
+這個案例是有承載力的，驗證方式是把 fixture 裡那一行翻成 `autoContinue: false`：run 隨即回報 `startedByController: []` 且永遠沒有離開 `running`，正是這項工作要修的那個停滯看板。其他 Dior e2e 也全數與它一起通過（4 個檔案、16 個測試）。這正是先前 adjudication 漏掉的缺口：workflow-matrix driver 自己呼叫 `startNode` 與 git gateway，因此它證明了服務，卻完全沒有證明是誰在驅動它們。
+
 `pnpm run typecheck` 與 `pnpm run lint` 皆為 0。`pnpm run doc-sync` 回報 32 個 gate 通過、0 個失敗，其中包含重新產生的 `config-catalog`、`persistence-catalog` 與 `cordis-catalog` artifact，以及兩份異動 README 的雙語 pairing。Web overlay parity 案例在「鏡像出貨 layer + 本套件自有的尾端條目」結構下通過。
 
 ## Alternatives considered
