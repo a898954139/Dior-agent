@@ -8,6 +8,14 @@
 - id: workflow-worker-thread
   disabled: false
 
+# Automatic execution (AC-006/AC-019). The Host layer leaves the controller
+# dispatch-on-demand so keyless deterministic suites drive nodes one at a time;
+# the product surface a person actually uses runs the whole graph — and its
+# commit, push, and pull request — without asking for a step.
+- id: dior-controller
+  config:
+    autoContinue: true
+
 - insert:
     - id: ui-dior-agent
       name: '@deepseek-ai/dsh-experimental-client-ui-dior-agent'

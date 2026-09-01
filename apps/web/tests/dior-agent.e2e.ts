@@ -46,6 +46,10 @@ const INSTALL_ANCHORS = [
   fileURLToPath(new URL('../../../packages/experimental/agent-team-web-profile/package.json', import.meta.url)),
   fileURLToPath(new URL('../../../packages/experimental/dior-agent-web-profile/package.json', import.meta.url)),
 ]
+// The overlay's own trailing entries, appended after the mirrored shipped
+// layers: this scenario seeds node completions itself and starts HostVerify
+// from a button, so it pins automatic execution back off.
+const TEST_ONLY_ENTRIES: readonly unknown[] = [{ id: 'dior-controller', config: { autoContinue: false } }]
 const MODE = webSnapshotMode()
 const OBJECTIVE = 'Build a deterministic Dior host verification fixture'
 /** The branch a run's pull request would target; `/create-task` requires one. */
@@ -366,12 +370,16 @@ async function expectGraphShape(page: Page): Promise<void> {
 
 describe('Dior-agent profile overlay', () => {
   it('matches the shipped Host and Web profile layers in install order', () => {
-    expect(profileEntries(OVERLAY)).toEqual([
+    const overlay = profileEntries(OVERLAY)
+    const mirrored = [
       ...profileEntries(AGENT_TEAM_HOST_PATCH),
       ...profileEntries(DIOR_HOST_PATCH),
       ...profileEntries(AGENT_TEAM_WEB_PATCH),
       ...profileEntries(DIOR_WEB_PATCH),
-    ])
+    ]
+    // The trailing test-only entries are this suite's own, not a shipped layer.
+    expect(overlay.slice(0, mirrored.length)).toEqual(mirrored)
+    expect(overlay.slice(mirrored.length)).toEqual(TEST_ONLY_ENTRIES)
   })
 })
 

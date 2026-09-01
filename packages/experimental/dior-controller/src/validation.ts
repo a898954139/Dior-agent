@@ -63,8 +63,19 @@ function candidateOrigin(value: unknown): CandidateOrigin {
   return value
 }
 
+/** Default remote and commit identity automatic delivery uses. */
+export const DELIVERY_DEFAULTS = {
+  deliveryRemote: 'origin',
+  commitAuthorName: 'Dior Agent',
+  commitAuthorEmail: 'dior-agent@invalid.invalid',
+} as const
+
+const MAX_DELIVERY_FIELD_LENGTH = 256
+
 /** Controller config after defaults and hard-limit validation. */
-export type ResolvedConfig = { -readonly [Key in keyof typeof DEFAULTS]: number }
+export type ResolvedConfig =
+  & { -readonly [Key in keyof typeof DEFAULTS]: number }
+  & { -readonly [Key in keyof typeof DELIVERY_DEFAULTS]: string }
 
 /**
  * Test whether unknown input is a plain object record.
@@ -111,11 +122,17 @@ function positive(value: unknown, label: string, maximum = Number.MAX_SAFE_INTEG
  */
 export function resolveConfig(config: Config = {}): ResolvedConfig {
   if (!isRecord(config)) throw new DiorControllerError('controller config must be a record', 'DIOR_CONTROLLER_INVALID_INPUT')
-  strictKeys(config, Object.keys(DEFAULTS), 'controller config')
+  // `autoContinue` is a boolean switch the service reads directly; the numeric
+  // budgets and the delivery identity resolve here.
+  strictKeys(config, [...Object.keys(DEFAULTS), ...Object.keys(DELIVERY_DEFAULTS), 'autoContinue'], 'controller config')
   const resolved = {} as ResolvedConfig
   for (const key of Object.keys(DEFAULTS) as (keyof typeof DEFAULTS)[]) {
     const value = config[key] ?? DEFAULTS[key]
     resolved[key] = positive(value, key, HARD_LIMITS[key])
+  }
+  for (const key of Object.keys(DELIVERY_DEFAULTS) as (keyof typeof DELIVERY_DEFAULTS)[]) {
+    const value = config[key] ?? DELIVERY_DEFAULTS[key]
+    resolved[key] = boundedText(value, key, MAX_DELIVERY_FIELD_LENGTH)
   }
   return resolved
 }

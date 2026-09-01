@@ -47,6 +47,12 @@ The view carries three read-only projections a client renders without asking ano
 
 The whole run carries `runState` of `running`, `blocked`, or `complete`. Every transition into `blocked` records exactly one `blockedReason`: `blocker`, `budget-exhausted`, `question`, `git-failure`, or `verification-failure`. `maxAttemptsPerNode`, `maxWallClockMs`, and `maxTotalTokens` are validated `Config` fields; exceeding any of them blocks the run as `budget-exhausted` rather than silently retrying. Cancellation and blocking release the current task and drain the holder.
 
+### Automatic execution and delivery
+
+`autoContinue` turns the run into a self-advancing one (AC-006, AC-019). `continueRun` and every settling public operation — `startNode`, `retryNode`, `approveNode`, `requestChanges`, `configureVerification` — end by starting each node the graph now makes ready: `pending`, with every `dependsOn` predecessor `completed`. A `conditional` node is never started this way, because whether it belongs to this run is the graph's decision, not the loop's. One loop runs per root at a time, so a settlement inside the loop never starts a second. The loop stops on the first state that is not `running`, which is exactly the stop set the product promises: a blocker, an exhausted budget, a question, or a Git failure. With `autoContinue` off the same operations settle and return, and a caller drives the next node itself; the deterministic suites use that mode.
+
+When the last gate of a `host_verify` node passes under `autoContinue`, the controller delivers before completing the node: `ctx.diorGitGateway.commit`, then `push`, then `createPullRequest` against the run's `targetBranch` (AC-020). The commit carries the run, node, and attempt ids, the objective as its subject, `expectedPaths` from the verification spec's artifact manifest, and — when the spec declared `tests` — the full receipt HostVerify re-derived, so `Checks run:` states a fact the gateway itself produced. `deliveryRemote`, `commitAuthorName`, and `commitAuthorEmail` are validated `Config` fields resolved with the run's other limits. Any failing leg blocks the run as `git-failure` and fails the `host_verify` node; `retryNode` redelivers, and the gateway's own probe-then-act intents make that replay single-effect. Nothing here merges or deploys (AC-021).
+
 -----
 
 <a id="model-experience"></a>

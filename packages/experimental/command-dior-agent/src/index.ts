@@ -162,6 +162,11 @@ async function executeCreateTask(
       signal,
     }
     const run = await ctx.diorOrchestration.start(invocation.agent, request)
+    // Immediate execution (AC-006): a controller deployed with autoContinue
+    // starts the first ready nodes as soon as the run exists; without a
+    // controller (or with continuation disabled) the run stays dispatchable.
+    const controller = ctx.get('diorController') as { continueRun?(agent: CommandInvocation['agent']): void } | undefined
+    controller?.continueRun?.(invocation.agent)
     return {
       kind: 'success',
       text: `Dior-agent run ${run.id} created (workflow: ${selection.id}, reason: ${selection.reason}, `

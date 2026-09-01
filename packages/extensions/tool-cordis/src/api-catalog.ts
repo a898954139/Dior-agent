@@ -942,6 +942,11 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'request', description: 'remote-safe cancellation request.' }],
         returns: 'sanitized Remote result.',
       },
+      {
+        signature: 'continueRun(agent: Agent): void',
+        description: 'Start every node the graph has made ready, one settlement after another, until the run has nothing dispatchable or stops. This is the product\'s automatic execution (AC-006/AC-019): an enabled deployment runs a created task to delivery without a human starting each node, and every stop cause remains the durable blocked or failed state a human resumes through retryNode, which continues the run again. A no-op when `autoContinue` is disabled or a continuation for this root is already running; never rejects — failures settle into durable run state.',
+        parameters: [{ name: 'agent', description: 'exact live Agent whose run should continue.' }],
+      },
     ],
   },
   {

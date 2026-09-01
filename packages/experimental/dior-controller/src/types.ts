@@ -377,6 +377,18 @@ export interface Config {
   readonly maxArtifactManifest?: number
   /** Maximum milliseconds allowed for holder-owned shutdown. */
   readonly disposalTimeoutMs?: number
+  /**
+   * Start ready nodes automatically after every settlement, so a created run
+   * executes to delivery without a human starting each node. Default false:
+   * step-driving surfaces and tests dispatch nodes themselves.
+   */
+  readonly autoContinue?: boolean
+  /** Git remote automatic delivery pushes the task branch to. */
+  readonly deliveryRemote?: string
+  /** Author name automatic delivery commits carry. */
+  readonly commitAuthorName?: string
+  /** Author email automatic delivery commits carry. */
+  readonly commitAuthorEmail?: string
 }
 
 declare module '@deepseek-ai/dsh-session/types' {

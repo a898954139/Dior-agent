@@ -33,7 +33,9 @@ pnpm dsh plugin --profile dior-agent add ./packages/experimental/agent-team-web-
 pnpm dsh plugin --profile dior-agent add ./packages/experimental/dior-agent-web-profile
 ```
 
-The inserted `ui-dior-agent` row mounts `@deepseek-ai/dsh-experimental-client-ui-dior-agent`. Removing this layer removes only the Dior browser presentation.
+The inserted `ui-dior-agent` row mounts `@deepseek-ai/dsh-experimental-client-ui-dior-agent`.
+
+Two replacements come with it. `workflow-worker-thread` is re-enabled: the base Web bundle disables the host workflow engine in favour of preset-owned copies, and Dior node execution needs that singleton. `dior-controller` is configured with `autoContinue: true`, which is what makes this the automatic surface — a run created from the browser advances through its whole graph and then commits, pushes, and opens its pull request without a person starting each node. The Host layer leaves that off so keyless deterministic suites can drive one node at a time. Removing this layer therefore removes both the Dior browser presentation and automatic execution.
 
 -----
 

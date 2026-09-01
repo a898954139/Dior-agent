@@ -48,6 +48,15 @@ describe('Dior controller validation', () => {
     invalid(() => resolveConfig({ maxAttemptsPerNode: 33 }))
     invalid(() => resolveConfig({ maxWallClockMs: 86_400_001 }))
     invalid(() => resolveConfig({ maxTotalTokens: 1_000_000_001 }))
+    // The delivery identity defaults here so automatic delivery reads one resolved value.
+    expect(resolveConfig().deliveryRemote).toBe('origin')
+    expect(resolveConfig().commitAuthorName).toBe('Dior Agent')
+    expect(resolveConfig().commitAuthorEmail).toBe('dior-agent@invalid.invalid')
+    expect(resolveConfig({ deliveryRemote: 'upstream' }).deliveryRemote).toBe('upstream')
+    expect(resolveConfig({ commitAuthorName: 'Release Bot' }).commitAuthorName).toBe('Release Bot')
+    expect(resolveConfig({ commitAuthorEmail: 'bot@example.invalid' }).commitAuthorEmail).toBe('bot@example.invalid')
+    invalid(() => resolveConfig({ deliveryRemote: '' }))
+    invalid(() => resolveConfig({ commitAuthorName: 'x'.repeat(257) }))
     for (const provider of ['claude-code', 'codex', 'deepseek'] as const) {
       expect(resolveProfile({ ...profile, provider }).provider).toBe(provider)
     }

@@ -395,7 +395,7 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 'dior/control': DiorControllerChange
 ```
 
-来源：[`packages/experimental/dior-controller/src/types.ts:385`](../packages/experimental/dior-controller/src/types.ts)
+来源：[`packages/experimental/dior-controller/src/types.ts:397`](../packages/experimental/dior-controller/src/types.ts)
 
 <a id="diorgit--log-only"></a>
 

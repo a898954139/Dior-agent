@@ -47,6 +47,12 @@ View 另外帶有三組唯讀 projection，讓 client 無需再向其他 owner �
 
 整個 run 帶有 `runState`：`running`、`blocked` 或 `complete`。每次進入 `blocked` 都會記錄唯一的 `blockedReason`：`blocker`、`budget-exhausted`、`question`、`git-failure` 或 `verification-failure`。`maxAttemptsPerNode`、`maxWallClockMs` 與 `maxTotalTokens` 是經過驗證的 `Config` 欄位；超出任一項會讓 run 以 `budget-exhausted` 進入 blocked，而不是靜默重試。cancel 或 block 會 release 當前 task 並 drain holder。
 
+### 自動執行與自動交付
+
+`autoContinue` 讓 run 自行推進（AC-006、AC-019）。`continueRun` 以及每個會 settle 的公開操作——`startNode`、`retryNode`、`approveNode`、`requestChanges`、`configureVerification`——都在結束時啟動 graph 此刻判定為 ready 的每個 node：狀態為 `pending`，且所有 `dependsOn` 前置皆已 `completed`。`conditional` node 永遠不由此路徑啟動，因為它是否屬於這個 run 由 graph 決定，不由這個 loop 決定。每個 root 同時只有一個 loop，因此 loop 內部的 settle 不會再啟動第二個。loop 在第一個非 `running` 狀態停止，而那正是產品承諾的停止集合：blocker、budget 耗盡、需要回答的問題，或 Git 失敗。關閉 `autoContinue` 時，同樣這些操作 settle 後即返回，由呼叫端自行推進下一個 node；deterministic 測試套件使用這個模式。
+
+在 `autoContinue` 下，`host_verify` node 的最後一道 gate 通過時，controller 會先交付再完成該 node：`ctx.diorGitGateway.commit`，接著 `push`，再對 run 的 `targetBranch` 執行 `createPullRequest`（AC-020）。commit 帶有 run、node 與 attempt id、以 objective 作為 subject、來自 verification spec artifact manifest 的 `expectedPaths`，以及——當 spec 宣告 `tests` 時——HostVerify 重新推導出的完整 receipt，因此 `Checks run:` 陳述的是 gateway 自己產生的事實。`deliveryRemote`、`commitAuthorName` 與 `commitAuthorEmail` 是經過驗證的 `Config` 欄位，與 run 的其他限額一併解析。任一段失敗都會讓 run 以 `git-failure` 進入 blocked 並讓 `host_verify` node 失敗；`retryNode` 會重新交付，而 gateway 自己的 probe-then-act intent 讓該重放只產生一次效果。這裡不做任何 merge 或 deploy（AC-021）。
+
 -----
 
 <a id="model-experience"></a>

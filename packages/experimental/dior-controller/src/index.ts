@@ -151,6 +151,46 @@ interface GitGatewayService {
     readonly receipt: { readonly outcome: { readonly passed: boolean; readonly failureCodes: readonly string[] } } | null
     readonly failures: readonly { readonly code: string; readonly message: string }[]
   }>
+  commit(request: {
+    readonly worktreePath: string
+    readonly runId: string
+    readonly nodeId: string
+    readonly attemptId: string
+    readonly commitType: string
+    readonly commitScope: string
+    readonly subject: string
+    readonly bodyParagraphs: readonly string[]
+    readonly gates: readonly { readonly name: string; readonly receipt: unknown }[]
+    readonly expectedPaths: readonly string[]
+    readonly authorName: string
+    readonly authorEmail: string
+  }, agent: Agent): Promise<{
+    readonly ok: boolean
+    readonly commit?: string
+    readonly failures: readonly { readonly code: string; readonly message: string }[]
+  }>
+  push(request: {
+    readonly worktreePath: string
+    readonly nodeId: string
+    readonly remote: string
+    readonly branch: string
+    readonly head: string
+  }, agent: Agent): Promise<{
+    readonly ok: boolean
+    readonly failures: readonly { readonly code: string; readonly message: string }[]
+  }>
+  createPullRequest(request: {
+    readonly worktreePath: string
+    readonly nodeId: string
+    readonly branch: string
+    readonly targetBranch: string
+    readonly title: string
+    readonly bodyParagraphs: readonly string[]
+    readonly evidence: readonly unknown[]
+  }, agent: Agent): Promise<{
+    readonly ok: boolean
+    readonly failures: readonly { readonly code: string; readonly message: string }[]
+  }>
 }
 
 interface WorktreeManagerService {
@@ -210,6 +250,21 @@ interface AttemptReservation {
  * local to the controller keeps the two questions separate.
  */
 const REWINDING_KINDS: readonly DiorNodeKind[] = ['audit', ...REVIEW_NODE_KINDS]
+
+/** Conventional commit types automatic delivery derives from the workflow definition; feat otherwise. */
+const DELIVERY_COMMIT_TYPES: Readonly<Record<string, string>> = { 'bug-fix': 'fix', 'refactor': 'refactor' }
+
+/**
+ * HostVerify's independently re-derived test verdict. `receipt` is the gateway's
+ * own record of the run, carried forward so a delivery commit's `Checks run:`
+ * states a fact the gateway produced rather than one the controller restated.
+ */
+interface DerivedTestResult {
+  readonly passed: boolean
+  readonly failureCodes: readonly string[]
+  readonly summary: string
+  readonly receipt?: unknown
+}
 
 function isRecordValue(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -550,9 +605,17 @@ export class DiorControllerService extends TypertRemoteService {
     maxMemoryContextLength: z.number().step(1).min(1).default(DEFAULTS.maxMemoryContextLength),
     maxArtifactManifest: z.number().step(1).min(1).default(DEFAULTS.maxArtifactManifest),
     disposalTimeoutMs: z.number().step(1).min(1).default(DEFAULTS.disposalTimeoutMs),
+    autoContinue: z.boolean().default(false),
+    deliveryRemote: z.string().min(1).default('origin'),
+    commitAuthorName: z.string().min(1).default('Dior Agent'),
+    commitAuthorEmail: z.string().min(1).default('dior-agent@invalid.invalid'),
   })
 
   private readonly config: ResolvedConfig
+  /** Whether settlements start the next ready nodes automatically (AC-006/AC-019 automatic execution). */
+  private readonly autoContinue: boolean
+  /** Roots whose continuation loop is already running, so settlements inside it do not start another. */
+  private readonly continuations = new Set<string>()
   private readonly active = new Map<string, ActiveRun>()
   private readonly reservations = new Map<string, AttemptReservation>()
   private readonly tails = new Map<string, Promise<void>>()
@@ -565,6 +628,7 @@ export class DiorControllerService extends TypertRemoteService {
   constructor(ctx: Context, config: Config = {}) {
     super(ctx, 'diorController')
     this.config = resolveConfig(config)
+    this.autoContinue = config.autoContinue === true
     ctx.effect(() => async () => {
       this.disposed = true
       for (const reservation of this.reservations.values()) {
@@ -873,7 +937,7 @@ export class DiorControllerService extends TypertRemoteService {
    */
   async configureVerification(agent: Agent, request: DiorConfigureVerificationRequest): Promise<DiorControllerView> {
     const input = resolveVerificationRequest(request, this.config)
-    return this.serial(agent, () => this.configureVerificationInternal(agent, input))
+    return this.withContinuation(agent, this.serial(agent, () => this.configureVerificationInternal(agent, input)))
   }
 
   private async configureVerificationInternal(agent: Agent, input: DiorConfigureVerificationRequest): Promise<DiorControllerView> {
@@ -893,7 +957,10 @@ export class DiorControllerService extends TypertRemoteService {
    * @returns the settled controller view after the attempt or approval gate.
    */
   async startNode(agent: Agent, request: DiorNodeControlRequest): Promise<DiorControllerView> {
-    return this.trackOperation(this.serial(agent, () => this.startNodeInternal(agent, resolveControl(request), false)))
+    return this.withContinuation(agent, this.trackOperation(this.serial(
+      agent,
+      () => this.startNodeInternal(agent, resolveControl(request), false),
+    )))
   }
 
   /**
@@ -904,7 +971,7 @@ export class DiorControllerService extends TypertRemoteService {
    */
   async retryNode(agent: Agent, request: DiorNodeControlRequest): Promise<DiorControllerView> {
     let input = resolveControl(request)
-    return this.trackOperation(this.serial(agent, async () => {
+    return this.withContinuation(agent, this.trackOperation(this.serial(agent, async () => {
       const core = coreReady(this.requireCore(agent))
       const current = await this.ensureState(agent, core, input.expectedRevision)
       const node = nodeOf(current, input.nodeId)
@@ -929,7 +996,7 @@ export class DiorControllerService extends TypertRemoteService {
       }
       input = { ...input, expectedRevision: working.revision }
       return this.startNodeInternal(agent, input, true)
-    }))
+    })))
   }
 
   /**
@@ -940,7 +1007,7 @@ export class DiorControllerService extends TypertRemoteService {
    */
   async approveNode(agent: Agent, request: DiorNodeControlRequest): Promise<DiorControllerView> {
     const input = resolveControl(request)
-    return this.serial(agent, async () => {
+    return this.withContinuation(agent, this.serial(agent, async () => {
       const current = this.requireExpectedState(agent, input.expectedRevision)
       const node = nodeOf(current, input.nodeId)
       if (node.status !== 'awaiting_approval') throw new DiorControllerError('node is not awaiting approval', 'DIOR_CONTROLLER_APPROVAL_REQUIRED')
@@ -955,7 +1022,7 @@ export class DiorControllerService extends TypertRemoteService {
       if (completed !== next) await this.append(agent, completed)
       next = completed
       return this.requireView(agent)
-    })
+    }))
   }
 
   /**
@@ -966,7 +1033,7 @@ export class DiorControllerService extends TypertRemoteService {
    */
   async requestChanges(agent: Agent, request: DiorNodeControlRequest): Promise<DiorControllerView> {
     const input = resolveControl(request)
-    return this.serial(agent, () => this.requestChangesInternal(agent, input))
+    return this.withContinuation(agent, this.serial(agent, () => this.requestChangesInternal(agent, input)))
   }
 
   private async requestChangesInternal(agent: Agent, input: DiorNodeControlRequest): Promise<DiorControllerView> {
@@ -1609,8 +1676,83 @@ export class DiorControllerService extends TypertRemoteService {
   }
 
   /**
-   * Settle one HostVerify node closed: the run blocks on `verification-failure`,
-   * the node fails with the given bounded summary, and its Team task is released.
+   * Deliver a gate-passed run: commit the accepted mutating attempt's worktree
+   * with receipt-backed gates, push its task branch, and open the pull request
+   * to the run's target branch (AC-020). The gateway's durable intents make a
+   * retried delivery replay to exactly one effect, so a blocked run resumes
+   * safely through retryNode on the HostVerify node.
+   * @param agent - exact live Agent used for root authorization.
+   * @param run - snapshot whose gates all passed.
+   * @param nodeId - the HostVerify node whose ancestry names the producer.
+   * @param verification - the run's explicit verification specification.
+   * @param testReceipt - complete declared-test receipt, when tests were declared.
+   * @returns undefined when delivery landed (or nothing was mutating), else a bounded failure summary.
+   */
+  private async deliver(
+    agent: Agent,
+    run: DiorControllerSnapshot,
+    nodeId: DiorNodeId,
+    verification: DiorVerificationSpec,
+    testReceipt: unknown,
+  ): Promise<string | undefined> {
+    const codes = (failures: readonly { readonly code: string }[]): string =>
+      failures.map(failure => failure.code).join(', ').slice(0, this.config.maxSummaryLength) || 'no failure code'
+    const gateway = service<GitGatewayService>(this.ctx, 'diorGitGateway')
+    /* v8 ignore next 2 -- a gateway-less deployment already fails closed through deriveTestResult's
+     * covered gateway-unavailable branch; this guard restates the same refusal for a testless spec. */
+    if (gateway === undefined) return 'Delivery failed: the Dior git gateway is unavailable'
+    const core = coreReady(this.requireCore(agent))
+    const producerId = this.nearestAncestor(run, nodeId, candidate => specNodeOf(run, candidate).mutating)
+    // A run with no mutating ancestor produced no worktree change to deliver.
+    if (producerId === undefined) return undefined
+    const attempt = nodeOf(run, producerId).attempts.at(-1)
+    const worktree = attempt?.worktree
+    /* v8 ignore next 2 -- a mutating attempt records its worktree before dispatch and delivery runs
+     * only after its dependent gates completed, so no observable producer here lacks either. */
+    if (attempt === undefined || worktree === undefined) return 'Delivery failed: the accepted attempt recorded no worktree'
+    const commitType = DELIVERY_COMMIT_TYPES[run.graphSpec.workflowDefinitionId] ?? 'feat'
+    const subject = core.objective.replace(/\s+/gu, ' ').trim().slice(0, 72)
+    const commit = await gateway.commit({
+      worktreePath: worktree.path,
+      runId: run.id,
+      nodeId: String(producerId),
+      attemptId: String(attempt.id),
+      commitType,
+      commitScope: 'dior',
+      subject,
+      bodyParagraphs: ['Delivered automatically by the Dior-agent run after every gate passed.'],
+      gates: testReceipt === undefined ? [] : [{ name: 'test', receipt: testReceipt }],
+      expectedPaths: verification.artifacts.map(artifact => artifact.relativePath),
+      authorName: this.config.commitAuthorName,
+      authorEmail: this.config.commitAuthorEmail,
+    }, agent)
+    if (!commit.ok || commit.commit === undefined) return `Delivery commit failed: ${codes(commit.failures)}`
+    const push = await gateway.push({
+      worktreePath: worktree.path,
+      nodeId: String(producerId),
+      remote: this.config.deliveryRemote,
+      branch: worktree.branch,
+      head: commit.commit,
+    }, agent)
+    if (!push.ok) return `Delivery push failed: ${codes(push.failures)}`
+    const pullRequest = await gateway.createPullRequest({
+      worktreePath: worktree.path,
+      nodeId: String(producerId),
+      branch: worktree.branch,
+      targetBranch: core.targetBranch,
+      title: subject,
+      bodyParagraphs: ['Opened automatically by the Dior-agent run after every gate passed.'],
+      evidence: [],
+    }, agent)
+    if (!pullRequest.ok) return `Delivery pull request failed: ${codes(pullRequest.failures)}`
+    return undefined
+  }
+
+  /**
+   * Settle one HostVerify node closed: the run blocks on the given reason, the
+   * node fails with the given bounded summary, and its Team task is released.
+   * `reason` distinguishes a gate that did not pass from a delivery leg that
+   * failed after every gate did (`git-failure`).
    */
   private async failHostVerify(
     agent: Agent,
@@ -1620,8 +1762,9 @@ export class DiorControllerService extends TypertRemoteService {
     evidence: NonNullable<DiorControllerSnapshot['hostEvidence']>,
     summary: string,
     signal?: AbortSignal,
+    reason: DiorBlockedReason = 'verification-failure',
   ): Promise<DiorControllerView> {
-    const failed = this.settleNodeFailure(blockRun(current, 'verification-failure'), nodeId, 'failed', summary)
+    const failed = this.settleNodeFailure(blockRun(current, reason), nodeId, 'failed', summary)
     const next = nextNodeWithEvidence({ ...failed, revision: failed.revision - 1 }, nodeId, { decision: 'blocked' }, evidence)
     await this.append(agent, next, signal)
     const release = await this.releaseAfterFailure(agent, claimed.id, next, signal)
@@ -1645,7 +1788,7 @@ export class DiorControllerService extends TypertRemoteService {
     nodeId: DiorNodeId,
     verification: DiorVerificationSpec,
     signal?: AbortSignal,
-  ): Promise<{ readonly passed: boolean; readonly failureCodes: readonly string[]; readonly summary: string } | undefined> {
+  ): Promise<DerivedTestResult | undefined> {
     const tests = verification.tests
     if (tests === undefined) return undefined
     const gateway = service<GitGatewayService>(this.ctx, 'diorGitGateway')
@@ -1701,6 +1844,9 @@ export class DiorControllerService extends TypertRemoteService {
       summary: passed
         ? 'Declared tests re-derived and agreed'
         : `Declared test verification failed: ${failureCodes.join(', ') || 'no receipt was produced'}`.slice(0, this.config.maxSummaryLength),
+      // The whole receipt travels to delivery: a `Checks run:` commit line
+      // must be backed by the observation, not by this bounded summary.
+      ...result.receipt === null ? {} : { receipt: result.receipt },
     }
   }
 
@@ -1744,6 +1890,16 @@ export class DiorControllerService extends TypertRemoteService {
 
     if (!result.ok) {
       return await this.failHostVerify(agent, current, nodeId, claimed, evidence, 'Host verification failed', signal)
+    }
+    // AC-020: after every gate passes, delivery precedes completion, so a git
+    // failure blocks the run as durable, retryable state instead of letting a
+    // run complete undelivered. Step-driving surfaces (autoContinue disabled)
+    // own delivery themselves.
+    if (this.autoContinue) {
+      const failure = await this.deliver(agent, current, nodeId, verification, tests?.receipt)
+      if (failure !== undefined) {
+        return await this.failHostVerify(agent, current, nodeId, claimed, evidence, failure, signal, 'git-failure')
+      }
     }
     const task = currentTask
     const withEvidence = { ...current, hostEvidence: evidence }
@@ -2194,6 +2350,74 @@ export class DiorControllerService extends TypertRemoteService {
   /** Clear one committed owner mutation after its CAS succeeds. */
   private withoutIntent(run: DiorControllerSnapshot): DiorControllerSnapshot {
     return clearIntent(run)
+  }
+
+  /**
+   * Start every node the graph has made ready, one settlement after another,
+   * until the run has nothing dispatchable or stops. This is the product's
+   * automatic execution (AC-006/AC-019): an enabled deployment runs a created
+   * task to delivery without a human starting each node, and every stop cause
+   * remains the durable blocked or failed state a human resumes through
+   * retryNode, which continues the run again. A no-op when `autoContinue` is
+   * disabled or a continuation for this root is already running; never
+   * rejects — failures settle into durable run state.
+   * @param agent - exact live Agent whose run should continue.
+   */
+  continueRun(agent: Agent): void {
+    if (!this.autoContinue || this.disposed) return
+    const key = String(agent.id)
+    if (this.continuations.has(key)) return
+    this.continuations.add(key)
+    void this.trackOperation(this.continueLoop(agent).finally(() => { this.continuations.delete(key) }))
+  }
+
+  private async continueLoop(agent: Agent): Promise<void> {
+    for (;;) {
+      /* v8 ignore next -- disposal between two loop dispatches is a timing window no test can
+       * hold open deterministically; unload cancellation already settles the in-flight node. */
+      if (this.disposed) return
+      let view: DiorControllerView | undefined
+      try {
+        view = this.view(agent)
+      /* v8 ignore start -- the agent leaving the live registry mid-loop is an unload window
+       * no test can hold open deterministically; the run is durable and resumes on the next
+       * settlement. The catch swallows only that agent-not-live rejection: view() has no
+       * other throw path once the loop observed a live agent. */
+      } catch {
+        return
+      }
+      /* v8 ignore stop */
+      if (view === undefined || view.runState !== 'running') return
+      const statusById = new Map(view.nodes.map(node => [String(node.id), node.status]))
+      const ready = view.nodes.find((node) => {
+        if (node.status !== 'pending') return false
+        const spec = view.graphSpec.nodes.find(item => item.id === node.id)
+        /* v8 ignore next -- every controller node mirrors one graph node by construction. */
+        if (spec === undefined) return false
+        // A conditional node runs only when its trigger fires; automatic
+        // continuation never invents that decision (AC-014).
+        if (spec.conditional) return false
+        return spec.dependsOn.every(dependency => statusById.get(String(dependency)) === 'completed')
+      })
+      if (ready === undefined) return
+      try {
+        await this.startNode(agent, { nodeId: ready.id, expectedRevision: view.revision })
+      } catch {
+        // The durable run state already records why this dispatch stopped —
+        // failed, blocked, budget-exhausted, awaiting verification, or a
+        // concurrent operator action — and retryNode resumes continuation.
+        return
+      }
+    }
+  }
+
+  /** Resolve the settled view, then continue the run with whatever it made ready. */
+  private async withContinuation(agent: Agent, operation: Promise<DiorControllerView>): Promise<DiorControllerView> {
+    try {
+      return await operation
+    } finally {
+      this.continueRun(agent)
+    }
   }
 
   /** Serialize durable mutations per root while preserving independent cancel admission. */

@@ -286,6 +286,19 @@ async cancelNode(agent: Agent, request: DiorNodeControlRequest): Promise<DiorCon
  * @returns sanitized Remote result.
  */
 @Remote('cancelNode') remoteCancelNode(agent: Agent, request: Omit<DiorNodeControlRequest, 'signal'>): Promise<DiorControllerRemoteResult<DiorControllerView>>
+
+/**
+ * Start every node the graph has made ready, one settlement after another,
+ * until the run has nothing dispatchable or stops. This is the product's
+ * automatic execution (AC-006/AC-019): an enabled deployment runs a created
+ * task to delivery without a human starting each node, and every stop cause
+ * remains the durable blocked or failed state a human resumes through
+ * retryNode, which continues the run again. A no-op when `autoContinue` is
+ * disabled or a continuation for this root is already running; never
+ * rejects — failures settle into durable run state.
+ * @param agent - exact live Agent whose run should continue.
+ */
+continueRun(agent: Agent): void
 ```
 
 Types: [Agent](core.zh.md)

@@ -33,7 +33,9 @@ pnpm dsh plugin --profile dior-agent add ./packages/experimental/agent-team-web-
 pnpm dsh plugin --profile dior-agent add ./packages/experimental/dior-agent-web-profile
 ```
 
-插入的 `ui-dior-agent` row 會掛載 `@deepseek-ai/dsh-experimental-client-ui-dior-agent`。移除此 layer 只會移除 Dior browser presentation。
+插入的 `ui-dior-agent` row 會掛載 `@deepseek-ai/dsh-experimental-client-ui-dior-agent`。
+
+隨之而來的還有兩個 replacement。`workflow-worker-thread` 被重新啟用：Web base bundle 為了改用 preset 自有的複本而停用 host workflow engine，而 Dior node 執行需要那個 singleton。`dior-controller` 則被設定為 `autoContinue: true`，這正是本 layer 成為自動化界面的原因——從瀏覽器建立的 run 會走完整張 graph，然後自行 commit、push 並開出 pull request，不需要有人逐一啟動 node。Host layer 保持關閉，好讓無金鑰的 deterministic 測試套件能一次驅動一個 node。因此移除此 layer 會同時移除 Dior browser presentation 與自動執行。
 
 -----
 

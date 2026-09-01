@@ -6,7 +6,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { GoalView } from '@deepseek-ai/dsh-goal'
 import type { TeamTaskView, UpdateTeamTaskRequest } from '@deepseek-ai/dsh-experimental-agent-team'
 import type { GraphSpec, GraphSpecNode } from '@deepseek-ai/dsh-experimental-dior-contracts'
-import type { Config as ControllerConfig, DiorProviderProfileSnapshot } from '../src/types.ts'
+import type { Config as ControllerConfig, DiorControllerView, DiorProviderProfileSnapshot } from '../src/types.ts'
 import Controller from '../src/index.ts'
 import { foldDiorController } from '../src/fold.ts'
 
@@ -275,11 +275,34 @@ class GitGateway extends Service {
   readonly requests: FakeVerifyTestsRequest[] = []
   next: FakeVerifyTestsResult = { ok: true, receipt: { outcome: { passed: true, failureCodes: [] } }, failures: [] }
   throwOnVerify = false
+  readonly commits: Record<string, unknown>[] = []
+  readonly pushes: Record<string, unknown>[] = []
+  readonly pullRequests: Record<string, unknown>[] = []
+  failCommit = false
   constructor(ctx: Context) { super(ctx, 'diorGitGateway') }
   async verifyTests(request: FakeVerifyTestsRequest): Promise<FakeVerifyTestsResult> {
     if (this.throwOnVerify) throw new Error('gateway exploded')
     this.requests.push(request)
     return this.next
+  }
+  failPush = false
+  failPullRequest = false
+  async commit(request: Record<string, unknown>, _agent: Agent) {
+    this.commits.push(request)
+    if (this.failCommit) return { ok: false, failures: [{ code: 'unexpected-paths', message: 'worktree carries paths outside the allowlist' }] }
+    return { ok: true, commit: 'c0ffee0000000000000000000000000000000000', failures: [] }
+  }
+  async push(request: Record<string, unknown>, _agent: Agent) {
+    this.pushes.push(request)
+    // A push can fail without a structured code (a transport crash), which is
+    // what the controller's no-failure-code summary path renders.
+    if (this.failPush) return { ok: false, failures: [] }
+    return { ok: true, failures: [] }
+  }
+  async createPullRequest(request: Record<string, unknown>, _agent: Agent) {
+    this.pullRequests.push(request)
+    if (this.failPullRequest) return { ok: false, failures: [{ code: 'pr-create-failed', message: 'forge refused' }] }
+    return { ok: true, failures: [] }
   }
 }
 
@@ -340,6 +363,7 @@ interface Harness {
   readonly core: Core
   readonly goals: Goals
   readonly worktrees: WorktreeManager
+  readonly gateway: GitGateway
 }
 
 function seedTasks(teams: Teams, graph: GraphSpec): void {
@@ -392,6 +416,7 @@ async function harness(config: ControllerConfig = {}, graph: GraphSpec = LINEAR)
     core,
     goals: ctx.get('goals') as unknown as Goals,
     worktrees: ctx.get('diorWorktreeManager') as unknown as WorktreeManager,
+    gateway: ctx.get('diorGitGateway') as unknown as GitGateway,
   }
 }
 
@@ -880,6 +905,128 @@ describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
     const untouched = final.nodes.find(item => item.id === 'optional-security')
     expect(untouched?.status).toBe('pending')
     expect(untouched?.attempts).toHaveLength(0)
+  })
+
+  it('continues a run automatically from the create-task kick to delivered completion', async () => {
+    // The product's automatic execution (AC-006/AC-019/AC-020): one kick runs
+    // every non-conditional node in dependency order, stalls only at the
+    // verification gate, resumes when the specification lands, delivers, and
+    // completes — no per-node human start anywhere.
+    const graph = spec([
+      node('plan', 'plan', []),
+      node('execute', 'execute', ['plan'], true),
+      node('review', 'review', ['execute']),
+      node('optional-security', 'security_review', ['execute'], false, true),
+      node('host_verify', 'host_verify', ['review']),
+    ], 'new-feature')
+    const test = await harness({ autoContinue: true }, graph)
+    test.ctx.diorController.continueRun(test.agent)
+    await vi.waitFor(() => {
+      const mid = test.ctx.diorController.view(test.agent)
+      if (mid?.nodes.find(item => item.id === 'review')?.status !== 'completed') throw new Error('chain still running')
+    })
+    const mid = test.ctx.diorController.view(test.agent)
+    expect(mid?.nodes.find(item => item.id === 'host_verify')?.status).toBe('pending')
+    expect(mid?.nodes.find(item => item.id === 'optional-security')?.attempts).toHaveLength(0)
+    await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: mid!.revision, verification })
+    await vi.waitFor(() => {
+      if (test.ctx.diorController.view(test.agent)?.runState !== 'complete') throw new Error('not complete yet')
+    })
+    const final = test.ctx.diorController.view(test.agent)
+    expect(final?.goalCompleted).toBe(true)
+    expect(test.gateway.commits).toHaveLength(1)
+    expect(test.gateway.pushes).toHaveLength(1)
+    expect(test.gateway.pullRequests).toHaveLength(1)
+    expect(test.gateway.commits[0]).toMatchObject({ commitType: 'feat', commitScope: 'dior', nodeId: 'execute' })
+    expect(test.gateway.pullRequests[0]).toMatchObject({ targetBranch: 'main' })
+  })
+
+  it('blocks the run as git-failure on each failed delivery leg, and retryNode redelivers', async () => {
+    const graph = spec([
+      node('plan', 'plan', []),
+      node('execute', 'execute', ['plan'], true),
+      node('review', 'review', ['execute']),
+      node('host_verify', 'host_verify', ['review']),
+    ])
+    const test = await harness({ autoContinue: true, maxAttemptsPerNode: 8, deliveryRemote: 'upstream', commitAuthorName: 'Dior Tester', commitAuthorEmail: 'tester@example.invalid' }, graph)
+    test.gateway.failCommit = true
+    test.ctx.diorController.continueRun(test.agent)
+    await vi.waitFor(() => {
+      if (test.ctx.diorController.view(test.agent)?.nodes.find(item => item.id === 'review')?.status !== 'completed') throw new Error('chain still running')
+    })
+    const mid = test.ctx.diorController.view(test.agent)
+    // Declared tests make delivery carry the receipt-backed test gate.
+    await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: mid!.revision, verification: withTests })
+    const blockedState = async (): Promise<DiorControllerView> => {
+      await vi.waitFor(() => {
+        if (test.ctx.diorController.view(test.agent)?.runState !== 'blocked') throw new Error('not blocked yet')
+      })
+      return test.ctx.diorController.view(test.agent)!
+    }
+    const commitBlocked = await blockedState()
+    expect(commitBlocked.blockedReason).toBe('git-failure')
+    expect(commitBlocked.nodes.find(item => item.id === 'host_verify')?.status).toBe('failed')
+    // The commit leg heals but the push leg fails without a structured code.
+    test.gateway.failCommit = false
+    test.gateway.failPush = true
+    await test.ctx.diorController.retryNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: commitBlocked.revision })
+    const pushBlocked = await blockedState()
+    expect(pushBlocked.nodes.find(item => item.id === 'host_verify')?.summary).toContain('no failure code')
+    test.gateway.failPush = false
+    test.gateway.failPullRequest = true
+    await test.ctx.diorController.retryNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: pushBlocked.revision })
+    const pullRequestBlocked = await blockedState()
+    expect(pullRequestBlocked.nodes.find(item => item.id === 'host_verify')?.summary).toContain('pr-create-failed')
+    // Everything heals; the gateway's own durable intents keep replays single-effect.
+    test.gateway.failPullRequest = false
+    await test.ctx.diorController.retryNode(test.agent, { nodeId: 'host_verify' as never, expectedRevision: pullRequestBlocked.revision })
+    await vi.waitFor(() => {
+      if (test.ctx.diorController.view(test.agent)?.runState !== 'complete') throw new Error('not complete yet')
+    })
+    expect(test.gateway.commits).toHaveLength(4)
+    // The harness graph is a `bug-fix` definition, so delivery commits as a fix.
+    expect(test.gateway.commits.at(-1)).toMatchObject({ commitType: 'fix', authorName: 'Dior Tester', authorEmail: 'tester@example.invalid' })
+    expect((test.gateway.commits.at(-1) as { gates: unknown[] }).gates).toHaveLength(1)
+    expect(test.gateway.pushes).toHaveLength(3)
+    expect(test.gateway.pushes.at(-1)).toMatchObject({ remote: 'upstream' })
+    expect(test.gateway.pullRequests).toHaveLength(2)
+  })
+
+  it('leaves a run running when only conditional work remains undispatched', async () => {
+    // The frontier can empty without the run ending: a conditional node waits
+    // for its trigger, so continuation parks and the run stays resumable.
+    const graph = spec([
+      node('plan', 'plan', []),
+      node('optional-security', 'security_review', ['plan'], false, true),
+    ])
+    const test = await harness({ autoContinue: true }, graph)
+    test.ctx.diorController.continueRun(test.agent)
+    await vi.waitFor(() => {
+      if (test.ctx.diorController.view(test.agent)?.nodes.find(item => item.id === 'plan')?.status !== 'completed') throw new Error('plan still running')
+    })
+    const view = test.ctx.diorController.view(test.agent)
+    expect(view?.runState).toBe('running')
+    expect(view?.nodes.find(item => item.id === 'optional-security')?.attempts).toHaveLength(0)
+  })
+
+  it('delivers nothing for a run whose graph mutates no worktree', async () => {
+    const graph = spec([
+      node('frame', 'plan', []),
+      node('investigate', 'research', ['frame']),
+      node('host_verify', 'host_verify', ['investigate']),
+    ], 'research')
+    const test = await harness({ autoContinue: true }, graph)
+    test.ctx.diorController.continueRun(test.agent)
+    await vi.waitFor(() => {
+      if (test.ctx.diorController.view(test.agent)?.nodes.find(item => item.id === 'investigate')?.status !== 'completed') throw new Error('chain still running')
+    })
+    const mid = test.ctx.diorController.view(test.agent)
+    await test.ctx.diorController.configureVerification(test.agent, { expectedRevision: mid!.revision, verification })
+    await vi.waitFor(() => {
+      if (test.ctx.diorController.view(test.agent)?.runState !== 'complete') throw new Error('not complete yet')
+    })
+    expect(test.gateway.commits).toHaveLength(0)
+    expect(test.gateway.pullRequests).toHaveLength(0)
   })
 
   it('requires an explicit verification specification before a HostVerify node starts', async () => {
