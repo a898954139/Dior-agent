@@ -52,6 +52,7 @@
   },
   "peerDependencies": {
     "@deepseek-ai/dsh-agent": "workspace:^",
+    "@deepseek-ai/dsh-api-session-controller": "workspace:^",
     "@deepseek-ai/dsh-experimental-agent-team": "workspace:^",
     "@deepseek-ai/dsh-experimental-dior-contracts": "workspace:^",
     "@deepseek-ai/dsh-goal": "workspace:^",
@@ -64,6 +65,7 @@
   },
   "devDependencies": {
     "@deepseek-ai/dsh-agent": "workspace:^",
+    "@deepseek-ai/dsh-api-session-controller": "workspace:^",
     "@deepseek-ai/dsh-experimental-agent-team": "workspace:^",
     "@deepseek-ai/dsh-experimental-dior-contracts": "workspace:^",
     "@deepseek-ai/dsh-goal": "workspace:^",

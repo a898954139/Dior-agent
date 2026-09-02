@@ -40,13 +40,12 @@ function sessionsFace(ctx: ClientContext): ISessions {
 }
 
 /**
- * Select the Dior-agent conversation view for a session, best-effort. Known
- * limitation: this only reaches a session's persisted view selection, not an
- * already-mounted live tab (see `IConversation.selectView`'s own JSDoc) — a
- * session already open in this browser tab keeps showing whichever tab was
- * last active there. A session with no `conversation` service scoped (a
- * deployment that never mounted `client-ui-dior-agent`) is left alone; the
- * card click still opens the session, just onto whichever tab exists.
+ * Select the Dior-agent conversation view for a session, best-effort —
+ * including a session already open with a live, rendered tablist in this
+ * browser tab (see `IConversation.selectView`'s own JSDoc). A session with
+ * no `conversation` service scoped (a deployment that never mounted
+ * `client-ui-dior-agent`) is left alone; the card click still opens the
+ * session, just onto whichever tab exists.
  * @param ctx - browser client context that owns the Session Controller.
  * @param id - target root session id.
  */

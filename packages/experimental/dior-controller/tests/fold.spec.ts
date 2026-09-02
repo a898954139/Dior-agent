@@ -469,6 +469,14 @@ describe('Dior controller fold', () => {
     expect(() => decode({ ...run, nodes: run.nodes.slice(0, 2) })).toThrow()
     // An attempt's own decision is a closed union.
     expect(() => decode(next(run, { attempts: [attempt('plan', 1, { decision: 'not-a-decision' as never })] }))).toThrow()
+    // decisionSource is a closed union and requires a decision to source.
+    expect(() => decode(next(run, { attempts: [attempt('plan', 1, { decision: 'pass', decisionSource: 'not-a-source' as never })] }))).toThrow()
+    expect(() => decode(next(run, { attempts: [attempt('plan', 1, { decisionSource: 'result' as never })] }))).toThrow()
+    expect(decodeDiorControllerChange({ version: 1, run: next(run, { attempts: [attempt('plan', 1, { decision: 'pass', decisionSource: 'summary' })] }) }).run.nodes[0]?.attempts[0]?.decisionSource).toBe('summary')
+    // failureKind is a closed union and requires status failed.
+    expect(() => decode(next(run, { attempts: [attempt('plan', 1, { status: 'failed', failureKind: 'not-a-kind' as never })] }))).toThrow()
+    expect(() => decode(next(run, { attempts: [attempt('plan', 1, { status: 'running', failureKind: 'provider' })] }))).toThrow()
+    expect(decodeDiorControllerChange({ version: 1, run: next(run, { attempts: [attempt('plan', 1, { status: 'failed', failureKind: 'durability' })] }) }).run.nodes[0]?.attempts[0]?.failureKind).toBe('durability')
     // A later attempt must supersede its immediate predecessor, not an older one.
     expect(() => decode(next(run, {
       attempts: [attempt('plan', 1), attempt('plan', 2), { ...attempt('plan', 3), supersedes: 'attempt-plan-1' as never }],

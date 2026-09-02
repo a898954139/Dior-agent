@@ -35,6 +35,10 @@ describe('Dior-agent through a real Loader composition', () => {
 
     context = new Context()
     context.baseUrl = pathToFileURL(root).href + '/'
+    // The Session Controller is a required peer (registerContentEvent for
+    // "dior/run"); this test exercises Loader/config resolution, not the
+    // real Host service, so a minimal double stands in.
+    context.provide('sessionController', { registerContentEvent: () => () => {} } as never)
     await context.plugin(Loader)
     context.loader.builtins.include = Include
     const modules = new Map<string, unknown>([

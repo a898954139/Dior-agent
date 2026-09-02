@@ -46,7 +46,7 @@ The board is derived from `useSessions`' `byId` map on every render: every sessi
 
 `board.ts`'s current-node line never resolves a node for a `complete` card: `complete` never forces every node to a terminal status, so a `conditional` node the graph never activated stays `pending` forever, and would otherwise misreport as the run's still-in-progress node. `TasksBoard.tsx` shows a dedicated "all nodes complete" message for that column instead of reusing the "no node in progress" text a genuinely stuck running or paused card would show.
 
-Card click calls `ctx.conversation.selectView('dior-agent')` (scoped to the target session) before `sessions.open()`, using the minimal public method this fix added to `ui-conversation`'s `IConversation` face (see Known Limitations for the exact reach of that call).
+Card click calls `ctx.conversation.selectView('dior-agent')` (scoped to the target session) before `sessions.open()` — including for a session already live-mounted in this browser tab, since `selectView` writes the exact same store instance the Slot registry hands a mounted `ConversationSession`.
 
 </details>
 
@@ -65,7 +65,6 @@ None. No package-owned state feeds a model request.
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- **Card click selects the Dior-agent tab only for a session not already live-mounted in this browser tab.** `IConversation.selectView` writes the persisted view selection; a session's own React-rendered store instance, once it has been viewed in this browser tab and its scope is still live, does not observe that write (the renderer caches one in-memory instance per live session scope, private to `ui-renderer`) — that session keeps showing whichever tab was last active there until the user switches manually. The common case (a session opened for the first time from this board) works correctly.
 - **No Cancelled column.** `DiorRunState` (`packages/experimental/dior-controller/src/types.ts`) has exactly three members — `running`, `blocked`, `complete` — and no cancelled state exists to populate a fourth column.
 - Live updates ride the existing Session Controller list subscription; there is no independent polling or refresh control of this package's own.
 

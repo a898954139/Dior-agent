@@ -26,6 +26,8 @@ This private experimental package adds a session-scoped Dior-agent tab to the DS
 
 Mount the package in the opt-in Dior-agent Web profile after the stable DSH Web composition and the Dior controller Host profile. The package mounts the generated controller Remote, registers one `conversation.view` entry, and removes both registrations with its Cordis fiber.
 
+The mount also tracks the currently open session's root `diorController` projection and selects the Dior-agent tab, exactly once per session, the first time a run appears on it.
+
 The board loads the complete controller view whenever the session tab mounts, the user presses Refresh, or the root session's `diorController` Session projection reports a revision past the one currently rendered — reading the root projection rather than the current tab's own keeps a subagent (node) tab's board live too, since controller and node-run events append only to the root session's log. The displayed run revision is sent as `expectedRevision` for every node control or settings write. A successful mutation reloads the complete authoritative view; stale responses are ignored when a newer refresh or session selection wins.
 
 -----

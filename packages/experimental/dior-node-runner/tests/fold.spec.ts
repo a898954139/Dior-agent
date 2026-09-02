@@ -9,7 +9,7 @@ import {
   emptyDiorNodeRunFoldState,
   foldDiorNodeRuns,
 } from '../src/fold.ts'
-import type { DiorNodeRunChange, DiorNodeRunProjection, DiorNodeRunSnapshot } from '../src/types.ts'
+import type { DiorNodeLeaderOutputSnapshot, DiorNodeRunChange, DiorNodeRunProjection, DiorNodeRunSnapshot } from '../src/types.ts'
 
 const PROFILE = { provider: 'claude-code', model: 'm', reasoningEffort: 'high' } as const
 const BOUNDS = {
@@ -46,6 +46,19 @@ function run(status: DiorNodeRunSnapshot['status'] = 'running'): DiorNodeRunSnap
   }
 }
 
+const LEADER_OUTPUT: DiorNodeLeaderOutputSnapshot = {
+  meta: {
+    name: 'wf',
+    description: 'desc',
+    whenToUse: 'when needed',
+    phases: [{ title: 'phase-1', detail: 'do it', provider: 'claude-code', model: 'm' }],
+  },
+  script: 'return { decision: "pass", summary: "ok" }',
+  args: { a: 1 },
+  digest: 'sha256:leader-output',
+  size: 5,
+}
+
 function richRun(status: DiorNodeRunSnapshot['status'] = 'running'): DiorNodeRunSnapshot {
   return {
     ...run(status),
@@ -54,7 +67,7 @@ function richRun(status: DiorNodeRunSnapshot['status'] = 'running'): DiorNodeRun
     artifactRefs: [{ id: 'a', digest: 'sha256:a', size: 1 }],
     leaderRunId: 'leader-1' as never,
     workflowRunId: 'workflow-1',
-    ...(status === 'completed' ? { stopReason: 'completed', result: { digest: 'sha256:result', size: 2 } } : {}),
+    ...(status === 'completed' ? { stopReason: 'completed', result: { digest: 'sha256:result', size: 2 }, leaderOutput: LEADER_OUTPUT } : {}),
   }
 }
 
@@ -80,7 +93,24 @@ describe('Dior node-run strict fold', () => {
     const rich = Session.create(SessionId('rich-root'))
     rich.append('dior/node-run', event('start', { ...richRun(), rootSessionId: SessionId('rich-root') }))
     rich.append('dior/node-run', event('end', { ...richRun('completed'), rootSessionId: SessionId('rich-root') }))
-    expect(foldDiorNodeRuns(SessionId('rich-root'), rich.events)[0]?.artifactRefs).toEqual([{ id: 'a', digest: 'sha256:a', size: 1 }])
+    const folded1 = foldDiorNodeRuns(SessionId('rich-root'), rich.events)
+    expect(folded1[0]?.artifactRefs).toEqual([{ id: 'a', digest: 'sha256:a', size: 1 }])
+    expect(folded1[0]?.leaderOutput).toEqual(LEADER_OUTPUT)
+  })
+
+  it('decodes a leaderOutput whose meta omits whenToUse and every optional phase field', () => {
+    const minimal = decodeDiorNodeRunChange({
+      version: 1,
+      kind: 'end',
+      run: {
+        ...richRun('completed'),
+        leaderOutput: {
+          ...LEADER_OUTPUT,
+          meta: { name: 'wf', description: 'desc', phases: [{ title: 'phase-1' }] },
+        },
+      },
+    })
+    expect(minimal.run.leaderOutput?.meta).toEqual({ name: 'wf', description: 'desc', phases: [{ title: 'phase-1' }] })
   })
 
   it('fails closed on invalid progression and duplicate terminal records', () => {
@@ -167,6 +197,16 @@ describe('Dior node-run strict fold', () => {
       { ...base, profile: { ...PROFILE, extra: true } },
       { ...base, result: { digest: '', size: 1 } },
       { ...base, extra: true },
+      { ...base, leaderOutput: { ...LEADER_OUTPUT, script: '' } },
+      { ...base, leaderOutput: { ...LEADER_OUTPUT, digest: '' } },
+      { ...base, leaderOutput: { ...LEADER_OUTPUT, size: 0 } },
+      { ...base, leaderOutput: { ...LEADER_OUTPUT, meta: { ...LEADER_OUTPUT.meta, name: '' } } },
+      { ...base, leaderOutput: { ...LEADER_OUTPUT, meta: { ...LEADER_OUTPUT.meta, extra: true } } },
+      { ...base, leaderOutput: { ...LEADER_OUTPUT, meta: { ...LEADER_OUTPUT.meta, phases: [{ title: '' }] } } },
+      { ...base, leaderOutput: { ...LEADER_OUTPUT, meta: { ...LEADER_OUTPUT.meta, phases: [{ title: 't', extra: true }] } } },
+      { ...base, leaderOutput: { ...LEADER_OUTPUT, meta: { ...LEADER_OUTPUT.meta, phases: 'not-an-array' } } },
+      { ...base, leaderOutput: { ...LEADER_OUTPUT, args: { big: 'x'.repeat(1_048_576) } } },
+      { ...base, leaderOutput: { ...LEADER_OUTPUT, extra: true } },
     ]
     for (const value of invalidRuns) expect(() => decodeDiorNodeRunChange({ version: 1, kind: 'start', run: value })).toThrow()
     const malformedRoots = [

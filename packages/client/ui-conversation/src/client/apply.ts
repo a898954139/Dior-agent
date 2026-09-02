@@ -354,7 +354,9 @@ export function apply(ctx: Context): void {
     yield registerComposerBar()
   })
 
-  ctx.plugin(ConversationController, { input: inputHub, blocks: composerBlocks, conversationStore })
+  ctx.plugin(ConversationController, {
+    input: inputHub, blocks: composerBlocks, conversationStore, slots: ctx.slots,
+  })
   ctx.plugin(todoDockEntry)
   ctx.plugin(queueDockEntry)
 }

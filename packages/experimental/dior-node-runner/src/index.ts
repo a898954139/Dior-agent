@@ -16,7 +16,7 @@ import {
   applyDiorNodeRunProjection,
   foldDiorNodeRuns,
 } from './fold.ts'
-import { NODE_CONTRACTS } from './contracts.ts'
+import { NODE_CONTRACTS, VERDICT_NODE_KINDS } from './contracts.ts'
 import {
   boundWorkflowResult,
   DEFAULT_LIMITS,
@@ -32,6 +32,7 @@ import type { ResolvedConfig, ResolvedNodeRunRequest } from './validation.ts'
 import type {
   Config,
   DiorProviderDispatchRule,
+  DiorNodeLeaderOutputArgs,
   DiorNodeRunChange,
   DiorNodeRunHandle,
   DiorNodeRunProjection,
@@ -60,7 +61,7 @@ export {
   isDiorNodeRunEvent,
 } from './fold.ts'
 export { FORBIDDEN_AGENT_OPTIONS } from './validation.ts'
-export { NODE_CONTRACTS, isMutatingKind, nodeKinds } from './contracts.ts'
+export { NODE_CONTRACTS, VERDICT_NODE_KINDS, isMutatingKind, nodeKinds } from './contracts.ts'
 export type { DiorNodeContract, DiorNodeDuty } from './contracts.ts'
 export {
   boundWorkflowResult,
@@ -136,7 +137,12 @@ function isAbort(error: unknown, signal: AbortSignal): boolean {
   return signal.aborted || error instanceof DiorNodeRunError && error.code === 'DIOR_PHASE_ABORTED'
 }
 
-/** Construct a terminal immutable snapshot without copying unbounded model content. */
+/**
+ * Construct a terminal immutable snapshot. Every value stays bounded by the
+ * run's own limits; `leaderOutput` is the one field that copies bounded
+ * model-produced content verbatim (the workflow that actually ran) rather
+ * than a digest alone, because it is otherwise unreconstructable.
+ */
 function terminalSnapshot(
   initial: DiorNodeRunSnapshot,
   status: DiorNodeRunSnapshot['status'],
@@ -144,6 +150,7 @@ function terminalSnapshot(
     leaderRunId?: string | undefined
     workflowRunId?: string | undefined
     stopReason?: string | undefined
+    leaderOutput?: DiorNodeRunSnapshot['leaderOutput']
     result?: { readonly digest: string; readonly size: number } | undefined
     failure?: { readonly code: string; readonly message: string } | undefined
   },
@@ -155,6 +162,7 @@ function terminalSnapshot(
     ...values.leaderRunId === undefined ? {} : { leaderRunId: values.leaderRunId as NonNullable<DiorNodeRunSnapshot['leaderRunId']> },
     ...values.workflowRunId === undefined ? {} : { workflowRunId: values.workflowRunId },
     ...values.stopReason === undefined ? {} : { stopReason: values.stopReason.slice(0, 64) },
+    ...values.leaderOutput === undefined ? {} : { leaderOutput: values.leaderOutput },
     ...values.result === undefined ? {} : { result: values.result },
     ...values.failure === undefined ? {} : { failure: values.failure },
   }
@@ -163,6 +171,7 @@ function terminalSnapshot(
 /** Build the exact leader prompt from detached request values. */
 function leaderPrompt(request: ResolvedNodeRunRequest): string {
   const artifacts = JSON.stringify(request.artifactRefs)
+  const verdictKind = VERDICT_NODE_KINDS.includes(request.kind)
   return [
     `You are the Dior-agent ${request.kind} node leader.`,
     `Current node contract: ${NODE_CONTRACTS[request.kind].leaderContract}`,
@@ -175,15 +184,35 @@ function leaderPrompt(request: ResolvedNodeRunRequest): string {
     'The script may start several children and synthesize their outputs; every child inherits this node\'s provider, model, and reasoning effort.',
     'Never set provider, model, or reasoningEffort on agent(); the run rejects any child that is given one, however the option is written, and the workflow then fails.',
     'agent() resolves to child text or null on child failure. The workflow must return exactly { decision, summary }, where decision is pass, changes_requested, or blocked.',
+    // The child's own verdict is authoritative: the workflow only carries it forward, never
+    // reinterprets or downgrades it (dior-controller trusts the returned decision as the fact,
+    // falling back to a `decision:` line parsed from the summary only on a mismatch — it checks
+    // the LAST non-empty line first, exactly the line this prompt tells a child to end with).
+    ...verdictKind
+      ? [
+        'This is a verdict-kind node: every child that judges the work under review must END its reply with exactly one line `decision: pass`, `decision: changes_requested`, or `decision: blocked`, stating that child\'s own verdict — that trailing line is what is checked, never a `decision:`-shaped line earlier in the reply.',
+        'The workflow\'s returned decision must be exactly the verdict the judging child stated, never a different one: never downgrade changes_requested to blocked, and never return blocked unless the child itself said blocked, returned null, or the workflow could not run the review at all.',
+        'The workflow\'s returned summary must be the judging child\'s full reply text unchanged, apart from the 1800-character condensation described below — never a sentence the workflow writes itself describing what the child said.',
+        'Never invent a verdict when the child\'s reply carries no `decision:` line or an unparseable one: that is not a pass, not a changes_requested, and not a blocked — it is this node\'s own fault, not a verdict on the work under review. Throw an Error in that case (a plain `throw new Error(...)`, not a returned decision) so the run records it as a provider fault and retries the node; never guess a decision to keep the workflow returning normally.',
+      ]
+      : [],
+    'Examples of each decision, adapted to the objective:',
+    `const child = await agent('Perform this ${request.kind} node for the supplied objective.', { label: '${request.kind}' })`,
+    `if (child === null) return { decision: 'blocked', summary: '${request.kind} child failed' }`,
+    ...verdictKind
+      ? [
+        "// The child's own reply ends with one of: decision: pass | decision: changes_requested | decision: blocked — read the LAST such line, never the first.",
+        "const verdictLine = child.trim().split('\\n').map(line => line.trim()).filter(Boolean).at(-1) ?? ''",
+        'const verdict = /^decision:\\s*(pass|changes_requested|blocked)\\b/i.exec(verdictLine)?.[1]?.toLowerCase()',
+        "if (verdict === undefined) throw new Error('no verdict line')",
+        'return { decision: verdict, summary: child }',
+      ]
+      : [`return { decision: 'pass', summary: '${request.kind} child completed' }`],
     // 1800 keeps compliant summaries under the controller's 4096-character retention default so the deliverable is never cut mid-sentence.
     'The summary is this node\'s entire deliverable to downstream nodes: make it self-contained within 1800 characters, synthesizing child output rather than pasting it raw; anything longer is cut off mid-sentence before downstream nodes read it.',
     'The summary text is composed at run time, so place the budget where the text is written: instruct the child that drafts the deliverable to stay within 1800 characters.',
     'Enforce the budget in the script: when the drafted text exceeds 1800 characters, start one more child to condense it below the budget and return the condensed deliverable; never return longer text.',
-    'A minimal valid script is:',
-    `const child = await agent('Perform this ${request.kind} node for the supplied objective.', { label: '${request.kind}' })`,
-    `if (child === null) return { decision: 'blocked', summary: '${request.kind} child failed' }`,
-    `return { decision: 'pass', summary: '${request.kind} child completed' }`,
-    'Put that body (adapted to the objective) in the JSON script string; meta needs non-empty name and description, and args must be plain JSON.',
+    'Put a script body like the examples above (adapted to the objective) in the JSON script string; meta needs non-empty name and description, and args must be plain JSON.',
     `Objective: ${request.objective}`,
     `Input artifact references: ${artifacts}`,
   ].join('\n')
@@ -453,6 +482,7 @@ export class DiorNodeRunnerService extends TypertRemoteService {
     let leaderRunId: string | undefined
     let workflowRunId: string | undefined
     let stopReason: string | undefined
+    let leaderOutput: DiorNodeRunSnapshot['leaderOutput']
     let cleanupFailure: unknown
     try {
       this.assertNotAborted(run.controller.signal)
@@ -483,8 +513,12 @@ export class DiorNodeRunnerService extends TypertRemoteService {
       if (leaderResult.stopReason !== 'completed') {
         throw new DiorNodeRunError('Dior leader did not complete', 'DIOR_PHASE_LEADER_FAILED')
       }
-      const leaderOutput = leaderText(leaderResult.output, run.request.bounds.maxLeaderOutputBytes)
-      const workflow = parseDshWorkflow(leaderOutput, run.request.bounds, this.config)
+      const leaderResponseText = leaderText(leaderResult.output, run.request.bounds.maxLeaderOutputBytes)
+      const workflow = parseDshWorkflow(leaderResponseText, run.request.bounds, this.config)
+      // workflow.args is DshWorkflow's `unknown` (the workflow engine's own start
+      // request shape); parseDshWorkflow already validated it as acyclic plain JSON
+      // via boundedJsonSnapshot, which is exactly what DiorNodeLeaderOutputArgs states.
+      leaderOutput = { ...workflow, args: workflow.args as DiorNodeLeaderOutputArgs, ...digestJson(workflow) }
       await run.disposeLeader()
       run.leader = undefined
       this.assertNotAborted(run.controller.signal)
@@ -517,6 +551,7 @@ export class DiorNodeRunnerService extends TypertRemoteService {
         leaderRunId,
         workflowRunId,
         stopReason,
+        leaderOutput,
         result: digestJson(value),
       })
     } catch (error: unknown) {
@@ -534,6 +569,7 @@ export class DiorNodeRunnerService extends TypertRemoteService {
         leaderRunId,
         workflowRunId,
         stopReason: cancelled ? 'cancelled' : stopReason,
+        leaderOutput,
         failure: failureFor(error, fallback, this.config.maxFailureMessageLength),
       })
     } finally {
@@ -547,6 +583,7 @@ export class DiorNodeRunnerService extends TypertRemoteService {
         leaderRunId,
         workflowRunId,
         stopReason,
+        leaderOutput,
         failure: failureFor(cleanupFailure, 'workflow', this.config.maxFailureMessageLength),
       })
       value = undefined

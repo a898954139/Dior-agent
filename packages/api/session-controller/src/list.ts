@@ -4,7 +4,7 @@ import { stat } from 'node:fs/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent-presets'
 import type { ImageAttachmentLimits } from '@deepseek-ai/dsh-attachment'
-import type { Session, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionEventType, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import { SessionQueryError, type SessionSearchCursor } from '@deepseek-ai/dsh-session-query'
@@ -43,15 +43,24 @@ const imageLimitsSchema = z.object({
 
 /**
  * Advance the Session-list metadata projection by one committed event.
+ * `blank` means "no conversation turn AND no registered content event": a
+ * turn always clears it, and a plugin-registered content event type (see
+ * {@link ApiSessionList.registerContentEvent}) clears it the same way for a
+ * standalone log whose content is itself the point (e.g. a completed
+ * Dior-agent run), without widening the general rule that ordinary
+ * standalone events (slash-command lifecycle records, plan/mode, session
+ * titles) never clear it.
  * @param state - metadata before the event.
  * @param event - next committed Session event.
+ * @param contentEventTypes - event types a plugin has registered as content.
  * @returns the original or advanced metadata value.
  */
 export function applySessionListMetadata(
   state: SessionListMetadata,
   event: SessionEvent,
+  contentEventTypes: ReadonlySet<string>,
 ): SessionListMetadata {
-  const blank = state.blank && event.type !== 'turn/start'
+  const blank = state.blank && event.type !== 'turn/start' && !contentEventTypes.has(event.type)
   const lastPromptAt = event.type === 'user/message' && event.data.source.kind === 'user'
     ? event.time
     : state.lastPromptAt
@@ -80,6 +89,13 @@ export function truncateUnicodeCodePoints(value: string, maximum: number): strin
 /** Owns list projection registration, bounded cold summaries, and authorized search. */
 export class ApiSessionList {
   /**
+   * Event types a plugin has registered as list-visible content (see
+   * {@link registerContentEvent}) — instance state the `apply` closure below
+   * reads live, never module-level.
+   */
+  private readonly contentEventTypes = new Set<SessionEventType>()
+
+  /**
    * @param ctx - Host context carrying Session, query, persistence, and projection services.
    * @param coldBlankProbeMaxBytes - maximum physical artifact size eligible for a full observation.
    */
@@ -92,9 +108,14 @@ export class ApiSessionList {
         key: 'sessionListMetadata',
         stateSchema: sessionListMetadataSchema,
         init: () => ({ blank: true, lastPromptAt: null }),
-        apply: applySessionListMetadata,
+        apply: (state, event) => applySessionListMetadata(state, event, this.contentEventTypes),
         wire: { viewSchema: sessionListMetadataSchema, view: state => state },
-        stateVersion: 1,
+        // Bumped 1 → 2 for the content-event registration below: an older
+        // persisted row cannot know about a content event type registered
+        // after it was cached, so a version bump forces every existing cold
+        // row to re-fold (hasStaleRows/refoldStaleCold below) instead of
+        // silently serving a stale `blank` value.
+        stateVersion: 2,
       })
     })
     ctx.inject(['sessionProjections', 'attachments'], (projectionCtx) => {
@@ -110,6 +131,22 @@ export class ApiSessionList {
         stateVersion: 1,
       })
     })
+  }
+
+  /**
+   * Register one event type whose appearance in a Session's log clears the
+   * list summary's `blank` bit, the same way a `turn/start` does — for a
+   * domain whose standalone log content is itself the point (e.g. a
+   * completed Dior-agent run), not merely command-lifecycle bookkeeping.
+   * Ordinary standalone events (slash-command records, plan/mode, session
+   * titles) are deliberately unaffected unless explicitly registered here —
+   * see `session-list-blank.host.spec.ts` for the invariant this preserves.
+   * @param type - the `SessionEventMap` key to register as content.
+   * @returns disposer that unregisters the type (registrations are effects).
+   */
+  registerContentEvent(type: SessionEventType): () => void {
+    this.contentEventTypes.add(type)
+    return () => { this.contentEventTypes.delete(type) }
   }
 
   /**

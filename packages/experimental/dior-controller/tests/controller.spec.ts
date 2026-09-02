@@ -476,6 +476,27 @@ async function runNodes(test: Harness, order: readonly string[], from = 0): Prom
   return revision
 }
 
+/**
+ * The invariant automatic continuation must never violate: a run in
+ * `runState: 'running'` always has at least one node that is itself
+ * `running`, or `pending` with every non-conditional `dependsOn` predecessor
+ * `completed` (dispatchable by `continueLoop`'s own readiness search). A
+ * `running` run with nothing dispatchable would stall forever with no human
+ * ever told to intervene (§ leader-verdict-mapping-and-continuation-stall).
+ */
+function assertRunningHasDispatchableWork(view: DiorControllerView | undefined): void {
+  if (view === undefined || view.runState !== 'running') return
+  const statusById = new Map(view.nodes.map(node => [String(node.id), node.status]))
+  const dispatchable = view.nodes.some((node) => {
+    if (node.status === 'running') return true
+    if (node.status !== 'pending') return false
+    const spec = view.graphSpec.nodes.find(item => item.id === node.id)
+    if (spec === undefined || spec.conditional) return false
+    return spec.dependsOn.every(dependency => statusById.get(String(dependency)) === 'completed')
+  })
+  expect(dispatchable, `runState is 'running' but no node is running or dispatchable: ${JSON.stringify(view.nodes.map(node => ({ id: node.id, status: node.status })))}`).toBe(true)
+}
+
 describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
   it('rejects stale agents and invalid node input before effects', async () => {
     const test = await harness()
@@ -990,6 +1011,417 @@ describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
     expect(test.gateway.pushes).toHaveLength(3)
     expect(test.gateway.pushes.at(-1)).toMatchObject({ remote: 'upstream' })
     expect(test.gateway.pullRequests).toHaveLength(2)
+  })
+
+  it('automatically retries a node runner fault instead of stalling the run as running', async () => {
+    // AC-019: automatic execution stops only on a blocker, an exhausted budget, a
+    // question, or a Git failure — a provider fault (leader-failed, a workflow
+    // error, a null child) is none of those, so the run must not stall `running`
+    // with nothing dispatchable until a human clicks retry.
+    const test = await harness({ autoContinue: true, maxAttemptsPerNode: 3 }, LINEAR)
+    test.runner.plans.set('plan', { status: 'failed', failure: { code: 'leader-failed', message: 'Dior leader did not produce a valid workflow' } })
+    test.ctx.diorController.continueRun(test.agent)
+    await vi.waitFor(() => {
+      if (test.ctx.diorController.view(test.agent)?.nodes.find(item => item.id === 'review')?.status !== 'completed') {
+        throw new Error('chain still running')
+      }
+    })
+    const view = test.ctx.diorController.view(test.agent)
+    expect(view?.runState).toBe('running')
+    const plan = view?.nodes.find(item => item.id === 'plan')
+    expect(plan?.status).toBe('completed')
+    // Exactly one extra attempt was appended for the auto-retry; the failed
+    // attempt's own record stands untouched (AC-010).
+    expect(plan?.attempts).toHaveLength(2)
+    expect(plan?.attempts[0]).toMatchObject({ status: 'failed', ordinal: 1 })
+    expect(plan?.attempts[1]).toMatchObject({ status: 'completed', ordinal: 2, supersedes: plan?.attempts[0]?.id })
+    expect(view?.nodes.find(item => item.id === 'execute')?.status).toBe('completed')
+    expect(view?.nodes.find(item => item.id === 'review')?.status).toBe('completed')
+  })
+
+  it('auto-retries a verdict-kind node that invented blocked with no child verdict line', async () => {
+    // The exact live defect (session dior-run-951244ce, build-review node): the leader's
+    // generated script demanded the LAST line be exactly
+    // /^decision:\s*(pass|changes_requested|blocked)$/i after trim/filter, found no match in
+    // the child's actual review text, and discarded the whole review as
+    // { decision: 'blocked', summary: 'The review child did not provide a valid final verdict
+    // line.' } — a script-invented blocked, not a real verdict. resolveDecision's verdictKind
+    // gate rejects this outright (no decision: line at all in the summary), so it settles as a
+    // failed/provider attempt and is auto-retried exactly like any other leader/script fault,
+    // never as a genuine blocked decision that would halt the run.
+    const test = await harness({ autoContinue: true, maxAttemptsPerNode: 3 }, LINEAR)
+    test.runner.plans.set('review', {
+      status: 'completed',
+      value: { decision: 'blocked', summary: 'The review child did not provide a valid final verdict line.' },
+    })
+    test.ctx.diorController.continueRun(test.agent)
+    await vi.waitFor(() => {
+      const review = test.ctx.diorController.view(test.agent)?.nodes.find(item => item.id === 'review')
+      if (review?.status !== 'completed') throw new Error('chain still running')
+    })
+    const view = test.ctx.diorController.view(test.agent)
+    expect(view?.runState).toBe('running')
+    const review = view?.nodes.find(item => item.id === 'review')
+    expect(review?.status).toBe('completed')
+    expect(review?.decision).toBe('pass')
+    // Exactly one extra attempt was appended for the auto-retry; the failed attempt's own
+    // record — a provider fault, never a genuine blocked decision — stands untouched (AC-010).
+    expect(review?.attempts).toHaveLength(2)
+    expect(review?.attempts[0]).toMatchObject({ status: 'failed', ordinal: 1, failureKind: 'provider' })
+    expect(review?.attempts[0]?.decision).toBeUndefined()
+    expect(review?.attempts[1]).toMatchObject({ status: 'completed', ordinal: 2, decision: 'pass', supersedes: review?.attempts[0]?.id })
+    expect(view?.nodes.find(item => item.id === 'host_verify')?.status).toBe('pending')
+  })
+
+  it('never gates a non-verdict-kind node returning blocked with no verdict line', async () => {
+    // execute is not a verdict-kind node; the same fixture from the review case above resolves
+    // as an ordinary blocked decision, unaffected by the verdictKind gate.
+    const test = await harness({ autoContinue: true }, LINEAR)
+    test.runner.plans.set('execute', {
+      status: 'completed',
+      value: { decision: 'blocked', summary: 'The review child did not provide a valid final verdict line.' },
+    })
+    test.ctx.diorController.continueRun(test.agent)
+    await vi.waitFor(() => {
+      if (test.ctx.diorController.view(test.agent)?.runState !== 'blocked') throw new Error('not blocked yet')
+    })
+    const view = test.ctx.diorController.view(test.agent)
+    expect(view?.blockedReason).toBe('blocker')
+    const execute = view?.nodes.find(item => item.id === 'execute')
+    expect(execute?.status).toBe('blocked')
+    expect(execute?.attempts).toHaveLength(1)
+    expect(execute?.attempts[0]).toMatchObject({ status: 'rejected', decision: 'blocked' })
+    expect(execute?.attempts[0]?.failureKind).toBeUndefined()
+  })
+
+  it('blocks the run as budget-exhausted when automatic retries exhaust a node runner fault', async () => {
+    const test = await harness({ autoContinue: true, maxAttemptsPerNode: 2 }, LINEAR)
+    // The fake resets `next` to a passing default once its `plans` overrides are
+    // drained, so re-arm the failing plan for `plan` before each dispatch to keep
+    // every attempt failing until the budget is exhausted.
+    const alwaysFailPlan: FakeNodePlan = { status: 'failed', failure: { code: 'leader-failed', message: 'Dior leader did not produce a valid workflow' } }
+    const originalStart = test.runner.start.bind(test.runner)
+    test.runner.start = (agent, req) => {
+      if (req['nodeId'] === 'plan') test.runner.plans.set('plan', alwaysFailPlan)
+      return originalStart(agent, req)
+    }
+    test.ctx.diorController.continueRun(test.agent)
+    await vi.waitFor(() => {
+      if (test.ctx.diorController.view(test.agent)?.runState !== 'blocked') throw new Error('not blocked yet')
+    })
+    const view = test.ctx.diorController.view(test.agent)
+    expect(view?.blockedReason).toBe('budget-exhausted')
+    const plan = view?.nodes.find(item => item.id === 'plan')
+    expect(plan?.status).toBe('failed')
+    expect(plan?.attempts).toHaveLength(2)
+    expect(view?.nodes.find(item => item.id === 'execute')?.attempts).toHaveLength(0)
+  })
+
+  it('never automatically retries a blocked decision, a changes-requested decision, or a cancelled node', async () => {
+    // These are AC-019's own stop causes: each already recorded its durable
+    // reason and must stand exactly as a human-driven run would leave it.
+    const blockedDecision = await harness({ autoContinue: true }, LINEAR)
+    blockedDecision.runner.plans.set('plan', { status: 'completed', value: { decision: 'blocked', summary: 'A real blocker.' } })
+    blockedDecision.ctx.diorController.continueRun(blockedDecision.agent)
+    await vi.waitFor(() => {
+      if (blockedDecision.ctx.diorController.view(blockedDecision.agent)?.runState !== 'blocked') throw new Error('not blocked yet')
+    })
+    const blockedView = blockedDecision.ctx.diorController.view(blockedDecision.agent)
+    expect(blockedView?.blockedReason).toBe('blocker')
+    expect(blockedView?.nodes.find(item => item.id === 'plan')?.attempts).toHaveLength(1)
+
+    // review's changes_requested rewinds its nearest mutating ancestor (execute)
+    // once, through the existing rewind mechanism — not through the new
+    // failed-node auto-retry — and continuation picks the rewind back up;
+    // review's own single rejected attempt is never itself retried in place.
+    const changesRequested = await harness({ autoContinue: true }, LINEAR)
+    changesRequested.runner.plans.set('review', { status: 'completed', value: { decision: 'changes_requested', summary: 'Fix the edge case.' } })
+    changesRequested.ctx.diorController.continueRun(changesRequested.agent)
+    await vi.waitFor(() => {
+      const view = changesRequested.ctx.diorController.view(changesRequested.agent)
+      const review = view?.nodes.find(item => item.id === 'review')
+      if (review?.status !== 'completed' || review.decision !== 'pass') throw new Error('rewind not settled yet')
+    })
+    const rewoundView = changesRequested.ctx.diorController.view(changesRequested.agent)
+    expect(rewoundView?.runState).toBe('running')
+    const execute = rewoundView?.nodes.find(item => item.id === 'execute')
+    // execute was reopened exactly once by the rewind and completed again;
+    // nothing auto-retried it beyond that single rewound attempt.
+    expect(execute?.attempts).toHaveLength(2)
+    expect(execute?.attempts[0]).toMatchObject({ status: 'completed' })
+    expect(execute?.attempts[1]).toMatchObject({ status: 'completed' })
+    // review itself re-ran once because it is downstream of the rewound
+    // producer (§2f), not because a failed node was auto-retried: its own
+    // rejected attempt stands untouched and only one further attempt exists.
+    const review = rewoundView?.nodes.find(item => item.id === 'review')
+    expect(review?.attempts).toHaveLength(2)
+    expect(review?.attempts[0]).toMatchObject({ status: 'rejected', decision: 'changes_requested' })
+    expect(review?.attempts[1]).toMatchObject({ status: 'completed', decision: 'pass' })
+  })
+
+  it('never automatically retries a node an operator explicitly cancelled mid-run', async () => {
+    const test = await harness({ autoContinue: true }, LINEAR)
+    test.runner.hold = true
+    test.ctx.diorController.continueRun(test.agent)
+    await vi.waitFor(() => {
+      if (test.runner.starts.length === 0) throw new Error('plan not dispatched yet')
+    })
+    const running = foldDiorController(test.agent.id, test.session.events)
+    if (running === undefined) throw new Error('controller snapshot missing')
+    await test.ctx.diorController.cancelNode(test.agent, { nodeId: 'plan' as never, expectedRevision: running.revision })
+    // Give continuation a beat to (wrongly) retry if it were going to.
+    await new Promise(resolve => setTimeout(resolve, 20))
+    const view = test.ctx.diorController.view(test.agent)
+    expect(view?.nodes.find(item => item.id === 'plan')?.status).toBe('cancelled')
+    expect(view?.nodes.find(item => item.id === 'plan')?.attempts).toHaveLength(1)
+    expect(view?.runState).toBe('running')
+  })
+
+  it('never automatically retries a node whose failure already blocked the whole run', async () => {
+    // A mutating attempt that cannot be isolated blocks the run with
+    // verification-failure before the node even settles (AC-011); that stop
+    // cause stands untouched, exactly like a directly blocked run, and is not
+    // a provider fault continuation should paper over with a retry.
+    const test = await harness({ autoContinue: true }, LINEAR)
+    test.worktrees.next = { ok: false, identity: null, failures: [{ code: 'branch-already-exists', message: 'branch exists' }] }
+    test.ctx.diorController.continueRun(test.agent)
+    await vi.waitFor(() => {
+      if (test.ctx.diorController.view(test.agent)?.runState !== 'blocked') throw new Error('not blocked yet')
+    })
+    const view = test.ctx.diorController.view(test.agent)
+    expect(view?.blockedReason).toBe('verification-failure')
+    expect(view?.nodes.find(item => item.id === 'execute')?.status).toBe('failed')
+    expect(view?.nodes.find(item => item.id === 'execute')?.attempts).toHaveLength(1)
+  })
+
+  it('swallows a failed durable block-append after auto-retry exhausts its budget', async () => {
+    // The node's own failed-attempt append already landed durably before this
+    // best-effort block-append is attempted; a rejected flush on the
+    // block-append itself must not surface as an unhandled rejection out of
+    // continueRun's fire-and-forget loop, and the loop must still stop cleanly.
+    const test = await harness({ autoContinue: true, maxAttemptsPerNode: 1 }, LINEAR)
+    test.runner.next = { status: 'failed', failure: { code: 'leader-failed', message: 'Dior leader did not produce a valid workflow' } }
+    const sessions = test.ctx.get('sessions') as unknown as SessionStore
+    const flush = sessions.flush.bind(sessions)
+    sessions.flush = (async (session: Session) => {
+      const last = session.events.at(-1)
+      const blocking = last?.type === 'dior/control' && (last.data as { run: { runState: string } }).run.runState === 'blocked'
+      if (blocking) return false
+      return flush(session)
+    })
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => { unhandled.push(reason) }
+    process.on('unhandledRejection', onUnhandled)
+    test.ctx.diorController.continueRun(test.agent)
+    await vi.waitFor(() => {
+      const plan = test.ctx.diorController.view(test.agent)?.nodes.find(item => item.id === 'plan')
+      if (plan?.status !== 'failed') throw new Error('plan not failed yet')
+    })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    process.off('unhandledRejection', onUnhandled)
+    expect(unhandled).toEqual([])
+    // In-memory state still shows the block (append mutates the session log before
+    // flush is attempted); the flush failure was swallowed, not surfaced or retried.
+    expect(test.ctx.diorController.view(test.agent)?.runState).toBe('blocked')
+    sessions.flush = flush
+  })
+
+  it('never auto-retries a changes_requested settle whose own durable append failed to flush', async () => {
+    // `plan` (not a review kind) requests changes; settleDecision's own durable
+    // append of that decision fails to flush. `session.append()` mutates the
+    // in-memory log before flush is attempted, so the node's real outcome
+    // (`changes_requested`, blocking the run `verification-failure` since plan
+    // is not a review kind) is what continueLoop's catch block observes — it
+    // is never rewritten to `failed`, because the fold's own transition table
+    // forbids `changes_requested` -> `failed` and because a real decision is
+    // not a fault to paper over. Nothing here spends an extra attempt or
+    // auto-retries; the durable gap is reconcile()'s job.
+    const test = await harness({ autoContinue: true }, LINEAR)
+    test.runner.plans.set('plan', { status: 'completed', value: { decision: 'changes_requested', summary: 'plan needs rework' } })
+    const sessions = test.ctx.get('sessions') as unknown as SessionStore
+    const flush = sessions.flush.bind(sessions)
+    sessions.flush = (async (session: Session) => {
+      const last = session.events.at(-1)
+      const settlingChangesRequested = last?.type === 'dior/control'
+        && (last.data as { run: { blockedReason?: string } }).run.blockedReason === 'verification-failure'
+      if (settlingChangesRequested) return false
+      return flush(session)
+    })
+    test.ctx.diorController.continueRun(test.agent)
+    await vi.waitFor(() => {
+      if (test.ctx.diorController.view(test.agent)?.blockedReason !== undefined) return
+      throw new Error('not blocked yet')
+    })
+    const view = test.ctx.diorController.view(test.agent)
+    expect(view?.runState).toBe('blocked')
+    expect(view?.blockedReason).toBe('verification-failure')
+    const plan = view?.nodes.find(item => item.id === 'plan')
+    // The node keeps its real decision — never coerced into a false `failed` status —
+    // with exactly the one attempt the dispatch produced; nothing auto-retried it.
+    expect(plan?.status).toBe('changes_requested')
+    expect(plan?.decision).toBe('changes_requested')
+    expect(plan?.attempts).toHaveLength(1)
+    sessions.flush = flush
+  })
+
+  it('never auto-retries a node whose own failed-status append could not be durably confirmed', async () => {
+    // A provider fault (leader-failed) settles the node `failed` as usual, but
+    // THAT settlement's own durable append also fails to flush. The catch never
+    // observed a terminal decision status for this node (it was still `running`
+    // when the fault happened), so this is the failureKind: 'durability' case —
+    // the node's real outcome is genuinely unconfirmed, not a decision the fold
+    // already recorded, and it must still never be auto-retried.
+    const test = await harness({ autoContinue: true }, LINEAR)
+    test.runner.next = { status: 'failed', failure: { code: 'leader-failed', message: 'Dior leader did not produce a valid workflow' } }
+    const sessions = test.ctx.get('sessions') as unknown as SessionStore
+    const flush = sessions.flush.bind(sessions)
+    sessions.flush = (async (session: Session) => {
+      const last = session.events.at(-1)
+      const settlingFailed = last?.type === 'dior/control'
+        && (last.data as { run: { nodes: readonly { id: string; status: string }[] } }).run.nodes
+          .find(node => node.id === 'plan')?.status === 'failed'
+      if (settlingFailed) return false
+      return flush(session)
+    })
+    test.ctx.diorController.continueRun(test.agent)
+    await vi.waitFor(() => {
+      const plan = test.ctx.diorController.view(test.agent)?.nodes.find(item => item.id === 'plan')
+      if (plan?.status !== 'failed') throw new Error('plan not failed yet')
+    })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    const view = test.ctx.diorController.view(test.agent)
+    expect(view?.runState).toBe('blocked')
+    expect(view?.blockedReason).toBe('durability-failure')
+    const plan = view?.nodes.find(item => item.id === 'plan')
+    expect(plan?.attempts).toHaveLength(1)
+    expect(plan?.attempts[0]).toMatchObject({ status: 'failed', failureKind: 'durability' })
+    sessions.flush = flush
+  })
+
+  it('reclassifies durability even when Team release also fails alongside the settle-append flush', async () => {
+    // Both failure surfaces at once: the Team task release throws (released: false, so
+    // the settled summary carries the reconciliation-needed message), and this exact
+    // failed-status settle also fails to flush. The re-confirmed durability block and
+    // failureKind still land correctly regardless of the release outcome.
+    const test = await harness({ autoContinue: true }, LINEAR)
+    test.runner.next = { status: 'failed', failure: { code: 'leader-failed', message: 'leader failed' } }
+    test.teams.failAction = 'release'
+    const sessions = test.ctx.get('sessions') as unknown as SessionStore
+    const flush = sessions.flush.bind(sessions)
+    sessions.flush = (async (session: Session) => {
+      const last = session.events.at(-1)
+      const settlingFailed = last?.type === 'dior/control'
+        && (last.data as { run: { nodes: readonly { id: string; status: string }[] } }).run.nodes
+          .find(node => node.id === 'plan')?.status === 'failed'
+      if (settlingFailed) return false
+      return flush(session)
+    })
+    test.ctx.diorController.continueRun(test.agent)
+    await vi.waitFor(() => {
+      const plan = test.ctx.diorController.view(test.agent)?.nodes.find(item => item.id === 'plan')
+      if (plan?.status !== 'failed') throw new Error('plan not failed yet')
+    })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    const view = test.ctx.diorController.view(test.agent)
+    expect(view?.runState).toBe('blocked')
+    expect(view?.blockedReason).toBe('durability-failure')
+    const plan = view?.nodes.find(item => item.id === 'plan')
+    expect(plan?.attempts[0]).toMatchObject({ status: 'failed', failureKind: 'durability', summary: 'Dior node execution failed; Team release requires reconciliation' })
+    sessions.flush = flush
+  })
+
+  it('never leaves a running run with nothing dispatchable, across every settle path', async () => {
+    // assertRunningHasDispatchableWork() is the invariant continuation depends on:
+    // whenever the view says `running`, continueLoop's own readiness search must find
+    // something. Every autoContinue scenario below settles into a genuinely final state
+    // (blocked or complete) or keeps a real dispatchable node pending — never `running`
+    // with nothing left to do.
+
+    // Provider fault, retried then completed: ends running, with downstream work done.
+    const retried = await harness({ autoContinue: true, maxAttemptsPerNode: 3 }, LINEAR)
+    retried.runner.plans.set('plan', { status: 'failed', failure: { code: 'leader-failed', message: 'leader failed once' } })
+    retried.ctx.diorController.continueRun(retried.agent)
+    await vi.waitFor(() => {
+      if (retried.ctx.diorController.view(retried.agent)?.nodes.find(item => item.id === 'review')?.status !== 'completed') {
+        throw new Error('chain still running')
+      }
+    })
+    assertRunningHasDispatchableWork(retried.ctx.diorController.view(retried.agent))
+
+    // Provider fault, budget exhausted: ends blocked. The fake resets `next` to a
+    // passing default once its `plans` overrides are drained, so re-arm the failing
+    // plan for `plan` before each dispatch to keep every attempt failing.
+    const exhausted = await harness({ autoContinue: true, maxAttemptsPerNode: 2 }, LINEAR)
+    const alwaysFailPlan: FakeNodePlan = { status: 'failed', failure: { code: 'leader-failed', message: 'always fails' } }
+    const originalExhaustedStart = exhausted.runner.start.bind(exhausted.runner)
+    exhausted.runner.start = (agent, req) => {
+      if (req['nodeId'] === 'plan') exhausted.runner.plans.set('plan', alwaysFailPlan)
+      return originalExhaustedStart(agent, req)
+    }
+    exhausted.ctx.diorController.continueRun(exhausted.agent)
+    await vi.waitFor(() => {
+      if (exhausted.ctx.diorController.view(exhausted.agent)?.runState !== 'blocked') throw new Error('not blocked yet')
+    })
+    assertRunningHasDispatchableWork(exhausted.ctx.diorController.view(exhausted.agent))
+
+    // A real blocked decision: ends blocked.
+    const blockedDecision = await harness({ autoContinue: true }, LINEAR)
+    blockedDecision.runner.plans.set('plan', { status: 'completed', value: { decision: 'blocked', summary: 'A real blocker.' } })
+    blockedDecision.ctx.diorController.continueRun(blockedDecision.agent)
+    await vi.waitFor(() => {
+      if (blockedDecision.ctx.diorController.view(blockedDecision.agent)?.runState !== 'blocked') throw new Error('not blocked yet')
+    })
+    assertRunningHasDispatchableWork(blockedDecision.ctx.diorController.view(blockedDecision.agent))
+
+    // A changes_requested rewind: ends running, with the rewound producer's dependent re-executed.
+    const rewound = await harness({ autoContinue: true }, LINEAR)
+    rewound.runner.plans.set('review', { status: 'completed', value: { decision: 'changes_requested', summary: 'Fix the edge case.' } })
+    rewound.ctx.diorController.continueRun(rewound.agent)
+    await vi.waitFor(() => {
+      const review = rewound.ctx.diorController.view(rewound.agent)?.nodes.find(item => item.id === 'review')
+      if (review?.status !== 'completed' || review.decision !== 'pass') throw new Error('rewind not settled yet')
+    })
+    assertRunningHasDispatchableWork(rewound.ctx.diorController.view(rewound.agent))
+
+    // A full run to completion: ends complete.
+    const completed = await harness({ autoContinue: true }, LINEAR)
+    completed.ctx.diorController.continueRun(completed.agent)
+    await vi.waitFor(() => {
+      if (completed.ctx.diorController.view(completed.agent)?.nodes.find(item => item.id === 'review')?.status !== 'completed') {
+        throw new Error('chain still running')
+      }
+    })
+    const readyForVerification = completed.ctx.diorController.view(completed.agent)
+    assertRunningHasDispatchableWork(readyForVerification)
+    await completed.ctx.diorController.configureVerification(
+      completed.agent,
+      { expectedRevision: readyForVerification!.revision, verification },
+    )
+    await vi.waitFor(() => {
+      if (completed.ctx.diorController.view(completed.agent)?.runState !== 'complete') throw new Error('not complete yet')
+    })
+    assertRunningHasDispatchableWork(completed.ctx.diorController.view(completed.agent))
+  })
+
+  it('auto-retries a provider fault (failureKind: provider) as before', async () => {
+    // Contrast case for the durability guard above: a plain provider fault (no
+    // durability failure involved) is still auto-retried, and the retried
+    // attempt's own failureKind is provider throughout.
+    const test = await harness({ autoContinue: true, maxAttemptsPerNode: 3 }, LINEAR)
+    test.runner.plans.set('plan', { status: 'failed', failure: { code: 'leader-failed', message: 'Dior leader did not produce a valid workflow' } })
+    test.ctx.diorController.continueRun(test.agent)
+    await vi.waitFor(() => {
+      if (test.ctx.diorController.view(test.agent)?.nodes.find(item => item.id === 'review')?.status !== 'completed') {
+        throw new Error('chain still running')
+      }
+    })
+    const view = test.ctx.diorController.view(test.agent)
+    expect(view?.runState).toBe('running')
+    const plan = view?.nodes.find(item => item.id === 'plan')
+    expect(plan?.status).toBe('completed')
+    expect(plan?.attempts).toHaveLength(2)
+    expect(plan?.attempts[0]).toMatchObject({ status: 'failed', failureKind: 'provider' })
+    expect(plan?.attempts[1]).toMatchObject({ status: 'completed' })
   })
 
   it('leaves a run running when only conditional work remains undispatched', async () => {

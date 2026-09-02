@@ -66,6 +66,10 @@ describe('Dior orchestration with the real Agent Teams service', () => {
     const ctx = new Context()
     contexts.push(ctx)
     await ctx.plugin(SessionStore)
+    // The Session Controller is a required peer (registerContentEvent for
+    // "dior/run"); this test exercises real Team/Goal/Subagent integration,
+    // not the Host Session Controller, so a minimal double stands in.
+    ctx.provide('sessionController', { registerContentEvent: () => () => {} } as never)
     await ctx.plugin(FlushObserver)
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(JsonlSessionPersistence, { root, compression: 'none' })

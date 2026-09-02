@@ -26,6 +26,8 @@ kind: "package-reference"
 
 在穩定 DSH Web 組合及 Dior controller Host profile 之後，透過 opt-in Dior-agent Web profile 掛載本套件。它掛載產生的 controller Remote，註冊一個 `conversation.view` 項目，並隨 Cordis fiber 一起移除兩項註冊。
 
+掛載程序也會追蹤目前開啟工作階段的 root `diorController` 投影，並在執行首次出現於該工作階段時選取 Dior-agent 分頁，每個工作階段恰好一次。
+
 面板在工作階段標籤頁掛載、使用者按下重新整理，或 root 工作階段的 `diorController` Session 投影回報版本超越目前繪製的版本時，載入完整 controller view——讀取 root 投影而非目前分頁自身的投影，讓子代理（節點）分頁的面板也能保持即時，因為 controller 與 node-run 事件只會附加到 root 工作階段的日誌。顯示的執行版本會作為每次節點控制或設定寫入的 `expectedRevision`。成功變更後重新載入完整權威視圖；當更新的重新整理或工作階段選擇獲勝時，陳舊回應會被忽略。
 
 -----

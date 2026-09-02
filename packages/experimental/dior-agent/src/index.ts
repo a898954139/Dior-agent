@@ -42,6 +42,7 @@ import { DiorRunId } from './types.ts'
 import type {} from '@deepseek-ai/dsh-goal'
 import type {} from '@deepseek-ai/dsh-experimental-agent-team'
 import type {} from '@deepseek-ai/dsh-session-projection'
+import type {} from '@deepseek-ai/dsh-api-session-controller'
 
 export type * from './types.ts'
 export { DiorRunId } from './types.ts'
@@ -395,6 +396,21 @@ export class DiorOrchestrationService extends TypertRemoteService {
         stateVersion: 3,
       })
     })
+    // Declared, order-independent injection (the same Cordis pattern as the
+    // optional sessionProjections above): a Dior deployment reaches the
+    // hero/New-Session product rules through the Session Controller (see the
+    // session-list-content-event-registration Agent Note), but Cordis
+    // composition order across profiles is not guaranteed, so this must not
+    // assume the service is already present the way a synchronous `ctx.get`
+    // would — `ctx.inject` waits for it and re-runs across a restart.
+    // Whether a deployment lacking the Session Controller entirely is a
+    // misconfiguration is a composition-level question the real profile/boot
+    // test enforces, not something a constructor can distinguish from
+    // "not mounted yet".
+    ctx.inject(['sessionController'], scoped => scoped.effect(
+      () => scoped.sessionController.registerContentEvent('dior/run'),
+      'dior-agent: dior/run is list content',
+    ))
   }
 
   /**

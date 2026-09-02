@@ -42,6 +42,7 @@ const BLOCKED_REASON_LABELS: Record<DiorBlockedReason, DiorTasksKey> = {
   question: 'blocked.question',
   'git-failure': 'blocked.git-failure',
   'verification-failure': 'blocked.verification-failure',
+  'durability-failure': 'blocked.durability-failure',
 }
 
 /**

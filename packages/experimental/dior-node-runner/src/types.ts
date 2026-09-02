@@ -3,6 +3,7 @@
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TeamTaskId } from '@deepseek-ai/dsh-experimental-agent-team'
+import type { WorkflowMeta } from '@deepseek-ai/dsh-workflow'
 import type { DiorContractProvider, DiorNodeId, DiorNodeKind } from '@deepseek-ai/dsh-experimental-dior-contracts'
 import type { DiorNodeDuty } from './contracts.ts'
 import type { DiorProviderProfileSnapshot as CoreDiorProviderProfileSnapshot } from '@deepseek-ai/dsh-experimental-dior-agent/types'
@@ -84,6 +85,31 @@ export interface DiorNodeValueDigest {
   readonly size: number
 }
 
+/**
+ * Plain JSON value, constrained (not bare `unknown`) so this durable, Remote-exposed
+ * field satisfies the Typert Remote boundary's JSON-only requirement.
+ */
+export type DiorNodeLeaderOutputArgs =
+  | null
+  | boolean
+  | number
+  | string
+  | readonly DiorNodeLeaderOutputArgs[]
+  | { readonly [key: string]: DiorNodeLeaderOutputArgs }
+
+/**
+ * The leader's parsed workflow request, retained verbatim because it is what
+ * the workflow engine ran, plus a digest of the same value for a stable
+ * pinned reference.
+ */
+export interface DiorNodeLeaderOutputSnapshot {
+  readonly meta: WorkflowMeta
+  readonly script: string
+  readonly args: DiorNodeLeaderOutputArgs
+  readonly digest: string
+  readonly size: number
+}
+
 /** One node-run lifecycle state folded from its log-only event pair. */
 export interface DiorNodeRunSnapshot {
   readonly id: DiorNodeRunId
@@ -107,6 +133,14 @@ export interface DiorNodeRunSnapshot {
   readonly leaderRunId?: SessionId
   readonly workflowRunId?: string
   readonly stopReason?: string
+  /**
+   * The leader's parsed `{ meta, script, args }` workflow request: the exact
+   * workflow that ran. Present once the leader's output has parsed as a
+   * strict workflow; absent when the leader itself failed or returned no
+   * output. Bounded by the run's `maxWorkflowScriptBytes`/`maxWorkflowArgsBytes`.
+   * This is intentionally durable for replay: model-visible ⟺ logged.
+   */
+  readonly leaderOutput?: DiorNodeLeaderOutputSnapshot
   readonly result?: DiorNodeValueDigest
   readonly failure?: DiorNodeRunFailure
 }
@@ -211,7 +245,11 @@ declare module '@deepseek-ai/dsh-session/types' {
      * task, attempt id, provider profile snapshot, resolved bounds, the exact
      * objective text used in the leader prompt, and digest/size metadata for
      * the objective and result; workflow scripts, arguments, and result values
-     * are never copied into the log.
+     * are never copied into the log, except the terminal transition's
+     * `leaderOutput`, which retains the exact parsed `{ meta, script, args }`
+     * workflow request the leader produced — the workflow that actually ran —
+     * bounded by the run's own script/args byte limits, when the leader's
+     * output parsed successfully.
      */
     'dior/node-run': DiorNodeRunChange
   }

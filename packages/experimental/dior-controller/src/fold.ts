@@ -25,7 +25,7 @@ import type {
 const NODE_STATUSES: readonly DiorControllerNodeSnapshot['status'][] = ['pending', 'running', 'awaiting_approval', 'completed', 'changes_requested', 'blocked', 'failed', 'cancelled']
 const VERIFICATION_KINDS: readonly DiorControllerReceipt['kind'][] = ['host_verify', 'security_review', 'test', 'build', 'lint', 'typecheck']
 const RUN_STATES: readonly DiorRunState[] = ['running', 'blocked', 'complete']
-const BLOCKED_REASONS: readonly DiorBlockedReason[] = ['blocker', 'budget-exhausted', 'question', 'git-failure', 'verification-failure']
+const BLOCKED_REASONS: readonly DiorBlockedReason[] = ['blocker', 'budget-exhausted', 'question', 'git-failure', 'verification-failure', 'durability-failure']
 
 function record(value: unknown, allowed: readonly string[], label: string): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)
@@ -95,7 +95,7 @@ function verification(value: unknown): DiorVerificationSpec {
  * plus the run ids and artifacts that attempt produced.
  */
 function attempt(value: unknown, index: number): DiorControllerAttempt {
-  const item = record(value, ['decision', 'id', 'leaderRunId', 'nodeId', 'nodeRunId', 'ordinal', 'outputArtifacts', 'rejectionFeedback', 'status', 'summary', 'supersedes', 'workflowRunId', 'worktree'], `attempt[${index}]`)
+  const item = record(value, ['decision', 'decisionSource', 'failureKind', 'id', 'leaderRunId', 'nodeId', 'nodeRunId', 'ordinal', 'outputArtifacts', 'rejectionFeedback', 'status', 'summary', 'supersedes', 'workflowRunId', 'worktree'], `attempt[${index}]`)
   const base = parseAttempt({
     id: item['id'],
     nodeId: item['nodeId'],
@@ -106,6 +106,12 @@ function attempt(value: unknown, index: number): DiorControllerAttempt {
   })
   const decision = item['decision']
   if (decision !== undefined && decision !== 'pass' && decision !== 'changes_requested' && decision !== 'blocked') throw new Error(`attempt[${index}].decision is invalid`)
+  const decisionSource = item['decisionSource']
+  if (decisionSource !== undefined && decisionSource !== 'result' && decisionSource !== 'summary') throw new Error(`attempt[${index}].decisionSource is invalid`)
+  if (decisionSource !== undefined && decision === undefined) throw new Error(`attempt[${index}].decisionSource requires a decision`)
+  const failureKind = item['failureKind']
+  if (failureKind !== undefined && failureKind !== 'provider' && failureKind !== 'durability') throw new Error(`attempt[${index}].failureKind is invalid`)
+  if (failureKind !== undefined && base.status !== 'failed') throw new Error(`attempt[${index}].failureKind requires status failed`)
   const optionalText = (key: string, max = 256): string | undefined => item[key] === undefined ? undefined : text(item[key], `attempt[${index}].${key}`, max)
   const nodeRunId = optionalText('nodeRunId')
   const leaderRunId = optionalText('leaderRunId')
@@ -119,6 +125,8 @@ function attempt(value: unknown, index: number): DiorControllerAttempt {
     ...leaderRunId === undefined ? {} : { leaderRunId },
     ...workflowRunId === undefined ? {} : { workflowRunId },
     ...decision === undefined ? {} : { decision },
+    ...decisionSource === undefined ? {} : { decisionSource },
+    ...failureKind === undefined ? {} : { failureKind },
     ...summary === undefined ? {} : { summary },
     ...outputArtifacts === undefined ? {} : { outputArtifacts },
     ...worktree === undefined ? {} : { worktree },

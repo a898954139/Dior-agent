@@ -1,4 +1,4 @@
-/** The private Dior-agent Web bundle must contain exactly one Client row. */
+/** The private Dior-agent Web bundle must contain exactly the Dior Client UI rows (agent board + central Tasks board). */
 
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -11,7 +11,7 @@ import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
 import * as WebProfileInvariant from '../src/invariant.ts'
 
 describe('Dior-agent Web profile bundle', () => {
-  it('declares a private parseable layer containing only the Dior Client UI', () => {
+  it('declares a private parseable layer containing only the Dior Client UI rows', () => {
     const root = fileURLToPath(new URL('..', import.meta.url))
     const manifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as {
       private?: boolean
@@ -24,6 +24,7 @@ describe('Dior-agent Web profile bundle', () => {
     expect(manifest.dsh?.bundle?.patch).toBe('./cordis.patch.yml')
     expect(manifest.dependencies).toEqual({
       '@deepseek-ai/dsh-experimental-client-ui-dior-agent': 'workspace:^',
+      '@deepseek-ai/dsh-experimental-client-ui-dior-tasks': 'workspace:^',
     })
 
     const parsed = yaml.load(
@@ -32,6 +33,7 @@ describe('Dior-agent Web profile bundle', () => {
     ) as { insert?: { id?: string; name?: string }[] }[]
     expect(parsed.flatMap(patch => patch.insert ?? [])).toEqual([
       { id: 'ui-dior-agent', name: '@deepseek-ai/dsh-experimental-client-ui-dior-agent' },
+      { id: 'ui-dior-tasks', name: '@deepseek-ai/dsh-experimental-client-ui-dior-tasks' },
     ])
   })
 

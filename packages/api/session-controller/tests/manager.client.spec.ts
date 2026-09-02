@@ -151,6 +151,50 @@ describe('list lifecycle', () => {
     expect(manager.getListSnapshot().items.find(item => item.sessionId === S1)?.title).toBeUndefined()
   })
 
+  it('clears list-row blank from a live sessionListMetadata push without a refresh', async () => {
+    const api = new FakeApiClient()
+    api.onList = () => Promise.resolve(ok({ items: [summary(S1, { blank: true })] as never[] }))
+    const manager = new SessionManager(fakeRemote(api))
+    await manager.refreshList()
+    expect(manager.getListSnapshot().items[0]?.blank).toBe(true)
+
+    // A registered content event clears Host blank without any turn.
+    manager.handleControlFrame({
+      type: 'projection', sessionId: S1, key: 'sessionListMetadata',
+      value: { blank: false, lastPromptAt: null }, seq: 1,
+    })
+    expect(manager.getListSnapshot().items[0]?.blank).toBe(false)
+  })
+
+  it('never re-blanks the list row from a stale sessionListMetadata push (blank only lowers)', async () => {
+    const api = new FakeApiClient()
+    api.onList = () => Promise.resolve(ok({ items: [summary(S1, { blank: false })] as never[] }))
+    const manager = new SessionManager(fakeRemote(api))
+    await manager.refreshList()
+    expect(manager.getListSnapshot().items[0]?.blank).toBe(false)
+
+    manager.handleControlFrame({
+      type: 'projection', sessionId: S1, key: 'sessionListMetadata',
+      value: { blank: true, lastPromptAt: null }, seq: 1,
+    })
+    expect(manager.getListSnapshot().items[0]?.blank).toBe(false)
+  })
+
+  it('relays a live sessionListMetadata push into the resident Session snapshot\'s blank bit', async () => {
+    const api = new FakeApiClient()
+    api.onList = () => Promise.resolve(ok({ items: [summary(S1, { blank: true })] as never[] }))
+    const manager = new SessionManager(fakeRemote(api))
+    await manager.refreshList()
+    const session = manager.get(S1)
+    expect(session.getSnapshot().blank).toBe(true)
+
+    manager.handleControlFrame({
+      type: 'projection', sessionId: S1, key: 'sessionListMetadata',
+      value: { blank: false, lastPromptAt: null }, seq: 1,
+    })
+    expect(session.getSnapshot().blank).toBe(false)
+  })
+
   it('seeds cold titles from the list rows\' projections block under higher-seq-wins', async () => {
     const api = new FakeApiClient()
     const manager = new SessionManager(fakeRemote(api))

@@ -138,6 +138,10 @@ async function setup(options: SetupOptions = {}) {
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin(SessionStore)
+  // The Session Controller is a required peer here (registerContentEvent for
+  // "dior/run"); these are focused unit harnesses, not real compositions, so
+  // a minimal double stands in rather than the real Host service.
+  ctx.provide('sessionController', { registerContentEvent: () => () => {} } as never)
   let flushCount = 0
   ctx.on('session/flush', () => {
     flushCount += 1
@@ -250,6 +254,7 @@ describe('Dior orchestration', () => {
     }
     const direct = new Context()
     await direct.plugin(AgentRegistry)
+    direct.provide('sessionController', { registerContentEvent: () => () => {} } as never)
     expect(new DiorOrchestrationService(direct, {})).toBeInstanceOf(DiorOrchestrationService)
     await direct.fiber.dispose()
 
@@ -552,6 +557,7 @@ describe('Dior orchestration', () => {
   it('reports missing dependencies and ambiguous recovery without mutation', async () => {
     const ctx = new Context()
     await ctx.plugin(AgentRegistry)
+    ctx.provide('sessionController', { registerContentEvent: () => () => {} } as never)
     const fiber = await ctx.plugin(DiorOrchestrationService)
     const session = Session.create(SessionId('dior-missing-deps'))
     const agent = stubAgent(session)

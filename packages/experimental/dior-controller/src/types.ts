@@ -71,6 +71,14 @@ export type DiorBlockedReason =
   | 'question'
   | 'git-failure'
   | 'verification-failure'
+  /**
+   * A node's own settlement (which may have been a `blocked`/`changes_requested`
+   * decision, not a fault at all) could not be durably appended. The in-memory
+   * node reads `failed`, but nothing about the work itself is known to have
+   * failed — automatic continuation never retries this; `reconcile()` is the
+   * recovery path.
+   */
+  | 'durability-failure'
 
 /**
  * Declared test command a HostVerify node re-derives independently.
@@ -243,7 +251,27 @@ export interface DiorControllerAttempt extends Attempt {
   readonly leaderRunId?: string
   readonly workflowRunId?: string
   readonly decision?: DiorNodeDecision
+  /**
+   * Which value {@link decision} came from: `result` when the workflow's
+   * returned decision and the judging child's own `decision:` summary line
+   * agreed (or the summary carried no such line); `summary` when they
+   * disagreed and the child's stated verdict overrode the workflow's.
+   */
+  readonly decisionSource?: 'result' | 'summary'
   readonly summary?: string
+  /**
+   * Present only when {@link Attempt.status} is `failed`. `provider` is a
+   * fault in the work itself (a leader that never produced a valid workflow,
+   * a workflow engine error, a null child, an interrupted execution) — a
+   * candidate for automatic retry. `durability` means the attempt's own
+   * outcome (which may have been a `blocked`/`changes_requested` decision,
+   * not a fault at all) could not be durably appended; the in-memory node
+   * status still reads `failed` because that append never landed, but the
+   * fact this classification exists to preserve is that nothing about the
+   * work itself is known to have failed — `reconcile()` is the recovery
+   * path, never an automatic retry.
+   */
+  readonly failureKind?: 'provider' | 'durability'
   readonly outputArtifacts?: readonly DiorControllerArtifactRef[]
   /**
    * The isolated worktree this attempt runs in, present only on a mutating

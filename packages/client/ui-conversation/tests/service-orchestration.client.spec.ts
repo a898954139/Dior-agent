@@ -31,8 +31,18 @@ async function bench() {
     input: hub,
     blocks: new ComposerBlockRegistry(),
     conversationStore,
+    slots: runtime.slots,
   })
   await fiber.await()
+  // selectView's resolveStoreInstance requires the handle already registered
+  // through a live `store:` slot declaration (the same precondition a real
+  // ConversationSession mount satisfies) — a minimal stand-in slot here, the
+  // same conversationStore instance apply.ts's real registration would share.
+  await runtime.declare({ 'conversation.session': { kind: 'single', scope: 'session' } })
+  runtime.slots.register(
+    { name: 'conversation.session', store: conversationStore } as never,
+    (() => null) as never,
+  )
   const root = runtime.ctx.get('conversation') as ConversationController
   const scoped = runtime.sessions.scope('s1')!.get('conversation') as ConversationController
   const shell = hub.shellFor(runtime.sessions.binding('s1')!)
@@ -53,15 +63,18 @@ describe('ConversationController', () => {
     await b.runtime.dispose()
   })
 
-  it('selectView writes the scoped session\'s persisted view selection (Item 2)', async () => {
+  it('selectView writes the exact live instance a mounted store: slot would read (Item 2)', async () => {
     const b = await bench()
-    expect(b.conversationStore.create('s1').getSnapshot().view).toBeNull()
+    b.runtime.renderSlot('conversation.session', {})
+    // storeOf resolves through the real SlotRegistry cache — the same one
+    // resolveStoreInstance (selectView's own path) reads and writes.
+    const live = b.runtime.storeOf('conversation.session', 's1')
+    expect(live.getSnapshot()).toMatchObject({ view: null })
     b.scoped.selectView('dior-agent')
-    expect(b.conversationStore.create('s1').getSnapshot().view).toBe('dior-agent')
-    // A fresh instance for the same scope key reads the same persisted value
-    // back (the mechanism `selectView`'s known limitation relies on: a
-    // not-yet-mounted session's renderer instance picks this up on create()).
-    expect(b.conversationStore.create('s1').getSnapshot().view).toBe('dior-agent')
+    expect(live.getSnapshot()).toMatchObject({ view: 'dior-agent' })
+    // Re-resolving the same (handle, scope key) pair returns the identical
+    // cached instance, not a fresh disconnected one.
+    expect(b.runtime.storeOf('conversation.session', 's1')).toBe(live)
     await b.runtime.dispose()
   })
 
@@ -165,10 +178,13 @@ describe('ConversationController', () => {
     await b.runtime.dispose()
     // No Client Sessions service at all: a bare context lacks the assembled controller.
     const bare = new Context()
+    // selectView (the only method needing a real SlotRegistry) is never
+    // called on this orphan instance — a minimal double stands in.
     await bare.plugin(ConversationController, {
       input: new InputHub(bare, makeTranslate(zh, {})),
       blocks: new ComposerBlockRegistry(),
       conversationStore: createConversationStore(),
+      slots: {} as never,
     }).await()
     const orphan = bare.get('conversation') as ConversationController
     await expect(orphan.send('x')).rejects.toThrow(/sessions service unavailable/)

@@ -46,7 +46,7 @@ kind: "package-reference"
 
 `board.ts` 的目前節點欄位絕不會為「已完成」卡片解析出節點：「已完成」不會強迫每個節點進入終止狀態，因此圖形從未觸發的 `conditional` 節點會永遠停留在 `pending`，否則會誤報為執行仍在進行中的節點。`TasksBoard.tsx` 為該欄改為顯示一則專屬的「所有節點皆已完成」訊息，而非沿用真正卡住的執行中或已暫停卡片會顯示的「沒有進行中的節點」文字。
 
-點擊卡片會在 `sessions.open()` 之前，對目標工作階段呼叫（範疇於該工作階段的）`ctx.conversation.selectView('dior-agent')`——使用本次修正為 `ui-conversation` 的 `IConversation` face 新增的最小限度方法（確切涵蓋範圍請見已知限制）。
+點擊卡片會在 `sessions.open()` 之前，對目標工作階段呼叫（範疇於該工作階段的）`ctx.conversation.selectView('dior-agent')`——即使該工作階段已在此瀏覽器分頁中即時掛載也一樣，因為 `selectView` 寫入的正是 Slot registry 交給已掛載 `ConversationSession` 的那個相同 store 實例。
 
 </details>
 
@@ -65,7 +65,6 @@ kind: "package-reference"
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- **點擊卡片只對尚未在此瀏覽器分頁中即時掛載的工作階段選取 Dior-agent 分頁。** `IConversation.selectView` 會寫入持久化的 View 選取值；但若某個工作階段已在此瀏覽器分頁中檢視過且其 scope 仍存活，其自身 React 繪製的 store 實例不會觀察到這次寫入（渲染器為每個存活的工作階段 scope 快取一個記憶體內實例，私有於 `ui-renderer`）——該工作階段會維持最後啟用的分頁，直到使用者手動切換為止。常見情況（首次從本看板開啟的工作階段）能正確運作。
 - **沒有「已取消」欄。** `DiorRunState`（`packages/experimental/dior-controller/src/types.ts`）恰好只有三個成員——`running`、`blocked`、`complete`——沒有已取消狀態可用來填入第四欄。
 - 即時更新搭乘既有的 Session Controller 清單訂閱；本套件沒有獨立的輪詢或重新整理控制項。
 

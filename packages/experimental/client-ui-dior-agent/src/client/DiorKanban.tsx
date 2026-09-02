@@ -128,6 +128,7 @@ const BLOCKED_REASON_LABELS: Record<NonNullable<DiorControllerView['blockedReaso
   question: 'blocked.question',
   'git-failure': 'blocked.git-failure',
   'verification-failure': 'blocked.verification-failure',
+  'durability-failure': 'blocked.durability-failure',
 }
 
 function dotState(status: DiorControllerNodeSnapshot['status']): StateDotState {

@@ -50,6 +50,8 @@ Failure records and Remote errors use bounded stable text; raw provider or persi
 
 The package is private and belongs only in an explicit experimental composition. Mount Goal, Agent Teams, Session, and Agent services beside it. A Session projection registration is added automatically when `ctx.sessionProjections` is present; its state retains the root Session identity so inherited foreign events are ignored. Headless compositions remain valid without that optional service.
 
+The Session Controller registration also uses `ctx.inject`, the same declared, order-independent pattern as the projection registration above — Cordis composition order across profiles is not guaranteed, so the constructor never assumes `ctx.sessionController` is already mounted. `ctx.inject(['sessionController'], ...)` registers `dior/run` as list-summary content (`registerContentEvent`) once the Session Controller becomes available, so a session whose only conversation content is a completed Dior-agent run leaves the session-list `blank` state without a model turn ever running — the product rule the Web hero and "New Session" both depend on. Whether a deployment lacking the Session Controller entirely is a misconfiguration is enforced by the real profile composition test, not a constructor throw.
+
 -----
 
 <a id="understand-the-implementation"></a>

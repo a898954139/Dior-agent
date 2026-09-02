@@ -50,6 +50,8 @@ Failure record 与 Remote error 只使用有界的稳定文字；raw provider �
 
 这个 package 是 private，只能放在明确的实验性组合中。请在旁边挂载 Goal、Agent Teams、Session 与 Agent service。当 `ctx.sessionProjections` 存在时，package 会自动注册保留 root Session identity 的 Session projection，因此会忽略继承而来的 foreign event；没有这个 optional service 的 headless 组合仍然有效。
 
+Session Controller 的註冊同样使用 `ctx.inject`，與上方投影註冊相同的宣告式、不受順序影響的模式——Cordis 跨 profile 的組合順序並不保證，因此建構函式不會假設 `ctx.sessionController` 已經掛載。`ctx.inject(['sessionController'], ...)` 会在 Session Controller 可用时，將 `dior/run` 註冊为列表摘要内容（`registerContentEvent`），因此一个唯一对话内容是已完成 Dior-agent run 的工作阶段，即使从未运行任何模型轮次，也会离开工作阶段列表的 `blank` 状态——这正是 Web hero 与「New Session」两者都依赖的产品规则。至於缺少 Session Controller 的部署是否算是設定錯誤，這由真實 profile 組合測試判斷，而非建構函式拋出錯誤。
+
 -----
 
 <a id="understand-the-implementation"></a>

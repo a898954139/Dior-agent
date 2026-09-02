@@ -193,6 +193,29 @@ describe('@deepseek-ai/dsh-experimental-dior-node-runner', () => {
     expect(test.workflows.disposals[0]).toHaveBeenCalledOnce()
   })
 
+  it('instructs a verdict-kind node to throw rather than invent a decision with no verdict line', async () => {
+    // The exact live defect (session dior-run-951244ce, build-review node): a leader-generated
+    // script demanded an exact last-line match and, finding none in the child's real review
+    // text, discarded the whole review as an invented { decision: 'blocked', summary: <its own
+    // sentence> } — never returning the child's actual text as the summary. The prompt must
+    // rule out both failure modes: inventing any verdict, and replacing the child's own text.
+    const test = await harness()
+    contexts.push(test.ctx)
+    const handle = await test.ctx.diorNodeRunner.start(test.agent, { ...request, nodeId: 'node-review' as never, kind: 'review' })
+    await handle.result
+    const leaderPrompt = test.subagents.starts[0]?.request.prompt[0]
+    if (leaderPrompt?.type !== 'text') throw new Error('expected text leader prompt')
+    expect(leaderPrompt.text).toContain('This is a verdict-kind node')
+    expect(leaderPrompt.text).toContain('must END its reply with exactly one line `decision: pass`, `decision: changes_requested`, or `decision: blocked`')
+    expect(leaderPrompt.text).toContain('returned summary must be the judging child\'s full reply text unchanged')
+    expect(leaderPrompt.text).toContain('never a sentence the workflow writes itself describing what the child said')
+    expect(leaderPrompt.text).toContain('Never invent a verdict when the child\'s reply carries no `decision:` line or an unparseable one')
+    expect(leaderPrompt.text).toContain('Throw an Error in that case')
+    expect(leaderPrompt.text).toContain("if (verdict === undefined) throw new Error('no verdict line')")
+    expect(leaderPrompt.text).toContain('return { decision: verdict, summary: child }')
+    await handle.dispose()
+  })
+
   it('dispatches a kind to the duty-specific registered provider for both the leader and the workflow', async () => {
     const providerDispatch: Config['providerDispatch'] = [
       { kind: 'codex', duty: 'read-only', provider: 'dior-codex-audit' },

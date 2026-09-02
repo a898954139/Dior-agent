@@ -4,7 +4,7 @@ import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { errorChain } from '@deepseek-ai/dsh-llm'
 import { canOpenNativePath, openNativePath } from '@deepseek-ai/dsh-native-command'
-import type { SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionEventType, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
 import { Remote, TypertRemoteFailure, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import {
@@ -197,6 +197,16 @@ export class SessionController extends TypertRemoteService {
       return Promise.resolve({ meta: attached.header, events: [...attached.events] })
     }
     return inspectApiSession(this.ctx, sessionId, signal)
+  }
+
+  /**
+   * Register one event type whose appearance clears a Session's list-summary
+   * `blank` bit; see {@link ApiSessionList.registerContentEvent}.
+   * @param type - the `SessionEventMap` key to register as content.
+   * @returns disposer that unregisters the type (registrations are effects).
+   */
+  registerContentEvent(type: SessionEventType): () => void {
+    return this.listState.registerContentEvent(type)
   }
 
   /**

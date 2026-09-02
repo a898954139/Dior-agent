@@ -109,7 +109,11 @@ function mount(
   options: {
     /** When true, mimic overlay:true chain siblings (hidden fallback + takeover). */
     overlayTakeover?: boolean
-    /** The session list summary's `blank` flag — independent of the snapshot's. */
+    /**
+     * The session list summary's `blank` flag — independent of the
+     * snapshot's; defaults true (no evidence of content yet), matching a
+     * genuinely blank session's real summary.
+     */
     summaryBlank?: boolean
     /** Drop the session's summary row entirely (a session the list has not caught up with). */
     omitSummaryRow?: boolean
@@ -132,7 +136,7 @@ function mount(
   }
   const childRow = {
     id: SID, displayTitle: 'Child', parentId: options.nestedSubagent === true ? parent : root,
-    cwd: '/projects/one', running: false, blank: options.summaryBlank ?? false, updatedAt: 3,
+    cwd: '/projects/one', running: false, blank: options.summaryBlank ?? true, updatedAt: 3,
     ...(options.summaryOrigin === undefined ? {} : { origin: options.summaryOrigin }),
   }
   const listed = options.omitSummaryRow !== true
@@ -301,7 +305,7 @@ function mount(
   }
   const view = render(<ConversationRoot {...props} />)
   return {
-    view, store, wiring, sink, retargetWorkspace, session, conversation, slotCalls, lineageOwners, seatOwners, open,
+    view, store, wiring, sink, retargetWorkspace, session, sessions, conversation, slotCalls, lineageOwners, seatOwners, open,
     pickerOwner: () => pickerOwner,
     rerender: () => { view.rerender(<ConversationRoot {...props} />) },
   }
@@ -477,7 +481,12 @@ describe('ConversationRoot resident composer', () => {
   })
 
   it('settling phase: a summary that does not prove the session blank hides the composer while it opens', () => {
-    const b = mount(sessionSnapshotOf({ blank: true, openState: 'loading' }))
+    const b = mount(
+      sessionSnapshotOf({ blank: true, openState: 'loading' }),
+      undefined,
+      undefined,
+      { summaryBlank: false },
+    )
     const root = b.view.container.querySelector('[data-phase]')
     expect(root?.getAttribute('data-phase')).toBe('settling')
     expect(b.view.queryByText('探索未至之境')).toBeNull()
@@ -507,6 +516,42 @@ describe('ConversationRoot resident composer', () => {
     expect(root?.getAttribute('data-phase')).toBe('hero')
     expect(b.view.getByText('探索未至之境')).toBeTruthy()
     expect(b.view.getByRole('textbox')).toBeTruthy()
+  })
+
+  it('a live summary push while open leaves the hero without a reload: an empty transcript alone is not proof', () => {
+    // shellPhase stays 'blank' (empty client transcript) throughout — only
+    // the list summary changes, exactly as a `sessionListMetadata` projection
+    // push for a registered content event (e.g. a completed Dior-agent run)
+    // arrives without any conversation turn.
+    const b = mount(
+      sessionSnapshotOf({ blank: true, openState: 'open' }),
+      undefined,
+      undefined,
+      { summaryBlank: true },
+    )
+    expect(b.view.container.querySelector('[data-phase]')?.getAttribute('data-phase')).toBe('hero')
+    expect(b.view.getByText('探索未至之境')).toBeTruthy()
+
+    // The live push: summary.blank flips to false for the open session.
+    act(() => {
+      b.sessions.update((draft) => { draft.byId[SID]!.blank = false })
+    })
+    b.rerender()
+    expect(b.view.container.querySelector('[data-phase]')?.getAttribute('data-phase')).toBe('active')
+    expect(b.view.queryByText('探索未至之境')).toBeNull()
+  })
+
+  it('an unknown summary (undefined) while open keeps today\'s hero behavior', () => {
+    const b = mount(
+      sessionSnapshotOf({ blank: true, openState: 'open' }),
+      undefined,
+      undefined,
+      { omitSummaryRow: true },
+    )
+    // omitSummaryRow drops the row entirely, so summaryBlank reads undefined —
+    // the existing openState:'open' hero behavior must be unchanged.
+    expect(b.view.container.querySelector('[data-phase]')?.getAttribute('data-phase')).toBe('hero')
+    expect(b.view.getByText('探索未至之境')).toBeTruthy()
   })
 
   it('same textarea DOM node survives the hero → active flip into the sticky scrollport', () => {

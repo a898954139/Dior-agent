@@ -1,5 +1,6 @@
 /** Per-kind duties the node leader and every child it starts are held to. */
 
+import { REVIEW_NODE_KINDS } from '@deepseek-ai/dsh-experimental-dior-contracts'
 import type { DiorNodeKind } from '@deepseek-ai/dsh-experimental-dior-contracts'
 
 /** Whether a node kind may modify the worktree it runs against. */
@@ -69,3 +70,14 @@ export function nodeKinds(): readonly DiorNodeKind[] {
 export function isMutatingKind(kind: DiorNodeKind): boolean {
   return NODE_CONTRACTS[kind].duty === 'write'
 }
+
+/**
+ * Node kinds whose workflow returns a verdict on someone else's work rather
+ * than performing new work. The wider `dior-controller` rewind set additionally
+ * treats `audit` this way even though `audit` is outside the contracts'
+ * {@link REVIEW_NODE_KINDS} (an audit rejecting a plan is still a rejection,
+ * but it does not discharge the independent-review obligation `REVIEW_NODE_KINDS`
+ * encodes). The leader prompt only needs "does this kind judge?", so it uses
+ * the same wider set here rather than importing the controller package.
+ */
+export const VERDICT_NODE_KINDS: readonly DiorNodeKind[] = ['audit', ...REVIEW_NODE_KINDS]

@@ -55,15 +55,22 @@ describe('Dior-agent browser plugin', () => {
         rejectMemoryCandidate: remoteCall,
       },
     }
-    const rootProjectionsFace = { faceOf: vi.fn() }
+    const diorControllerFace = { getSnapshot: vi.fn(() => undefined), subscribe: vi.fn(() => vi.fn()) }
+    const rootProjectionsFace = { faceOf: vi.fn(() => diorControllerFace) }
+    const conversation = { selectView: vi.fn() }
+    const listListeners = new Set<() => void>()
     const sessions = {
-      list: { getSnapshot: () => ({ byId: { [SESSION]: {} } }) },
+      list: {
+        getSnapshot: () => ({ byId: { [SESSION]: {} }, current: undefined }),
+        subscribe: (listener: () => void) => { listListeners.add(listener); return () => { listListeners.delete(listener) } },
+      },
       subagentAddress: (id: never) => id === SESSION ? { parentSessionId: 'root-session' as never } : undefined,
       binding: (id: never) => id === ('bound-session' as never)
         ? {}
         : id === ('root-session' as never)
           ? { session: { projections: rootProjectionsFace } }
           : undefined,
+      scope: () => ({ get: () => conversation }),
       open: vi.fn(),
     }
     ctx.provide('locale', locale)
@@ -134,9 +141,10 @@ describe('Dior-agent browser plugin', () => {
       diorController: {},
     }
     const sessions = {
-      list: { getSnapshot: () => ({ byId: {} }) },
+      list: { getSnapshot: () => ({ byId: {}, current: undefined }), subscribe: () => () => {} },
       subagentAddress: () => undefined,
       binding: () => undefined,
+      scope: () => undefined,
       open: vi.fn(),
     }
     ctx.provide('locale', locale)

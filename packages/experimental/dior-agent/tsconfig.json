@@ -13,6 +13,7 @@
     { "path": "../../llm/llm" },
     { "path": "../../core/session" },
     { "path": "../../core/agent" },
+    { "path": "../../api/session-controller/tsconfig.host.json" },
     { "path": "../../goal/goal" },
     { "path": "../../experimental/agent-team" },
     { "path": "../../experimental/dior-contracts" },

@@ -1275,12 +1275,18 @@ export class DiorControllerService extends TypertRemoteService {
           'DIOR_CONTROLLER_EXECUTION_FAILED',
         )
       }
-      const decision = resolveDecision(result.value, this.config.maxSummaryLength)
+      // REWINDING_KINDS is the same set dior-node-runner exports as VERDICT_NODE_KINDS
+      // (`audit` plus the contracts' REVIEW_NODE_KINDS): a node kind that judges someone
+      // else's work rather than performing new work. Reused here rather than importing
+      // the node-runner package's constant, which exists only to avoid that package
+      // depending on this one for the identical value.
+      const decision = resolveDecision(result.value, this.config.maxSummaryLength, REWINDING_KINDS.includes(node.kind))
       const outputArtifacts = nodeArtifacts(result.run, input.nodeId, this.config.maxArtifactManifest)
       current = this.updateLatestAttempt(current, input.nodeId, {
         ...result.run.leaderRunId === undefined ? {} : { leaderRunId: result.run.leaderRunId },
         ...result.run.workflowRunId === undefined ? {} : { workflowRunId: result.run.workflowRunId },
         decision: decision.decision,
+        decisionSource: decision.decisionSource,
         summary: decision.summary,
         outputArtifacts,
       }, {
@@ -1318,12 +1324,19 @@ export class DiorControllerService extends TypertRemoteService {
       /* v8 ignore next -- ensureState() (outside this try block) always durably establishes at least the
        * initial revision-1 state before startNodeInternal can reach here, so this fold never returns undefined. */
       current = durableCurrent ?? current
-      if (nodeOf(current, input.nodeId).status === 'completed') {
-        /* v8 ignore next 6 -- reaching "completed" here always comes through executeHostVerify() or
-         * settleDecision()'s auto-complete path, and their only post-completion failure site
-         * (maybeCompleteGoal()'s goals.complete() call) always records its own durable goal-complete
-         * intent first, which the pendingGoalIntent check above already intercepts; every other
-         * post-completion throw site in that call chain is itself a DiorControllerError. */
+      const settledNodeStatus = nodeOf(current, input.nodeId).status
+      // A node that already reached `completed`, `changes_requested`, or `blocked` in the
+      // (possibly flush-failed) session log has a real outcome — settleDecision's own append
+      // is what produced it, not a fault this catch block should paper over. Re-settling it
+      // as `failed` here is also structurally impossible: the fold's own transition table
+      // permits only `running`/`pending` out of those three statuses, never `failed`. The
+      // durable gap (if the append that produced this status never flushed) is reconcile()'s
+      // job, exactly like the pre-existing `completed` case below.
+      if (settledNodeStatus === 'completed' || settledNodeStatus === 'changes_requested' || settledNodeStatus === 'blocked') {
+        /* v8 ignore next 6 -- reaching one of these statuses here always comes through executeHostVerify() or
+         * settleDecision(), and their only post-settlement failure site (maybeCompleteGoal()'s goals.complete()
+         * call, or settleDecision()'s own block-append) either records its own durable goal-complete intent
+         * first (intercepted by the pendingGoalIntent check above) or is itself the DiorControllerError caught here. */
         throw error instanceof DiorControllerError
           ? error
           : new DiorControllerError(
@@ -1351,11 +1364,53 @@ export class DiorControllerService extends TypertRemoteService {
       // `verification-failure` rather than merely failing the node: continuing
       // would mean dispatching work against the primary checkout (AC-011).
       const isolationFailed = !cancelled && error instanceof DiorControllerError && error.code === 'DIOR_CONTROLLER_WORKTREE_FAILED'
-      const failed = this.settleNodeFailure(isolationFailed ? blockRun(current, 'verification-failure') : current, input.nodeId, cancelled ? 'cancelled' : 'failed',
-        released ? sanitizeError(error, 'Dior node execution failed', this.config.maxSummaryLength) : 'Dior node execution failed; Team release requires reconciliation')
-      // Swallows only the best-effort failed-status append's DIOR_CONTROLLER_DURABILITY_FAILED: the
-      // original execution error below must reach the caller, and reconcile() recovers the durable gap.
-      await this.append(agent, failed).catch(() => undefined)
+      // A durability failure here means the caught error was itself a failed durable
+      // append (settleDecision's own append raced a flush failure): the attempt's own
+      // outcome — which may have been a `blocked`/`changes_requested` decision, not a
+      // fault at all — could not be confirmed durable. Every case where that append's
+      // in-memory write left the node in a terminal decision status (`completed`,
+      // `changes_requested`, `blocked`) is intercepted earlier by the settledNodeStatus
+      // check above and never reaches here; this only remains true for a durability
+      // failure whose write never reassigned the node off `running`.
+      const causeDurabilityFailed = !cancelled && !isolationFailed && error instanceof DiorControllerError && error.code === 'DIOR_CONTROLLER_DURABILITY_FAILED'
+      const failed = this.settleNodeFailure(
+        isolationFailed
+          ? blockRun(current, 'verification-failure')
+          : causeDurabilityFailed
+            ? blockRun(current, 'durability-failure')
+            : current,
+        input.nodeId,
+        cancelled ? 'cancelled' : 'failed',
+        released ? sanitizeError(error, 'Dior node execution failed', this.config.maxSummaryLength) : 'Dior node execution failed; Team release requires reconciliation',
+        cancelled ? undefined : causeDurabilityFailed ? 'durability' : 'provider',
+      )
+      // This settle append's own flush can independently fail. session.append() writes
+      // to memory unconditionally before flush is attempted, so the node's `failed`
+      // status (and failureKind) land in memory regardless; but when this exact write is
+      // not durably confirmed, the in-memory classification computed above cannot be
+      // trusted as final either — re-append the same node facts with an explicit
+      // `durability-failure` block and `failureKind: 'durability'` so a provider fault
+      // whose OWN settle-append also failed to flush is never mistaken for a retryable
+      // provider fault. The re-append's own DIOR_CONTROLLER_DURABILITY_FAILED is
+      // swallowed the same way; either write's outcome is recoverable through
+      // reconcile(). The original execution error below must still reach the caller
+      // regardless of either append's outcome.
+      const settleFlushed = await this.append(agent, failed).then(() => true, () => false)
+      if (!settleFlushed && !causeDurabilityFailed && !cancelled) {
+        const reconfirmed = foldDiorController(agent.id, agent.session.events)
+        /* v8 ignore next -- the just-swallowed append() above already durably established at least this
+         * root's initial revision-1 state before writing, so this fold never returns undefined here. */
+        if (reconfirmed !== undefined) {
+          const unconfirmed = this.settleNodeFailure(
+            blockRun(reconfirmed, 'durability-failure'),
+            input.nodeId,
+            'failed',
+            released ? sanitizeError(error, 'Dior node execution failed', this.config.maxSummaryLength) : 'Dior node execution failed; Team release requires reconciliation',
+            'durability',
+          )
+          await this.append(agent, unconfirmed).catch(() => undefined)
+        }
+      }
       this.reservations.delete(reservationKey)
       input.signal?.removeEventListener('abort', abortInput)
       throw cancelled
@@ -1369,16 +1424,23 @@ export class DiorControllerService extends TypertRemoteService {
 
   /**
    * Write one node's terminal failure onto both the node and its latest attempt,
-   * leaving every superseded attempt untouched.
+   * leaving every superseded attempt untouched. `failureKind` is meaningful
+   * only for `status: 'failed'`; every other caller omits it.
    */
   private settleNodeFailure(
     run: DiorControllerSnapshot,
     nodeId: DiorNodeId,
     status: 'failed' | 'cancelled' | 'blocked',
     summary: string,
+    failureKind?: DiorControllerAttempt['failureKind'],
   ): DiorControllerSnapshot {
     const attemptStatus = status === 'failed' ? 'failed' : status === 'cancelled' ? 'cancelled' : 'rejected'
-    return this.updateLatestAttempt(run, nodeId, { status: attemptStatus, summary }, { status, summary })
+    return this.updateLatestAttempt(
+      run,
+      nodeId,
+      { status: attemptStatus, summary, ...failureKind === undefined ? {} : { failureKind } },
+      { status, summary },
+    )
   }
 
   /**
@@ -2407,10 +2469,79 @@ export class DiorControllerService extends TypertRemoteService {
       try {
         await this.startNode(agent, { nodeId: ready.id, expectedRevision: view.revision })
       } catch {
-        // The durable run state already records why this dispatch stopped —
-        // failed, blocked, budget-exhausted, awaiting verification, or a
-        // concurrent operator action — and retryNode resumes continuation.
-        return
+        // A provider fault (leader-failed, workflow error, a null child) settles
+        // the node `failed` for a cause that is not one of AC-019's stop
+        // conditions (blocker, budget, question, Git failure); retrying it
+        // automatically is what keeps a `running` run from stalling on a
+        // transient fault with nothing dispatchable (§ leader-failed stall).
+        // Every other stop — a `blocked`/`changes_requested` decision, an
+        // explicit cancel, a durability gap (failureKind: 'durability'), or a
+        // concurrent operator action — already left its own durable reason
+        // and must NOT be retried here; autoRetryFailedNode() draws that line.
+        if (!await this.autoRetryFailedNode(agent, ready.id)) return
+      }
+    }
+  }
+
+  /**
+   * Automatically retry a node `continueLoop` just dispatched, for as long as
+   * it keeps settling `failed` with `failureKind: 'provider'` (leader-failed,
+   * workflow error, a null child, an interrupted execution) — never a
+   * `blocked`/`changes_requested` decision or an explicit cancel, both of
+   * which already recorded their own stop reason and must stand untouched.
+   * A `failureKind: 'durability'` settlement never reaches this method at
+   * all: startNodeInternal's catch block blocks the run `durability-failure`
+   * at the exact point that classification is made — a node can settle
+   * `failed` in memory only because its own outcome (which may have been a
+   * decision, not a fault) could not be durably appended, and that gap is
+   * `reconcile()`'s job, not an automatic retry's — so this method's own
+   * `runState !== 'running'` guard below already excludes it, the same way
+   * it excludes a worktree-isolation block. Retries provider faults while
+   * attempts remain under `maxAttemptsPerNode`; blocks the run
+   * `budget-exhausted` once they are exhausted, matching `enforceBudgets`'
+   * own reason for the same exhaustion (§ leader-failed stall: a provider
+   * fault is none of AC-019's stop causes).
+   * @param agent - exact live Agent whose run continues.
+   * @param nodeId - the node `continueLoop` dispatched and that just failed.
+   * @returns true when the node reached a state `continueLoop`'s own next
+   * iteration should react to (completed, or another node is now ready);
+   * false when nothing more is dispatchable and the run stopped.
+   */
+  private async autoRetryFailedNode(agent: Agent, nodeId: DiorNodeId): Promise<boolean> {
+    for (;;) {
+      /* v8 ignore next -- disposal between two retries is a timing window no test can hold
+       * open deterministically; unload cancellation already settles the in-flight node. */
+      if (this.disposed) return false
+      let current: DiorControllerSnapshot | undefined
+      try {
+        current = foldDiorController(agent.id, agent.session.events)
+      /* v8 ignore start -- the agent leaving the live registry mid-loop is an unload window no
+       * test can hold open deterministically; the run is durable and resumes on the next settlement. */
+      } catch {
+        return false
+      }
+      /* v8 ignore stop */
+      /* v8 ignore next -- continueLoop only reaches autoRetryFailedNode() after startNode() already
+       * durably established this root's controller state, so this fold never returns undefined here. */
+      if (current === undefined) return false
+      // A node can settle `failed` while the run itself already transitioned to
+      // `blocked` (worktree isolation failure blocks the run with
+      // `verification-failure` before the node settles, AC-011): that stop cause
+      // already has its own durable reason and stands, exactly like a directly
+      // blocked run — only a `running` run's failed node is a candidate to retry.
+      if (current.runState !== 'running') return false
+      const node = current.nodes.find(item => item.id === nodeId)
+      if (node === undefined || node.status !== 'failed') return false
+      if (node.attempts.length >= this.config.maxAttemptsPerNode) {
+        await this.append(agent, { ...blockRun(current, 'budget-exhausted'), revision: current.revision + 1 }).catch(() => undefined)
+        return false
+      }
+      try {
+        await this.retryNode(agent, { nodeId, expectedRevision: current.revision })
+        return true
+      } catch {
+        // Loop back and re-read: another failed settlement retries again up to the
+        // budget; a blocked/changes_requested/cancelled/conflict/durability outcome exits above.
       }
     }
   }

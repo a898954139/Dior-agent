@@ -523,10 +523,38 @@ export class SlotRegistry extends Service {
     }
   }
 
+  /**
+   * Resolve the live per-session instance for one registered session-scope
+   * Store handle — the same cached instance a mounted component with that
+   * `store:` declaration reads through `useStore`. For a service outside
+   * slot rendering (e.g. a Cordis service method invoked directly, not
+   * through a rendered component) that must read or write the identical
+   * live state a mounted component sees, rather than an independent
+   * `handle.create(scopeKey)` instance that never converges with it — see
+   * the session-list-content-event-registration Agent Note for the defect
+   * this closes (`IConversation.selectView` writing to a disconnected
+   * instance). The handle must already be registered (acquired by a live
+   * `store:` slot declaration); the scope binding follows the same
+   * lifecycle a rendered component's scope would (bound to `binding.ctx`,
+   * cleared with persisted state on that Context's disposal). Returns the
+   * type-erased instance face; the caller narrows back to its own typed
+   * handle's instance shape, the same erasure every `store:` slot consumer
+   * already crosses.
+   * @param handle - the exact Store handle a `store:` slot declaration registered.
+   * @param binding - target session id and its owning Context (session-scope only; never 'root').
+   * @returns the cached (or newly created and cached) live instance.
+   */
+  resolveStoreInstance(
+    handle: StoreDecl,
+    binding: Pick<ScopedStandardSourceBinding, 'key' | 'ctx'>,
+  ): StoreInstanceLike {
+    return this.resolveStore(handle as EngineStoreHandle, binding)
+  }
+
   /** Resolve (create or reuse) the store instance for a registered handle under a scope key. */
   private resolveStore(
     handle: EngineStoreHandle,
-    scopeBinding: ScopedStandardSourceBinding | undefined,
+    scopeBinding: Pick<ScopedStandardSourceBinding, 'key' | 'ctx'> | undefined,
   ): StoreInstanceLike {
     const record = this._stores.get(handle)
     if (record === undefined) throw new Error('store handle is not registered (entry unloaded, or the handle never went through register)')

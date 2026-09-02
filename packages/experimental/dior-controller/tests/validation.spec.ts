@@ -129,13 +129,85 @@ describe('Dior controller validation', () => {
   })
 
   it('covers result, candidate, artifact, and diagnostic sanitization', () => {
-    expect(resolveDecision({ decision: 'pass', summary: 'done' }, 10).decision).toBe('pass')
-    expect(resolveDecision({ decision: 'pass', summary: 'x'.repeat(20) }, 10).summary).toBe('x'.repeat(10))
-    for (const decision of ['changes_requested', 'blocked'] as const) expect(resolveDecision({ decision, summary: 'done' }, 10).decision).toBe(decision)
-    invalid(() => resolveDecision(null, 10))
-    invalid(() => resolveDecision({ decision: 'bad', summary: 'done' }, 10))
-    invalid(() => resolveDecision({ decision: 'pass', summary: 'done', extra: true }, 10))
-    invalid(() => resolveDecision({ decision: 'pass', summary: '' }, 10))
+    expect(resolveDecision({ decision: 'pass', summary: 'done' }, 10, false).decision).toBe('pass')
+    expect(resolveDecision({ decision: 'pass', summary: 'x'.repeat(20) }, 10, false).summary).toBe('x'.repeat(10))
+    for (const decision of ['changes_requested', 'blocked'] as const) expect(resolveDecision({ decision, summary: 'done' }, 10, false).decision).toBe(decision)
+    invalid(() => resolveDecision(null, 10, false))
+    invalid(() => resolveDecision({ decision: 'bad', summary: 'done' }, 10, false))
+    invalid(() => resolveDecision({ decision: 'pass', summary: 'done', extra: true }, 10, false))
+    invalid(() => resolveDecision({ decision: 'pass', summary: '' }, 10, false))
+    // The child's own decision: line is authoritative over a leader-generated
+    // script's mis-mapped result.decision; agreement stays sourced from result.
+    // The leader prompt tells a judging child to END its reply with the verdict
+    // line, so the LAST non-empty line is checked first; the FIRST line is a
+    // fallback used only when the last line carries no verdict (a real Codex
+    // audit reply opened with `decision: …` rather than ending with it).
+    const agree = resolveDecision({ decision: 'pass', summary: 'Everything checks out.\n\ndecision: pass' }, 500, false)
+    expect(agree).toEqual({ decision: 'pass', summary: 'Everything checks out.\n\ndecision: pass', decisionSource: 'result' })
+    const mismatch = resolveDecision({ decision: 'blocked', summary: 'Minor fixable defect.\n\ndecision: changes_requested' }, 500, false)
+    expect(mismatch).toEqual({ decision: 'changes_requested', summary: 'Minor fixable defect.\n\ndecision: changes_requested', decisionSource: 'summary' })
+    // The override case also holds for a verdict-kind node: a stated changes_requested is a
+    // real verdict, not an invented blocked, so the asymmetric verdictKind gate never fires.
+    const mismatchVerdictKind = resolveDecision({ decision: 'blocked', summary: 'Minor fixable defect.\n\ndecision: changes_requested' }, 500, true)
+    expect(mismatchVerdictKind).toEqual({ decision: 'changes_requested', summary: 'Minor fixable defect.\n\ndecision: changes_requested', decisionSource: 'summary' })
+    const caseInsensitive = resolveDecision({ decision: 'blocked', summary: 'Looks good.\n\nDecision: PASS' }, 500, false)
+    expect(caseInsensitive.decision).toBe('pass')
+    expect(caseInsensitive.decisionSource).toBe('summary')
+    // Last-line wins over a first line with a different verdict.
+    const lastWinsOverFirst = resolveDecision({ decision: 'blocked', summary: 'decision: blocked\n\nbody\n\ndecision: pass' }, 500, false)
+    expect(lastWinsOverFirst.decision).toBe('pass')
+    expect(lastWinsOverFirst.decisionSource).toBe('summary')
+    // First-line honored only when the last line carries no verdict at all.
+    const firstHonoredNoLast = resolveDecision({ decision: 'blocked', summary: 'decision: changes_requested\n\nbody text with no verdict line at the end' }, 500, false)
+    expect(firstHonoredNoLast.decision).toBe('changes_requested')
+    expect(firstHonoredNoLast.decisionSource).toBe('summary')
+    // Middle-of-text decision: lines are ignored — neither first nor last.
+    const middleIgnored = resolveDecision({ decision: 'blocked', summary: 'intro\ndecision: pass\nmore text\nfinal line no verdict' }, 500, false)
+    expect(middleIgnored).toEqual({ decision: 'blocked', summary: 'intro\ndecision: pass\nmore text\nfinal line no verdict', decisionSource: 'result' })
+    // A stray first line cannot override when the last line states a different verdict.
+    const strayFirstCannotOverride = resolveDecision({ decision: 'pass', summary: 'decision: pass\n\nbody\n\ndecision: blocked' }, 500, false)
+    expect(strayFirstCannotOverride.decision).toBe('blocked')
+    expect(strayFirstCannotOverride.decisionSource).toBe('summary')
+    // A blank leading line before the decision line is still the "first non-empty line".
+    const leadingBlank = resolveDecision({ decision: 'blocked', summary: '\n  \ndecision: pass\nrest with no verdict' }, 500, false)
+    expect(leadingBlank.decision).toBe('pass')
+    expect(leadingBlank.decisionSource).toBe('summary')
+    // No decision: line, or a malformed one, on a non-verdict-kind node: result.decision
+    // stands, sourced from result — unaffected by the verdictKind gate.
+    const noLine = resolveDecision({ decision: 'blocked', summary: 'No verdict line here.' }, 500, false)
+    expect(noLine).toEqual({ decision: 'blocked', summary: 'No verdict line here.', decisionSource: 'result' })
+    const malformed = resolveDecision({ decision: 'blocked', summary: 'intro\ndecision: not-a-real-one' }, 500, false)
+    expect(malformed.decision).toBe('blocked')
+    expect(malformed.decisionSource).toBe('result')
+
+    // verdictKind asymmetric gate: a verdict-kind node's own `blocked` decision is accepted
+    // only when the summary itself states `decision: blocked` (plain or lightly emphasized
+    // markdown, trailing punctuation tolerated).
+    const verdictBlockedPlain = resolveDecision({ decision: 'blocked', summary: 'The plan has a real defect.\n\ndecision: blocked' }, 500, true)
+    expect(verdictBlockedPlain).toEqual({ decision: 'blocked', summary: 'The plan has a real defect.\n\ndecision: blocked', decisionSource: 'result' })
+    const verdictBlockedMarkdown = resolveDecision({ decision: 'blocked', summary: 'The plan has a real defect.\n\n**Decision: Blocked.**' }, 500, true)
+    expect(verdictBlockedMarkdown.decision).toBe('blocked')
+    expect(verdictBlockedMarkdown.decisionSource).toBe('result')
+    // No verdict line at all: the script invented `blocked` on its own — the exact live
+    // defect (session dior-run-951244ce, build-review node): the leader's generated script
+    // required the LAST line to exactly match /^decision:\s*(pass|changes_requested|blocked)$/i
+    // and, finding no match in the child's actual review text, discarded it and returned
+    // `{ decision: 'blocked', summary: 'The review child did not provide a valid final
+    // verdict line.' }`. This must never resolve as a decision.
+    invalid(() => resolveDecision({
+      decision: 'blocked',
+      summary: 'The review child did not provide a valid final verdict line.',
+    }, 500, true))
+    // Same fixture, non-verdict-kind node (e.g. execute): unaffected, resolves as before.
+    const nonVerdictKindUnaffected = resolveDecision({
+      decision: 'blocked',
+      summary: 'The review child did not provide a valid final verdict line.',
+    }, 500, false)
+    expect(nonVerdictKindUnaffected).toEqual({
+      decision: 'blocked',
+      summary: 'The review child did not provide a valid final verdict line.',
+      decisionSource: 'result',
+    })
     expect(sanitizeError(new Error(' /tmp/secret token=abc Bearer abcdef '), 'fallback', 100)).toContain('[redacted]')
     expect(sanitizeError('not-an-error', 'fallback', 100)).toBe('fallback')
     expect(sanitizeError(new Error('   '), 'fallback', 100)).toBe('fallback')
