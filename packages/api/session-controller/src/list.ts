@@ -4,7 +4,7 @@ import { stat } from 'node:fs/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent-presets'
 import type { ImageAttachmentLimits } from '@deepseek-ai/dsh-attachment'
-import type { Session, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionEventType, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import { SessionQueryError, type SessionSearchCursor } from '@deepseek-ai/dsh-session-query'
@@ -43,15 +43,24 @@ const imageLimitsSchema = z.object({
 
 /**
  * Advance the Session-list metadata projection by one committed event.
+ * `blank` means "no conversation turn AND no registered content event": a
+ * turn always clears it, and a plugin-registered content event type (see
+ * {@link ApiSessionList.registerContentEvent}) clears it the same way for a
+ * standalone log whose content is itself the point (e.g. a completed
+ * Dior-agent run), without widening the general rule that ordinary
+ * standalone events (slash-command lifecycle records, plan/mode, session
+ * titles) never clear it.
  * @param state - metadata before the event.
  * @param event - next committed Session event.
+ * @param contentEventTypes - event types a plugin has registered as content.
  * @returns the original or advanced metadata value.
  */
 export function applySessionListMetadata(
   state: SessionListMetadata,
   event: SessionEvent,
+  contentEventTypes: ReadonlySet<string>,
 ): SessionListMetadata {
-  const blank = state.blank && event.type !== 'turn/start'
+  const blank = state.blank && event.type !== 'turn/start' && !contentEventTypes.has(event.type)
   const lastPromptAt = event.type === 'user/message' && event.data.source.kind === 'user'
     ? event.time
     : state.lastPromptAt
@@ -80,6 +89,13 @@ export function truncateUnicodeCodePoints(value: string, maximum: number): strin
 /** Owns list projection registration, bounded cold summaries, and authorized search. */
 export class ApiSessionList {
   /**
+   * Event types a plugin has registered as list-visible content (see
+   * {@link registerContentEvent}) — instance state the `apply` closure below
+   * reads live, never module-level.
+   */
+  private readonly contentEventTypes = new Set<SessionEventType>()
+
+  /**
    * @param ctx - Host context carrying Session, query, persistence, and projection services.
    * @param coldBlankProbeMaxBytes - maximum physical artifact size eligible for a full observation.
    */
@@ -92,9 +108,14 @@ export class ApiSessionList {
         key: 'sessionListMetadata',
         stateSchema: sessionListMetadataSchema,
         init: () => ({ blank: true, lastPromptAt: null }),
-        apply: applySessionListMetadata,
+        apply: (state, event) => applySessionListMetadata(state, event, this.contentEventTypes),
         wire: { viewSchema: sessionListMetadataSchema, view: state => state },
-        stateVersion: 1,
+        // Bumped 1 → 2 for the content-event registration below: an older
+        // persisted row cannot know about a content event type registered
+        // after it was cached, so a version bump forces every existing cold
+        // row to re-fold (hasStaleRows/refoldStaleCold below) instead of
+        // silently serving a stale `blank` value.
+        stateVersion: 2,
       })
     })
     ctx.inject(['sessionProjections', 'attachments'], (projectionCtx) => {
@@ -110,6 +131,22 @@ export class ApiSessionList {
         stateVersion: 1,
       })
     })
+  }
+
+  /**
+   * Register one event type whose appearance in a Session's log clears the
+   * list summary's `blank` bit, the same way a `turn/start` does — for a
+   * domain whose standalone log content is itself the point (e.g. a
+   * completed Dior-agent run), not merely command-lifecycle bookkeeping.
+   * Ordinary standalone events (slash-command records, plan/mode, session
+   * titles) are deliberately unaffected unless explicitly registered here —
+   * see `session-list-blank.host.spec.ts` for the invariant this preserves.
+   * @param type - the `SessionEventMap` key to register as content.
+   * @returns disposer that unregisters the type (registrations are effects).
+   */
+  registerContentEvent(type: SessionEventType): () => void {
+    this.contentEventTypes.add(type)
+    return () => { this.contentEventTypes.delete(type) }
   }
 
   /**
@@ -170,9 +207,17 @@ export class ApiSessionList {
     const projections = cached?.values.sessionListMetadata?.blank === false
       ? cached
       : await this.probeSmallCold(header, signal) ?? cached
+    // A `viewCheckpoint` version mismatch drops rows silently, not absently —
+    // a stale row means the session HAS a value the cheap view above could not
+    // serve, distinct from a key the session genuinely never produced. Never
+    // serve that gap as "no run here": re-fold the complete log once (the
+    // write-back inside `coldSnapshot` makes every later cold read cheap
+    // again) rather than let a version bump make old sessions vanish.
+    const refreshed = this.hasStaleRows(header) ? await this.refoldStaleCold(header, signal) : undefined
+    const resolved = refreshed ?? projections
     const raced = this.ctx.sessions.get(header.id)
     if (raced !== undefined) return this.summaryFor(raced)
-    const metadata = projections?.values.sessionListMetadata
+    const metadata = resolved?.values.sessionListMetadata
     return {
       sessionId: header.id,
       updatedAt: updatedAt(header, metadata),
@@ -180,7 +225,60 @@ export class ApiSessionList {
       // A large or inaccessible cache miss remains unknown and visible.
       blank: metadata?.blank ?? false,
       ...listFields(header),
-      ...(projections === undefined ? {} : { projections }),
+      ...(resolved === undefined ? {} : { projections: resolved }),
+    }
+  }
+
+  /**
+   * Whether the cache's persisted row for this session is version-stale
+   * (fail-soft: a `sessionProjectionCache` that does not implement this check
+   * — an older or minimal test double — is treated as "no stale row", the
+   * same as a genuinely current one).
+   * @param header - the stored session header (identity witness).
+   */
+  private hasStaleRows(header: SessionHeader): boolean {
+    try {
+      return this.ctx.get('sessionProjectionCache')?.hasStaleRows(header) === true
+    } catch {
+      // Swallows a missing/throwing hasStaleRows (an older cache build or a
+      // minimal test double lacking the method) — no stale-row re-fold is a
+      // safe degrade, since it only returns to the cheap cached/probed view
+      // `summarizeCold` already falls back to on this same signal.
+      return false
+    }
+  }
+
+  /**
+   * Re-fold one cold session's complete persisted log when its cache row is
+   * stale (see {@link summarizeCold}), unbounded by {@link coldBlankProbeMaxBytes}
+   * — this path fires only for the specific sessions a `stateVersion` bump
+   * left behind, and each one self-heals (the write-back inside
+   * `coldSnapshot` refreshes the row), so it is a one-time cost per session
+   * rather than a standing per-list expense.
+   * @param header - the stored session header (identity witness).
+   * @param signal - optional cancellation for the persistence read.
+   * @returns the refreshed projection hints, or `undefined` on any failure
+   *   (logged; the caller falls back to the possibly-incomplete cached view
+   *   rather than fail the whole list).
+   */
+  private async refoldStaleCold(
+    header: SessionHeader,
+    signal: AbortSignal | undefined,
+  ): Promise<SessionProjectionHints | undefined> {
+    const persistence = this.ctx.get('sessionPersistence')
+    const cache = this.ctx.get('sessionProjectionCache')
+    if (persistence === undefined || cache === undefined) return undefined
+    try {
+      const { meta, events } = await persistence.readFrom(header.id, 0, signal)
+      signal?.throwIfAborted()
+      const block = cache.coldSnapshot(meta, events)
+      return { asOfSeq: block.asOfSeq, values: block.values as SessionProjectionValues }
+    } catch (error: unknown) {
+      signal?.throwIfAborted()
+      this.ctx.logger.warn(
+        `api-session.list: stale-row re-fold for "${header.id}" failed; serving the cached view instead: ${String(error)}`,
+      )
+      return undefined
     }
   }
 

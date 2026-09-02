@@ -5,6 +5,7 @@ import type { Worker } from 'node:worker_threads'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import type { SubagentCapabilities, SubagentProvider, SubagentResult, SubagentRun, SubagentStartRequest } from '@deepseek-ai/dsh-subagent'
 import type { WorkflowMeta, WorkflowResult, WorkflowResultInfo, WorkflowRun, WorkflowRunInfo } from '@deepseek-ai/dsh-workflow'
@@ -63,6 +64,7 @@ class StubProvider implements SubagentProvider {
     depthLimit: true,
     toolFilter: true,
     persona: false,
+    cwd: true,
   }
   readonly inheritsParentContext = false
   readonly runs: ControlledRun[] = []
@@ -244,6 +246,39 @@ describe('dsh-workflow-worker-thread', { timeout: 120_000 }, () => {
       expect(provider.runs[0]!.request.agentOptions).toEqual({ provider: 'openai' })
     })
 
+    it('agent({provider, model, reasoningEffort}) forwards the complete child route', async () => {
+      const { ctx, parent, provider } = await setup()
+      const result = await run(ctx, parent, scripted("return await agent('route me', { provider: 'openai', model: 'gpt-5', reasoningEffort: 'high' })"))
+
+      expect(result.value).toBe('stub reply')
+      expect(provider.runs[0]!.request.agentOptions).toEqual({
+        provider: 'openai',
+        model: 'gpt-5',
+        reasoningEffort: 'high',
+      })
+    })
+
+    it('agent() omits reasoningEffort when the option is absent', async () => {
+      const { ctx, parent, provider } = await setup()
+      const result = await run(ctx, parent, scripted("return await agent('route me', { provider: 'openai', model: 'gpt-5' })"))
+
+      expect(result.value).toBe('stub reply')
+      expect(provider.runs[0]!.request.agentOptions).toEqual({ provider: 'openai', model: 'gpt-5' })
+      expect('reasoningEffort' in (provider.runs[0]!.request.agentOptions ?? {})).toBe(false)
+    })
+
+    it.each([
+      ['non-string', '42', 'agent() option "reasoningEffort" must be a string'],
+      ['empty', "''", 'agent() option "reasoningEffort" must be a non-empty string'],
+    ])('rejects %s reasoningEffort input before provider dispatch', async (_label, value, message) => {
+      const { ctx, parent, provider } = await setup()
+      const result = await run(ctx, parent, scripted(`return await agent('route me', { reasoningEffort: ${value} })`))
+
+      expect(result.stopReason).toBe('error')
+      expect(result.error).toContain(message)
+      expect(provider.runs).toHaveLength(0)
+    })
+
     it('a start-request provider override selects every child without changing the engine default', async () => {
       const { ctx, parent, provider } = await setup()
       const selected = new StubProvider('selected', () => text('selected reply'))
@@ -262,6 +297,97 @@ describe('dsh-workflow-worker-thread', { timeout: 120_000 }, () => {
       const ordinary = await run(ctx, parent, scripted("return await agent('use the default')"))
       expect(ordinary.value).toBe('stub reply')
       expect(provider.runs).toHaveLength(1)
+    })
+
+    it('applies run-level model and reasoning defaults to children while preserving script overrides', async () => {
+      const { ctx, parent, provider } = await setup()
+      const defaulted = ctx.workflowEngine.start({
+        ...scripted("return await agent('use phase defaults')"),
+        parent,
+        subagentModel: 'phase-model',
+        subagentReasoningEffort: ReasoningEffortId('max'),
+      })
+      await defaulted.result
+      await defaulted.dispose()
+      expect(provider.runs[0]?.request.agentOptions).toEqual({
+        model: 'phase-model',
+        reasoningEffort: 'max',
+      })
+
+      const overridden = ctx.workflowEngine.start({
+        ...scripted("return await agent('override phase defaults', { model: 'child-model', reasoningEffort: 'low' })"),
+        parent,
+        subagentModel: 'phase-model',
+        subagentReasoningEffort: ReasoningEffortId('max'),
+      })
+      await overridden.result
+      await overridden.dispose()
+      expect(provider.runs[1]?.request.agentOptions).toEqual({
+        model: 'child-model',
+        reasoningEffort: 'low',
+      })
+
+      const providerOnly = ctx.workflowEngine.start({
+        ...scripted("return await agent('keep phase defaults', { provider: 'alternate' })"),
+        parent,
+        subagentModel: 'phase-model',
+        subagentReasoningEffort: ReasoningEffortId('max'),
+      })
+      await providerOnly.result
+      await providerOnly.dispose()
+      expect(provider.runs[2]?.request.agentOptions).toEqual({
+        provider: 'alternate',
+        model: 'phase-model',
+        reasoningEffort: 'max',
+      })
+    })
+
+    it('confines every child of a run to the request working directory and rejects a script that names one', async () => {
+      const { ctx, parent, provider } = await setup()
+      const confined = ctx.workflowEngine.start({
+        ...scripted("return await agent('run in the confined directory')"),
+        parent,
+        subagentCwd: tmpdir(),
+      })
+      await confined.result
+      await confined.dispose()
+      expect(provider.runs[0]?.request.cwd).toBe(tmpdir())
+
+      // `cwd` is not in the `agent()` option vocabulary, so a script naming one
+      // fails that call outright rather than relocating its child.
+      const attempted = ctx.workflowEngine.start({
+        ...scripted("return await agent('try to escape', { cwd: '/elsewhere' })"),
+        parent,
+        subagentCwd: tmpdir(),
+      })
+      const attemptedResult = await attempted.result
+      await attempted.dispose()
+      expect(attemptedResult.stopReason).not.toBe('completed')
+      expect(provider.runs).toHaveLength(1)
+
+      const ambient = ctx.workflowEngine.start({
+        ...scripted("return await agent('inherit the ambient workspace')"),
+        parent,
+      })
+      await ambient.result
+      await ambient.dispose()
+      expect(provider.runs[1]?.request).not.toHaveProperty('cwd')
+    })
+
+    it('rejects a relative or unnormalized subagentCwd before publishing a run', async () => {
+      const { ctx, parent } = await setup()
+      let starts = 0
+      ctx.on('workflow/start', () => { starts += 1 })
+      const messages: string[] = []
+      for (const subagentCwd of ['', ' /tmp ', 'relative/worktree']) {
+        try {
+          ctx.workflowEngine.start({ ...scripted("return 'must not start'"), parent, subagentCwd })
+        } catch (error: unknown) {
+          messages.push(error instanceof Error ? error.message : '')
+        }
+      }
+      expect(messages).toEqual(new Array(3).fill('workflow subagentCwd must be a normalized absolute path'))
+      expect(starts).toBe(0)
     })
 
     it('rejects invalid start-request provider routes before publishing a run', async () => {
@@ -290,6 +416,46 @@ describe('dsh-workflow-worker-thread', { timeout: 120_000 }, () => {
         'no subagent provider registered for "missing"',
       ])
       expect(starts).toBe(0)
+    })
+
+    it('rejects empty or non-normalized run-level child defaults before publishing a run', async () => {
+      const { ctx, parent } = await setup()
+      let starts = 0
+      ctx.on('workflow/start', () => { starts += 1 })
+      const requests = [
+        { subagentModel: '' },
+        { subagentReasoningEffort: ReasoningEffortId(' max ') },
+      ] as const
+      const messages: string[] = []
+      for (const request of requests) {
+        try {
+          ctx.workflowEngine.start({
+            ...scripted("return 'must not start'"),
+            parent,
+            ...request,
+          })
+        } catch (error: unknown) {
+          messages.push(error instanceof Error ? error.message : '')
+        }
+      }
+      expect(messages).toEqual([
+        'workflow subagentModel must be a non-empty normalized string',
+        'workflow subagentReasoningEffort must be a non-empty normalized string',
+      ])
+      expect(starts).toBe(0)
+    })
+
+    it('resolves the configured automatic child-concurrency default when a run starts', async () => {
+      const { ctx, parent } = await setup({ config: { maxConcurrentAgents: 0 } })
+      const handle = ctx.workflowEngine.start({
+        ...scripted("return 'automatic concurrency'"),
+        parent,
+      })
+      await expect(handle.result).resolves.toMatchObject({
+        stopReason: 'completed',
+        value: 'automatic concurrency',
+      })
+      await handle.dispose()
     })
 
     it('rejects invalid per-run total-agent caps before publishing a run', async () => {
@@ -469,7 +635,7 @@ describe('dsh-workflow-worker-thread', { timeout: 120_000 }, () => {
       await ctx.plugin(SubagentRuntime)
       const provider: SubagentProvider = {
         name: 'rejecting',
-        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false },
+        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false, cwd: false },
         inheritsParentContext: false,
         start: async () => ({
           id: SessionId('reject-child'),
@@ -528,7 +694,7 @@ describe('dsh-workflow-worker-thread', { timeout: 120_000 }, () => {
       await ctx.plugin(SubagentRuntime)
       const provider: SubagentProvider = {
         name: 'bad-dispose',
-        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false },
+        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false, cwd: false },
         inheritsParentContext: false,
         start: async () => ({
           id: SessionId('bad-dispose-child'),
@@ -550,7 +716,7 @@ describe('dsh-workflow-worker-thread', { timeout: 120_000 }, () => {
       await ctx.plugin(SubagentRuntime)
       const provider: SubagentProvider = {
         name: 'coercion-trap-dispose',
-        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false },
+        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false, cwd: false },
         inheritsParentContext: false,
         start: async () => ({
           id: SessionId('trap-child'),
@@ -901,7 +1067,7 @@ describe('dsh-workflow-worker-thread', { timeout: 120_000 }, () => {
       const aborted: string[] = []
       const provider: SubagentProvider = {
         name: 'signal-only',
-        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false },
+        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false, cwd: false },
         inheritsParentContext: false,
         start: async (request) => {
           let settle!: (result: SubagentResult) => void
@@ -1199,7 +1365,7 @@ describe('dsh-workflow-worker-thread', { timeout: 120_000 }, () => {
       const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => ctx.logger)
       const provider: SubagentProvider = {
         name: 'late-ready',
-        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false },
+        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false, cwd: false },
         inheritsParentContext: false,
         start: (request) => {
           requested.resolve(request)
@@ -1260,7 +1426,7 @@ describe('dsh-workflow-worker-thread', { timeout: 120_000 }, () => {
       const signalAborts: unknown[] = []
       const provider: SubagentProvider = {
         name: 'doomed',
-        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false },
+        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: false, cwd: false },
         inheritsParentContext: false,
         start: async (request) => {
           request.signal.addEventListener('abort', () => {

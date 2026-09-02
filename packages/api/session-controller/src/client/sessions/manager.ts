@@ -24,6 +24,7 @@ import { flattenLineage } from './lineage.ts'
 import type {} from '@deepseek-ai/dsh-session-title/client'
 import { Notifier } from './notifier.ts'
 import { ProjectionValueStore } from './projection-store.ts'
+import type { SessionProjectionMap } from './projection-store.ts'
 import { Session } from './session.ts'
 import type { SessionRemotes } from './remotes.ts'
 
@@ -676,6 +677,16 @@ export class SessionManager {
     }
     if (frame.type === 'projection') {
       this.projectionStore(frame.sessionId).apply(frame.key, frame.value, frame.seq)
+      // sessionListMetadata's own `blank` field is the live authority for an
+      // already-open session (a registered content event can clear it
+      // without a conversation turn — see the
+      // session-list-content-event-registration Agent Note); relay it to the
+      // Session object the same way refreshList()'s pull-driven sync does,
+      // so ConversationSession's `session.blank` updates without a reload.
+      if (frame.key === 'sessionListMetadata') {
+        const metadata = frame.value as SessionProjectionMap['sessionListMetadata'] | null
+        if (metadata !== null) this.sessions.get(frame.sessionId)?.handleBlank(metadata.blank)
+      }
       this.notifier.markDirty()
       return
     }
@@ -923,8 +934,21 @@ export class SessionManager {
       const projectionStore = this.projectionStores.get(summary.sessionId)
       const title = projectionStore?.get('title')
       const projectionValues = projectionStore?.values()
+      // Same generic-key read for 'sessionListMetadata': a live 'projection'
+      // control frame for this key (e.g. a registered content event clearing
+      // Host `blank` without a conversation turn — see the
+      // session-list-content-event-registration Agent Note) updates this
+      // store, but nothing else in this file re-derives the row's own
+      // `blank` from it for an already-open session. Blank only ever lowers
+      // here too, matching every other blank-touching mutation in this file
+      // (upsert/status/engaged): a stale cached `true` never re-hides an
+      // already-surfaced session.
+      const listMetadata = projectionStore?.get('sessionListMetadata') as
+        SessionProjectionMap['sessionListMetadata'] | undefined
+      const blank = summary.blank && listMetadata?.blank !== false
       return {
         ...summary,
+        blank,
         ...(typeof title === 'string' && title !== '' ? { title } : {}),
         ...(projectionValues === undefined ? {} : { projectionValues }),
       }

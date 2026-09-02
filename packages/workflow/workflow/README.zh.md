@@ -48,7 +48,7 @@ return { reviewed: reviews.length }
 
 ### 编程方式运行
 
-插件消费方可以直接启动运行：`ctx.workflowEngine.start({ script, meta, args?, parent, signal? })`。`parent` 把每个子 agent 归属于调用它的 agent；`signal` 在中止时取消运行。`start()` 在运行存在之前校验 meta 块并解析脚本，因此格式错误的请求会立即以违规清单失败。
+插件消费方可以直接启动运行：`ctx.workflowEngine.start({ script, meta, args?, subagentProvider?, subagentModel?, subagentReasoningEffort?, childRouteLocked?, maxTotalAgents?, parent, signal? })`。`parent` 把每个子 agent 归属于调用它的 agent；`signal` 在中止时取消运行。三个 `subagent*` 字段是本次 run 的 child default：除非 child 自己的 `agent()` options 明确选择对应字段，否则会逐项继承。`childRouteLocked` 取消这一例外：引擎会拒绝在已解析的 `agent()` options 中出现的 `provider`、`model` 或 `reasoningEffort`，让该次调用与整个 run 失败，因此以 route 为 invariant 的调用方无论脚本如何写出该 key 都能保住它。`subagentCwd` 把本次 run 的每个 child 约束到一个绝对工作目录，取代父 session 的 workspace；`agent()` 根本没有工作目录选项，因此脚本既无法放宽也无法改向它，且选定的 provider 必须具备 `cwd` capability。`maxTotalAgents` 可以为本次 run 调低 engine ceiling。`start()` 在运行存在之前校验 meta 块并解析脚本，因此格式错误的请求会立即以违规清单失败。
 
 返回的运行公开 `id`、`meta`、`result`、`cancel(reason?)` 与 `dispose()`。result 绝不拒绝：脚本失败以 `stopReason: 'error'` 兑现，取消以 `'cancelled'` 兑现。调用方拥有该运行——每条路径都要调用 `dispose()`；它会取消剩余工作，并在有界宽限期内等待脚本与子 agent 完全停稳。
 

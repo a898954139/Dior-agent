@@ -26,16 +26,30 @@ A provider advertises its **start-time** features on a static descriptor the ser
  */
 interface SubagentCapabilities {
   readonly agentOptions: boolean
+  /**
+   * Optional exact subset of {@link AgentOptions} keys accepted by this
+   * provider. Omission preserves the historical meaning that an
+   * `agentOptions: true` provider accepts the full shared surface.
+   */
+  readonly supportedAgentOptions?: readonly SubagentAgentOptionKey[]
   readonly outputSchema: boolean
   readonly depthLimit: boolean
   readonly toolFilter: boolean
   readonly persona: boolean
+  /**
+   * Whether the provider honours a per-request working directory. Only a
+   * provider that already resolves a cwd for the child it launches can, so an
+   * in-process provider — whose child shares the host process working
+   * directory — leaves this false and rejects the option rather than accepting
+   * and ignoring it.
+   */
+  readonly cwd: boolean
 }
 ```
 
 ## The one-shot start request
 
-The tool layer builds this request from the model input and its own config; the service validates it against the named provider before `start`. Required `parent` supplies the session cwd, lineage, and delegation depth. Optional Agent provider, model, reasoning-effort, and token overrides, output schema, depth, tool filter, and persona require matching capability flags. In-process backends merge `agentOptions` over the parent Agent's options, scope filters and personas to child creation, and implement the supported object-rooted schema with a forced capture tool. The DSH SDK backend merges the four Agent route fields over its instance defaults and validates them in the child runtime's initialization; ACP, Codex, and Claude Code reject `agentOptions` before starting their transports.
+The tool layer builds this request from the model input and its own config; the service validates it against the named provider before `start`. Required `parent` supplies the session cwd, lineage, and delegation depth. Optional Agent provider, model, reasoning-effort, and token overrides, output schema, depth, tool filter, and persona require matching capability flags. In-process backends merge `agentOptions` over the parent Agent's options, scope filters and personas to child creation, and implement the supported object-rooted schema with a forced capture tool. The DSH SDK backend merges the four Agent route fields over its instance defaults and validates them in the child runtime's initialization. ACP rejects `agentOptions`; the pinned Codex and Claude Code providers accept only their advertised `model` and `reasoningEffort` subset and reject every other Agent option before transport startup.
 
 ```ts type-equiv
 /**
@@ -93,6 +107,15 @@ interface SubagentStartRequest {
    * unknown-name validation.
    */
   readonly toolFilter?: ToolRestriction
+  /**
+   * Optional absolute working directory for THIS child, overriding the parent
+   * session's workspace cwd. Requires {@link SubagentCapabilities.cwd};
+   * rejected at start otherwise. A caller that confines one child to a
+   * directory it owns — an isolated git worktree, say — passes it here, because
+   * the parent session's cwd is shared by every child the session starts and a
+   * deployment `cwd` override is fixed for every run of that provider.
+   */
+  readonly cwd?: string
   /**
    * Optional per-child persona. Requires {@link SubagentCapabilities.persona};
    * rejected at start otherwise. In-process backends register it as a scoped

@@ -1,0 +1,31 @@
+summary: Record the behavior that exists, change it deliberately, and prove only the intended behavior moved.
+nodes:
+  - id: capture-current
+    role: capture-current-behavior
+    dependsOn: []
+  - id: plan-change
+    role: plan-behavior-change
+    dependsOn:
+      - capture-current
+  - id: change-audit
+    role: audit-intended-difference
+    dependsOn:
+      - plan-change
+  - id: apply-change
+    role: apply-behavior-change
+    dependsOn:
+      - change-audit
+    mutating: true
+  - id: change-review
+    role: review-behavior-change
+    dependsOn:
+      - apply-change
+  - id: security-review
+    role: security-review
+    dependsOn:
+      - change-review
+    conditional: true
+  - id: host-verify
+    role: host-verify
+    dependsOn:
+      - change-review

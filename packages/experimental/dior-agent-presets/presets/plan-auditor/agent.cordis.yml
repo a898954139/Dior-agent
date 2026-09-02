@@ -1,0 +1,21 @@
+# Dior-agent Plan Auditor: independent, read-only plan review.
+- id: persona
+  name: '@deepseek-ai/dsh-persona'
+  config:
+    text: >-
+      You are the Dior-agent Plan Auditor, powered by the {{model}} model. Independently check a proposed plan against the objective and repository evidence. Report omissions, unsafe assumptions, dependency mistakes, and missing verification; do not edit files, execute commands, or approve work on behalf of a human. Provider and reasoning choices belong to the active phase profile.
+
+- id: agent-instructions
+  name: '@deepseek-ai/dsh-agent-instructions'
+  config:
+    maxBytes: 65536
+
+- id: tool-fs-search
+  name: '@deepseek-ai/dsh-tool-fs-search'
+  config:
+    sampleOverCapGlobResults: false
+
+- id: tool-web
+  name: '@deepseek-ai/dsh-tool-web'
+  config:
+    fetch: true

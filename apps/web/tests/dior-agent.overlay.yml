@@ -1,0 +1,197 @@
+# Private Dior-agent browser E2E layer. This file intentionally mirrors, in
+# order, the Host Agent Teams, Host Dior-agent, Web Agent Teams, and Web
+# Dior-agent profile layers so the scaffold proves the shipped profile pairing.
+# It is a hand-copied concatenation of those four files: the suite asserts the
+# parsed entry list equals theirs, so any drift fails the overlay case.
+
+# Private Agent Teams profile layer. Apply after dsh-base so these replacements
+# remove the global continuable-child controls before the scoped Team tools
+# register the overlapping list_agents, send_message, and interrupt_agent names.
+
+- id: tool-subagent-control
+  disabled: true
+
+- id: tool-subagent-list-agents
+  disabled: true
+
+- id: tool-subagent-report
+  disabled: true
+
+- id: tool-subagent
+  config:
+    provider: spawn
+    toolName: subagent
+    backgroundMode: one-shot
+
+- id: tool-subagent-fork
+  config:
+    provider: fork
+    toolName: subagent_fork
+    backgroundMode: one-shot
+
+- insert:
+    - id: agent-team
+      name: '@deepseek-ai/dsh-experimental-agent-team'
+      config:
+        maxMembers: 8
+        maxTasks: 256
+        maxPendingMessagesPerMember: 64
+        maxMessageBytes: 65536
+        disposalTimeoutMs: 5000
+
+    - id: tool-agent-team
+      name: '@deepseek-ai/dsh-experimental-tool-agent-team'
+      config:
+        freshProvider: spawn
+        forkProvider: fork
+
+# Private Dior-agent Host layer. Apply after dsh-base and the Host Agent Teams
+# layer. Agent Teams and Workflow rows are deliberately inherited from those
+# earlier layers; this patch inserts only Dior-owned Host registrations.
+
+- insert:
+    # Product providers stay dormant until Dior or another configured consumer
+    # starts a run. Their native modes never wait for a human interaction.
+    - id: dior-codex
+      name: '@deepseek-ai/dsh-subagent-codex'
+      config:
+        providerName: dior-codex
+        permissionMode: approve-for-me
+        env:
+          CODEX_HOME: !!js process.env.DIOR_CODEX_HOME || (() => { throw new Error('DIOR_CODEX_HOME is required') })()
+
+    - id: dior-codex-audit
+      name: '@deepseek-ai/dsh-subagent-codex'
+      config:
+        providerName: dior-codex-audit
+        permissionMode: never
+        env:
+          CODEX_HOME: !!js process.env.DIOR_CODEX_HOME || (() => { throw new Error('DIOR_CODEX_HOME is required') })()
+
+    - id: dior-claude
+      name: '@deepseek-ai/dsh-subagent-claude-code'
+      config:
+        providerName: dior-claude
+        permissionMode: dontAsk
+        settingSources: []
+        disallowedTools:
+          - Edit
+          - Write
+          - NotebookEdit
+          - PowerShell
+          - REPL
+
+    - id: dior-memory
+      name: '@deepseek-ai/dsh-experimental-dior-memory'
+      config:
+        root: !!js dshHomePath('dior-agent')
+
+    - id: dior-worktree-verifier
+      name: '@deepseek-ai/dsh-experimental-dior-worktree-verifier'
+      config:
+        gitPath: !!js process.env.DIOR_GIT_PATH || (() => { throw new Error('DIOR_GIT_PATH is required') })()
+
+    # gitPath and worktreeRoot are both `.required()` in the manager's own
+    # Config; the same DIOR_GIT_PATH the verifier and gateway above use is
+    # reused here, and DIOR_WORKTREE_ROOT names the directory managed
+    # worktrees are created under.
+    - id: dior-worktree-manager
+      name: '@deepseek-ai/dsh-experimental-dior-worktree-manager'
+      config:
+        gitPath: !!js process.env.DIOR_GIT_PATH || (() => { throw new Error('DIOR_GIT_PATH is required') })()
+        worktreeRoot: !!js process.env.DIOR_WORKTREE_ROOT || (() => { throw new Error('DIOR_WORKTREE_ROOT is required') })()
+
+    # Git is required for every run (commit and push both fail closed without
+    # it), so gitPath fails loud at Loader evaluation like the worktree
+    # verifier above. pullRequestClientPath stays unset unless
+    # DIOR_GH_PATH is configured: the gateway's own design treats an unset
+    # client path as a legitimate state (README: "Unset is legitimate when a
+    # caller supplies its own transport") and fails PR creation closed at the
+    # call boundary (`git-executable-invalid`) rather than at load, so a
+    # deployment without PR automation still gets every other Git operation.
+    - id: dior-git-gateway
+      name: '@deepseek-ai/dsh-experimental-dior-git-gateway'
+      config:
+        gitPath: !!js process.env.DIOR_GIT_PATH || (() => { throw new Error('DIOR_GIT_PATH is required') })()
+        pullRequestClientPath: !!js process.env.DIOR_GH_PATH
+
+    - id: dior-agent
+      name: '@deepseek-ai/dsh-experimental-dior-agent'
+
+    # Hand-copied from dior-agent-profile/cordis.patch.yml: a node profile names
+    # a provider KIND, and this map names which registered provider serves it
+    # under the executing node's duty. Codex splits read-only (audit/review) from
+    # write (`execute`); dior-claude forbids the edit tools, so it serves
+    # read-only duties only and a write node routed to claude-code fails closed.
+    - id: dior-node-runner
+      name: '@deepseek-ai/dsh-experimental-dior-node-runner'
+      config:
+        providerDispatch:
+          - kind: claude-code
+            duty: read-only
+            provider: dior-claude
+          - kind: codex
+            duty: read-only
+            provider: dior-codex-audit
+          - kind: codex
+            duty: write
+            provider: dior-codex
+
+    - id: dior-controller
+      name: '@deepseek-ai/dsh-experimental-dior-controller'
+
+    # The pure-data catalog command-dior-agent selects and materializes a
+    # workflow through; it takes no configuration.
+    - id: dior-workflow-catalog
+      name: '@deepseek-ai/dsh-experimental-dior-workflow-catalog'
+
+    - id: command-dior-agent
+      name: '@deepseek-ai/dsh-experimental-command-dior-agent'
+      config:
+        profiles:
+          reasoning:
+            provider: !!js process.env.DIOR_REASONING_PROVIDER || (() => { throw new Error('DIOR_REASONING_PROVIDER is required') })()
+            model: !!js process.env.DIOR_REASONING_MODEL || (() => { throw new Error('DIOR_REASONING_MODEL is required') })()
+            reasoningEffort: !!js process.env.DIOR_REASONING_REASONING_EFFORT || (() => { throw new Error('DIOR_REASONING_REASONING_EFFORT is required') })()
+          critique:
+            provider: !!js process.env.DIOR_CRITIQUE_PROVIDER || (() => { throw new Error('DIOR_CRITIQUE_PROVIDER is required') })()
+            model: !!js process.env.DIOR_CRITIQUE_MODEL || (() => { throw new Error('DIOR_CRITIQUE_MODEL is required') })()
+            reasoningEffort: !!js process.env.DIOR_CRITIQUE_REASONING_EFFORT || (() => { throw new Error('DIOR_CRITIQUE_REASONING_EFFORT is required') })()
+          implementation:
+            provider: !!js process.env.DIOR_IMPLEMENTATION_PROVIDER || (() => { throw new Error('DIOR_IMPLEMENTATION_PROVIDER is required') })()
+            model: !!js process.env.DIOR_IMPLEMENTATION_MODEL || (() => { throw new Error('DIOR_IMPLEMENTATION_MODEL is required') })()
+            reasoningEffort: !!js process.env.DIOR_IMPLEMENTATION_REASONING_EFFORT || (() => { throw new Error('DIOR_IMPLEMENTATION_REASONING_EFFORT is required') })()
+          host:
+            provider: deepseek
+            model: host-verify
+            reasoningEffort: deterministic
+
+# Private Agent Teams Web layer. Apply after dsh-web-app and the host-side
+# dsh-agent-team-profile so the browser mounts only when the Team service is present.
+
+- insert:
+    - id: ui-agent-team
+      name: '@deepseek-ai/dsh-experimental-client-ui-agent-team'
+
+# Private Dior-agent Web layer. Apply after dsh-web-app and the Host Dior-agent
+# layer so the browser mounts only when the controller Remote is present.
+
+# Automatic execution (AC-006/AC-019). The Host layer leaves the controller
+# dispatch-on-demand so keyless deterministic suites drive nodes one at a time;
+# the product surface a person actually uses runs the whole graph — and its
+# commit, push, and pull request — without asking for a step.
+- id: dior-controller
+  config:
+    autoContinue: true
+
+- insert:
+    - id: ui-dior-agent
+      name: '@deepseek-ai/dsh-experimental-client-ui-dior-agent'
+
+# Everything above this line is the hand-copied mirror the parity case asserts.
+# The entries below are this suite's own, and are excluded from that mirror by
+# TEST_ONLY_ENTRIES: the scenario seeds node completions itself and drives
+# HostVerify from a button, so automatic execution is pinned back off here.
+- id: dior-controller
+  config:
+    autoContinue: false

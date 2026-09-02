@@ -1,0 +1,23 @@
+# Private Dior-agent Web layer. Apply after dsh-web-app and the Host Dior-agent
+# layer so the browser mounts only when the controller Remote is present.
+
+# Dior node execution runs same-provider DSH dynamic workflows in the Host.
+# The web base disables the host workflow engine in favour of preset-owned
+# copies, so this layer restores the singleton the Dior node runner requires;
+# preset workflow rows keep their own ids and are unaffected.
+- id: workflow-worker-thread
+  disabled: false
+
+# Automatic execution (AC-006/AC-019). The Host layer leaves the controller
+# dispatch-on-demand so keyless deterministic suites drive nodes one at a time;
+# the product surface a person actually uses runs the whole graph — and its
+# commit, push, and pull request — without asking for a step.
+- id: dior-controller
+  config:
+    autoContinue: true
+
+- insert:
+    - id: ui-dior-agent
+      name: '@deepseek-ai/dsh-experimental-client-ui-dior-agent'
+    - id: ui-dior-tasks
+      name: '@deepseek-ai/dsh-experimental-client-ui-dior-tasks'

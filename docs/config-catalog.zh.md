@@ -630,6 +630,295 @@ export interface Config {
 
 来源：[`packages/experimental/agent-team/src/types.ts:125`](../packages/experimental/agent-team/src/types.ts)
 
+<a id="deepseek-aidsh-experimental-command-dior-agent"></a>
+
+## `@deepseek-ai/dsh-experimental-command-dior-agent`
+
+需要：`commands` · `diorOrchestration` · `diorWorkflowCatalog`
+
+```ts config-catalog
+/** Optional deployment-bound profile catalog, keyed by catalog profile id. */
+export interface Config {
+  /** Profile catalog overriding the selected workflow definition's own defaults. */
+  readonly profiles?: { readonly [profileId: string]: PhaseProfile }
+}
+```
+
+依赖：[`PhaseProfile`](subsystems/dior.zh.md)
+
+来源：[`packages/experimental/command-dior-agent/src/index.ts:61`](../packages/experimental/command-dior-agent/src/index.ts)
+
+<a id="deepseek-aidsh-experimental-dior-agent"></a>
+
+## `@deepseek-ai/dsh-experimental-dior-agent`
+
+需要：`agents`
+
+```ts config-catalog
+/** Deployment bounds for Dior validation and teardown diagnostics. */
+export interface Config {
+  /** Maximum normalized objective length. */
+  readonly maxObjectiveLength?: number
+  /** Maximum normalized repository and target-branch length. */
+  readonly maxRepositoryTextLength?: number
+  /** Maximum idempotency-key length. */
+  readonly maxIdempotencyKeyLength?: number
+  /** Maximum durable/Remote failure message length. */
+  readonly maxFailureMessageLength?: number
+  /** Maximum time allowed for service-owned provisioning disposal. */
+  readonly disposalTimeoutMs?: number
+}
+```
+
+来源：[`packages/experimental/dior-agent/src/types.ts:174`](../packages/experimental/dior-agent/src/types.ts)
+
+<a id="deepseek-aidsh-experimental-dior-controller"></a>
+
+## `@deepseek-ai/dsh-experimental-dior-controller`
+
+需要：`agents`
+
+```ts config-catalog
+/** Controller deployment bounds and run budgets. */
+export interface Config {
+  /** Maximum characters retained in node summaries and candidate text. */
+  readonly maxSummaryLength?: number
+  /** Maximum characters retained in user-provided stop reason messages. */
+  readonly maxReasonMessageLength?: number
+  /** Maximum attempts allowed on one node before the run blocks as budget-exhausted. */
+  readonly maxAttemptsPerNode?: number
+  /** Maximum wall-clock milliseconds one run may consume before blocking. */
+  readonly maxWallClockMs?: number
+  /** Maximum total model tokens one run may consume before blocking. */
+  readonly maxTotalTokens?: number
+  /** Maximum characters of recalled untrusted memory copied into an objective. */
+  readonly maxMemoryContextLength?: number
+  /** Maximum output artifact references retained per completed attempt. */
+  readonly maxArtifactManifest?: number
+  /** Maximum milliseconds allowed for holder-owned shutdown. */
+  readonly disposalTimeoutMs?: number
+  /**
+   * Start ready nodes automatically after every settlement, so a created run
+   * executes to delivery without a human starting each node. Default false:
+   * step-driving surfaces and tests dispatch nodes themselves.
+   */
+  readonly autoContinue?: boolean
+  /** Git remote automatic delivery pushes the task branch to. */
+  readonly deliveryRemote?: string
+  /** Author name automatic delivery commits carry. */
+  readonly commitAuthorName?: string
+  /** Author email automatic delivery commits carry. */
+  readonly commitAuthorEmail?: string
+}
+```
+
+来源：[`packages/experimental/dior-controller/src/types.ts:363`](../packages/experimental/dior-controller/src/types.ts)
+
+<a id="deepseek-aidsh-experimental-dior-git-gateway"></a>
+
+## `@deepseek-ai/dsh-experimental-dior-git-gateway`
+
+需要：`subprocess`
+
+```ts config-catalog
+/** Deployment limits for the local git gateway. */
+export interface Config {
+  /** Maximum bytes retained from each stdout/stderr stream. */
+  readonly maxOutputBytes?: number
+  /** Default whole-operation timeout in milliseconds. */
+  readonly timeoutMs?: number
+  /** Process termination and quiescence grace in milliseconds. */
+  readonly graceMs?: number
+  /** Maximum accepted argv element count for a declared command. */
+  readonly maxCommandArgs?: number
+  /** Maximum accepted total argv byte length for a declared command. */
+  readonly maxCommandBytes?: number
+  /** Exact absolute Git executable path; PATH lookup is never used. */
+  readonly gitPath?: string
+  /** Exact absolute pull-request client path used by the default transport. */
+  readonly pullRequestClientPath?: string
+  /** Column the commit body prose is wrapped to. */
+  readonly commitBodyColumns?: number
+  /** Maximum repository-relative paths one commit may stage. */
+  readonly maxStagedPaths?: number
+  /** Deployment-tunable security-trigger pattern sets, keyed by trigger class. */
+  securityTriggers?: { [K in SecurityTriggerClass]?: SecurityTriggerPatterns }
+  /** Maximum bytes of diff text scanned for security-trigger content matches. */
+  readonly maxDiffScanBytes?: number
+}
+
+/** One security-trigger class evaluated against changed paths and diff content. */
+export type SecurityTriggerClass =
+  | 'auth'
+  | 'credentials'
+  | 'filesystem-boundary'
+  | 'external-api'
+  | 'database'
+  | 'user-input'
+  | 'cryptography'
+
+/**
+ * Deployment-tunable pattern set for one trigger class.
+ *
+ * The arrays are mutable because this type is parsed from `cordis.yml`
+ * configuration; `resolveSecurityTriggers` compiles and detaches them before
+ * anything else reads them.
+ */
+export interface SecurityTriggerPatterns {
+  /** Regular-expression sources matched against each changed repository-relative path. */
+  paths?: string[]
+  /** Regular-expression sources matched against added diff content lines. */
+  content?: string[]
+}
+```
+
+来源：[`packages/experimental/dior-git-gateway/src/types.ts:99`](../packages/experimental/dior-git-gateway/src/types.ts)
+
+<a id="deepseek-aidsh-experimental-dior-memory"></a>
+
+## `@deepseek-ai/dsh-experimental-dior-memory`
+
+需要：`agents` · `sessions` · `fs`
+
+```ts config-catalog
+/** Service configuration. `root` is the only trusted filesystem boundary. */
+export interface Config {
+  /** Absolute directory containing the fixed `MEMORY.md` and `USER.md` files. */
+  readonly root: string
+  /** Maximum bytes of the complete rendered recall message. */
+  readonly maxRecallBytes?: number
+  /** Maximum bytes in a candidate's normalized content. */
+  readonly maxCandidateBytes?: number
+  /** Maximum bytes read from a complete file before an accepted append. */
+  readonly maxWriteBytes?: number
+  /** Maximum candidate snapshots retained in one root Session. */
+  readonly maxCandidates?: number
+}
+```
+
+来源：[`packages/experimental/dior-memory/src/config.ts:28`](../packages/experimental/dior-memory/src/config.ts)
+
+<a id="deepseek-aidsh-experimental-dior-node-runner"></a>
+
+## `@deepseek-ai/dsh-experimental-dior-node-runner`
+
+需要：`agents`
+
+```ts config-catalog
+/** Service deployment bounds. */
+export interface Config {
+  /** Maximum UTF-16 code units accepted in the complete node objective. */
+  readonly maxObjectiveLength?: number
+  /** Maximum UTF-16 code units accepted in one bounded text field. */
+  readonly maxTextLength?: number
+  /** Maximum number of predecessor artifact references per node. */
+  readonly maxArtifactRefs?: number
+  /** Maximum UTF-16 code units accepted in one artifact identity. */
+  readonly maxArtifactIdLength?: number
+  /** Maximum UTF-16 code units accepted in one artifact digest. */
+  readonly maxArtifactDigestLength?: number
+  /** Maximum UTF-16 code units retained in one sanitized failure message. */
+  readonly maxFailureMessageLength?: number
+  /** Maximum UTF-8 bytes accepted from the node leader. */
+  readonly maxLeaderOutputBytes?: number
+  /** Maximum UTF-8 bytes accepted in the generated Workflow script. */
+  readonly maxWorkflowScriptBytes?: number
+  /** Maximum UTF-8 bytes accepted in serialized Workflow arguments. */
+  readonly maxWorkflowArgsBytes?: number
+  /** Maximum UTF-8 bytes accepted in the terminal Workflow result. */
+  readonly maxWorkflowResultBytes?: number
+  /** Maximum array or object entries accepted in bounded Workflow values. */
+  readonly maxWorkflowItems?: number
+  /** Maximum subagents admitted by one node Workflow. */
+  readonly maxTotalAgents?: number
+  /** Maximum milliseconds allowed for service-owned disposal. */
+  readonly disposalTimeoutMs?: number
+  /**
+   * Which registered subagent provider serves each (provider kind, node duty)
+   * pair. The profile's provider is a contract vocabulary (`claude-code`,
+   * `codex`, `deepseek`), not a registry name, and one kind needs two
+   * registrations when its read-only and write duties must run under different
+   * permissions — an audit under a read-only Codex, an implementation under a
+   * writing one. A non-empty list fails closed on a pair it omits; an empty or
+   * absent list makes the kind name the provider name.
+   */
+  readonly providerDispatch?: DiorProviderDispatchRule[]
+}
+
+/** One (provider kind, duty) pair and the registered provider serving it. */
+export interface DiorProviderDispatchRule {
+  /** Provider kind a node profile names. */
+  readonly kind: DiorContractProvider
+  /** Node-contract duty this rule serves. */
+  readonly duty: DiorNodeDuty
+  /** Registered subagent provider started for the pair. */
+  readonly provider: string
+}
+
+/** Whether a node kind may modify the worktree it runs against. */
+export type DiorNodeDuty = 'read-only' | 'write'
+```
+
+依赖：[`DiorContractProvider`](../packages/experimental/dior-contracts/src/index.ts)
+
+来源：[`packages/experimental/dior-node-runner/src/types.ts:157`](../packages/experimental/dior-node-runner/src/types.ts)
+
+<a id="deepseek-aidsh-experimental-dior-worktree-manager"></a>
+
+## `@deepseek-ai/dsh-experimental-dior-worktree-manager`
+
+需要：`subprocess`
+
+```ts config-catalog
+/** Deployment limits for the local worktree manager. */
+export interface Config {
+  /** Exact absolute Git executable path; PATH lookup is never used. */
+  readonly gitPath: string
+  /** Exact absolute directory managed worktrees are created under. */
+  readonly worktreeRoot: string
+  /** Branch name prefix for created task branches; joined with `runId`/`attemptOrdinal`. */
+  readonly branchPrefix?: string
+  /** Maximum bytes retained from each Git stdout/stderr stream. */
+  readonly maxOutputBytes?: number
+  /** Maximum changed paths parsed from one Git status response. */
+  readonly maxStatusPaths?: number
+  /** Whole-operation timeout in milliseconds. */
+  readonly timeoutMs?: number
+  /** Process termination and quiescence grace in milliseconds. */
+  readonly graceMs?: number
+}
+```
+
+来源：[`packages/experimental/dior-worktree-manager/src/types.ts:145`](../packages/experimental/dior-worktree-manager/src/types.ts)
+
+<a id="deepseek-aidsh-experimental-dior-worktree-verifier"></a>
+
+## `@deepseek-ai/dsh-experimental-dior-worktree-verifier`
+
+需要：`subprocess`
+
+```ts config-catalog
+/** Deployment limits for the local Host verifier. */
+export interface Config {
+  /** Exact absolute Git executable path; PATH lookup is never used. */
+  readonly gitPath: string
+  /** Maximum artifact manifest entries accepted in one request. */
+  readonly maxArtifacts?: number
+  /** Maximum bytes read from one artifact. */
+  readonly maxArtifactBytes?: number
+  /** Maximum bytes retained from each Git stdout/stderr stream. */
+  readonly maxOutputBytes?: number
+  /** Maximum changed paths parsed from one Git status response. */
+  readonly maxStatusPaths?: number
+  /** Whole verification timeout in milliseconds. */
+  readonly timeoutMs?: number
+  /** Process termination and quiescence grace in milliseconds. */
+  readonly graceMs?: number
+}
+```
+
+来源：[`packages/experimental/dior-worktree-verifier/src/types.ts:177`](../packages/experimental/dior-worktree-verifier/src/types.ts)
+
 <a id="deepseek-aidsh-experimental-inspector"></a>
 
 ## `@deepseek-ai/dsh-experimental-inspector`
@@ -2376,12 +2665,18 @@ export type PermissionPolicy = 'allow' | 'reject'
 需要：`subagents` · `subprocess`
 
 ```ts config-catalog
-/** Deployment-owned model, permission, environment, and process-release settings. */
+/** Deployment-owned model, reasoning effort, permission, environment, and process-release settings. */
 export interface Config {
   /** Provider name on `ctx.subagents` (default `claude-code`). */
   providerName?: string
   /** Native Claude model fixed for this instance; omitted to inherit Claude settings. */
   model?: string
+  /** Native Claude reasoning effort fixed for this instance; omitted to inherit Claude settings. */
+  reasoningEffort?: ClaudeCodeEffortLevel
+  /** Native settings tiers loaded by Claude Code; omitted to preserve its default lookup. */
+  settingSources?: SettingSource[]
+  /** Additional native Claude tools denied for every run from this provider. */
+  disallowedTools?: string[]
   /**
    * Explicit environment entries layered over the subprocess seam's
    * credential-scrubbed parent environment.
@@ -2398,11 +2693,14 @@ export interface Config {
   disposeGraceMs?: number
 }
 
+/** Native Claude reasoning effort accepted by this provider. */
+export type ClaudeCodeEffortLevel = typeof CLAUDE_CODE_EFFORT_LEVELS[number]
+
 /** Profile-selectable non-interactive Claude Code permission mode. */
 export type ClaudeCodePermissionMode = typeof CLAUDE_CODE_PERMISSION_MODES[number]
 ```
 
-来源：[`packages/subagent/subagent-claude-code/src/index.ts:38`](../packages/subagent/subagent-claude-code/src/index.ts)
+来源：[`packages/subagent/subagent-claude-code/src/index.ts:52`](../packages/subagent/subagent-claude-code/src/index.ts)
 
 <a id="deepseek-aidsh-subagent-codex"></a>
 
@@ -2411,12 +2709,14 @@ export type ClaudeCodePermissionMode = typeof CLAUDE_CODE_PERMISSION_MODES[numbe
 需要：`subagents` · `subprocess`
 
 ```ts config-catalog
-/** Deployment-owned model, permission, environment, and process-release settings. */
+/** Deployment-owned model, reasoning effort, permission, environment, and process-release settings. */
 export interface Config {
   /** Provider name on `ctx.subagents` (default `codex`). */
   providerName?: string
   /** Native Codex model fixed for this instance; omitted to inherit Codex settings. */
   model?: string
+  /** Native Codex reasoning effort fixed for this instance; omitted to inherit Codex settings. */
+  reasoningEffort?: ReasoningEffortId
   /**
    * Explicit environment entries layered over the subprocess seam's
    * credential-scrubbed parent environment.
@@ -2435,7 +2735,9 @@ export type CodexPermissionMode =
   | 'dangerously-bypass-approvals-and-sandbox'
 ```
 
-来源：[`packages/subagent/subagent-codex/src/index.ts:36`](../packages/subagent/subagent-codex/src/index.ts)
+依赖：[`ReasoningEffortId`](../packages/llm/llm/src/index.ts)
+
+来源：[`packages/subagent/subagent-codex/src/index.ts:38`](../packages/subagent/subagent-codex/src/index.ts)
 
 <a id="deepseek-aidsh-subagent-dsh-sdk"></a>
 
@@ -3008,7 +3310,7 @@ export interface Config {
 
 依赖：[`AgentOptions`](subsystems/core.zh.md)
 
-来源：[`packages/subagent/tool-subagent/src/index.ts:48`](../packages/subagent/tool-subagent/src/index.ts)
+来源：[`packages/subagent/tool-subagent/src/index.ts:54`](../packages/subagent/tool-subagent/src/index.ts)
 
 <a id="deepseek-aidsh-tool-subagent-report"></a>
 
@@ -3455,6 +3757,9 @@ export interface Config {
 - `@deepseek-ai/dsh-cordis-client-runner`（[`packages/extensions/cordis-client-runner/src/index.ts`](../packages/extensions/cordis-client-runner/src/index.ts)）
 - `@deepseek-ai/dsh-deepseek-llm-api-extensions`（[`packages/llm/deepseek-llm-api-extensions/src/index.ts`](../packages/llm/deepseek-llm-api-extensions/src/index.ts)）
 - `@deepseek-ai/dsh-experimental-client-ui-agent-team`（[`packages/experimental/client-ui-agent-team/src/index.ts`](../packages/experimental/client-ui-agent-team/src/index.ts)）
+- `@deepseek-ai/dsh-experimental-client-ui-dior-agent`（[`packages/experimental/client-ui-dior-agent/src/index.ts`](../packages/experimental/client-ui-dior-agent/src/index.ts)）
+- `@deepseek-ai/dsh-experimental-client-ui-dior-tasks`（[`packages/experimental/client-ui-dior-tasks/src/index.ts`](../packages/experimental/client-ui-dior-tasks/src/index.ts)）
+- `@deepseek-ai/dsh-experimental-dior-workflow-catalog`（[`packages/experimental/dior-workflow-catalog/src/index.ts`](../packages/experimental/dior-workflow-catalog/src/index.ts)）
 - `@deepseek-ai/dsh-fs-e2b` — 需要 `e2b`（[`packages/e2b/fs-e2b/src/index.ts`](../packages/e2b/fs-e2b/src/index.ts)）
 - `@deepseek-ai/dsh-fs-observation-policy`（[`packages/fs/fs-observation-policy/src/index.ts`](../packages/fs/fs-observation-policy/src/index.ts)）
 - `@deepseek-ai/dsh-goal-round-driver` — 需要 `agents` · `goals` · `sessions`（[`packages/goal/goal-round-driver/src/index.ts`](../packages/goal/goal-round-driver/src/index.ts)）
@@ -3520,6 +3825,10 @@ export interface Config {
 - `@deepseek-ai/dsh-code-runtime-python`（[`packages/code-runtime/code-runtime-python/src/index.ts`](../packages/code-runtime/code-runtime-python/src/index.ts)）
 - `@deepseek-ai/dsh-experimental-agent-team-profile`（[`packages/experimental/agent-team-profile/src/index.ts`](../packages/experimental/agent-team-profile/src/index.ts)）
 - `@deepseek-ai/dsh-experimental-agent-team-web-profile`（[`packages/experimental/agent-team-web-profile/src/index.ts`](../packages/experimental/agent-team-web-profile/src/index.ts)）
+- `@deepseek-ai/dsh-experimental-dior-agent-presets`（[`packages/experimental/dior-agent-presets/src/index.ts`](../packages/experimental/dior-agent-presets/src/index.ts)）
+- `@deepseek-ai/dsh-experimental-dior-agent-profile`（[`packages/experimental/dior-agent-profile/src/index.ts`](../packages/experimental/dior-agent-profile/src/index.ts)）
+- `@deepseek-ai/dsh-experimental-dior-agent-web-profile`（[`packages/experimental/dior-agent-web-profile/src/index.ts`](../packages/experimental/dior-agent-web-profile/src/index.ts)）
+- `@deepseek-ai/dsh-experimental-dior-contracts`（[`packages/experimental/dior-contracts/src/index.ts`](../packages/experimental/dior-contracts/src/index.ts)）
 - `@deepseek-ai/dsh-experimental-webworker-packer`（[`packages/experimental/webworker-packer/src/index.ts`](../packages/experimental/webworker-packer/src/index.ts)）
 - `@deepseek-ai/dsh-experimental-webworker-runtime`（[`packages/experimental/webworker-runtime/src/index.ts`](../packages/experimental/webworker-runtime/src/index.ts)）
 - `@deepseek-ai/dsh-home-paths`（[`packages/util/home-paths/src/index.ts`](../packages/util/home-paths/src/index.ts)）

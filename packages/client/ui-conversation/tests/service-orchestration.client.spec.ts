@@ -10,6 +10,7 @@ import type { QueuedMessage } from '@deepseek-ai/dsh-api-session-controller/clie
 import { ComposerBlockRegistry } from '../src/client/input/blocks.ts'
 import { InputHub } from '../src/client/input/hub.ts'
 import { ConversationController, UnsupportedImageMediaTypeError } from '../src/client/service.ts'
+import { createConversationStore } from '../src/client/stores.ts'
 import { zh } from '../src/client/locales.ts'
 
 async function bench() {
@@ -25,15 +26,27 @@ async function bench() {
   // config.input is required (the apply shares its hub with the inject
   // factories); the bench passes its own instance explicitly.
   const hub = new InputHub(runtime.ctx, makeTranslate(zh, {}))
+  const conversationStore = createConversationStore()
   const fiber = runtime.ctx.plugin(ConversationController, {
     input: hub,
     blocks: new ComposerBlockRegistry(),
+    conversationStore,
+    slots: runtime.slots,
   })
   await fiber.await()
+  // selectView's resolveStoreInstance requires the handle already registered
+  // through a live `store:` slot declaration (the same precondition a real
+  // ConversationSession mount satisfies) — a minimal stand-in slot here, the
+  // same conversationStore instance apply.ts's real registration would share.
+  await runtime.declare({ 'conversation.session': { kind: 'single', scope: 'session' } })
+  runtime.slots.register(
+    { name: 'conversation.session', store: conversationStore } as never,
+    (() => null) as never,
+  )
   const root = runtime.ctx.get('conversation') as ConversationController
   const scoped = runtime.sessions.scope('s1')!.get('conversation') as ConversationController
   const shell = hub.shellFor(runtime.sessions.binding('s1')!)
-  return { runtime, fiber, root, scoped, hub, shell, prompt, updateQueue, cancel, loadOlder }
+  return { runtime, fiber, root, scoped, hub, shell, conversationStore, prompt, updateQueue, cancel, loadOlder }
 }
 
 describe('ConversationController', () => {
@@ -47,6 +60,27 @@ describe('ConversationController', () => {
     expect(b.updateQueue).toHaveBeenCalledWith('item-1', { kind: 'remove' })
     expect(b.cancel).toHaveBeenCalledOnce()
     expect(b.loadOlder).toHaveBeenCalledOnce()
+    await b.runtime.dispose()
+  })
+
+  it('selectView writes the exact live instance a mounted store: slot would read (Item 2)', async () => {
+    const b = await bench()
+    b.runtime.renderSlot('conversation.session', {})
+    // storeOf resolves through the real SlotRegistry cache — the same one
+    // resolveStoreInstance (selectView's own path) reads and writes.
+    const live = b.runtime.storeOf('conversation.session', 's1')
+    expect(live.getSnapshot()).toMatchObject({ view: null })
+    b.scoped.selectView('dior-agent')
+    expect(live.getSnapshot()).toMatchObject({ view: 'dior-agent' })
+    // Re-resolving the same (handle, scope key) pair returns the identical
+    // cached instance, not a fresh disconnected one.
+    expect(b.runtime.storeOf('conversation.session', 's1')).toBe(live)
+    await b.runtime.dispose()
+  })
+
+  it('selectView fails loudly from the root scope', async () => {
+    const b = await bench()
+    expect(() => { b.root.selectView('dior-agent') }).toThrow(/requires a session scope/)
     await b.runtime.dispose()
   })
 
@@ -144,9 +178,13 @@ describe('ConversationController', () => {
     await b.runtime.dispose()
     // No Client Sessions service at all: a bare context lacks the assembled controller.
     const bare = new Context()
+    // selectView (the only method needing a real SlotRegistry) is never
+    // called on this orphan instance — a minimal double stands in.
     await bare.plugin(ConversationController, {
       input: new InputHub(bare, makeTranslate(zh, {})),
       blocks: new ComposerBlockRegistry(),
+      conversationStore: createConversationStore(),
+      slots: {} as never,
     }).await()
     const orphan = bare.get('conversation') as ConversationController
     await expect(orphan.send('x')).rejects.toThrow(/sessions service unavailable/)

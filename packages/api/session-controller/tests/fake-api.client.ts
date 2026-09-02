@@ -133,6 +133,9 @@ export class FakeApiClient {
   onSearch: (payload: unknown) => Promise<RpcResponse<{ items: SessionSearchItem[]; hasMore: boolean }>> =
     () => Promise.resolve(ok({ items: [], hasMore: false }))
   onCreate: (payload: unknown) => Promise<RpcResponse<{ sessionId: SessionId }>> = () => Promise.resolve(ok({ sessionId: 'fk-new' as SessionId }))
+  /** Command execution outcome; `undefined` value means no command matched the line. */
+  onCommand: () => Promise<{ ok: true; value: object | undefined }> =
+    () => Promise.resolve({ ok: true, value: undefined })
   onSelectModel: (payload: SessionSelectModelRequest) => Promise<RpcResponse<SessionSelectModelValue>> =
     payload => Promise.resolve(ok({
       selected: {
@@ -206,7 +209,7 @@ export class FakeApiClient {
         new RemoteStream(AVAILABLE_STREAM_CONNECTION, options)
       ),
       commands: {
-        execute: () => Promise.resolve({ ok: true, value: undefined }),
+        execute: () => this.onCommand(),
       },
       session: {
         canOpenWorkspacePath: () => Promise.resolve(remoteOk(true)),

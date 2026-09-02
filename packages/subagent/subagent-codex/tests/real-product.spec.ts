@@ -191,9 +191,11 @@ function expectedProcessExitDiagnostic(outcome: SubprocessOutcome): string {
 }
 
 interface JsonSchemaNode {
+  readonly anyOf?: JsonSchemaNode[]
   readonly properties?: Record<string, JsonSchemaNode>
   readonly required?: string[]
   readonly type?: string | string[]
+  readonly $ref?: string
 }
 
 function responseInputTexts(body: Record<string, unknown>): string[] {
@@ -239,12 +241,19 @@ describe('real @openai/codex 0.149.1 product', () => {
     )) as {
       definitions: {
         ThreadStartParams: JsonSchemaNode
+        TurnStartParams: JsonSchemaNode
       }
     }
     expect(schema.definitions.ThreadStartParams.properties?.model).toEqual({
       type: ['string', 'null'],
     })
     expect(schema.definitions.ThreadStartParams.required).toBeUndefined()
+    expect(schema.definitions.TurnStartParams.properties?.effort?.anyOf)
+      .toEqual(expect.arrayContaining([
+        { $ref: '#/definitions/ReasoningEffort' },
+        { type: 'null' },
+      ]))
+    expect(schema.definitions.TurnStartParams.required).toEqual(['input', 'threadId'])
 
     const run = await harness.ctx.subagents.start('codex', {
       prompt: [{ type: 'text', text: task }],

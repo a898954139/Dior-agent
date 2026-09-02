@@ -24,8 +24,12 @@ function fakeParent(id = 'parent-1'): Agent {
   return { id: SessionId(id) } as unknown as Agent
 }
 
-const ALL_CAPS: SubagentCapabilities = { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: true }
-const NO_CAPS: SubagentCapabilities = { agentOptions: false, outputSchema: false, depthLimit: false, toolFilter: false, persona: false }
+const ALL_CAPS: SubagentCapabilities = {
+  agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: true, cwd: false,
+}
+const NO_CAPS: SubagentCapabilities = {
+  agentOptions: false, outputSchema: false, depthLimit: false, toolFilter: false, persona: false, cwd: false,
+}
 
 function baseRequest(overrides: Partial<SubagentStartRequest> = {}): SubagentStartRequest {
   return {
@@ -174,6 +178,67 @@ describe('SubagentRuntime', () => {
     await expect(subagents.start('weak', baseRequest(override)))
       .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' })
     expect(provider.startCount).toBe(0)
+  })
+
+  it('validates narrow agent option metadata before provider startup', async () => {
+    const { subagents } = await service()
+    const provider = new StubProvider('narrow', {
+      ...ALL_CAPS,
+      supportedAgentOptions: Object.freeze(['model'] as const),
+    })
+    subagents.registerProvider(provider)
+
+    const accepted = await subagents.start('narrow', baseRequest({
+      agentOptions: { model: 'child-model' },
+    }))
+    expect(provider.startCount).toBe(1)
+    expect(provider.lastRequest?.agentOptions).toEqual({ model: 'child-model' })
+    await accepted.dispose()
+
+    await expect(subagents.start('narrow', baseRequest({
+      agentOptions: { reasoningEffort: ReasoningEffortId('high') },
+    }))).rejects.toThrow('agentOptions.reasoningEffort')
+    await expect(subagents.start('narrow', baseRequest({
+      agentOptions: { unknown: true } as never,
+    }))).rejects.toThrow('agentOptions.unknown')
+    expect(provider.startCount).toBe(1)
+  })
+
+  it('keeps all Agent options for providers without narrow metadata', async () => {
+    const { subagents } = await service()
+    const provider = new StubProvider('legacy')
+    subagents.registerProvider(provider)
+    const options = {
+      provider: 'child-provider',
+      model: 'child-model',
+      reasoningEffort: ReasoningEffortId('high'),
+      maxTokens: 123,
+    }
+    const run = await subagents.start('legacy', baseRequest({ agentOptions: options }))
+    expect(provider.lastRequest?.agentOptions).toEqual(options)
+    await run.dispose()
+  })
+
+  it('honors pre-abort before request capability validation while preserving no-provider lookup', async () => {
+    const { subagents } = await service()
+    const provider = new StubProvider('narrow', {
+      ...ALL_CAPS,
+      supportedAgentOptions: ['model'],
+    })
+    subagents.registerProvider(provider)
+    const controller = new AbortController()
+    controller.abort()
+
+    await expect(subagents.start('narrow', baseRequest({
+      signal: controller.signal,
+      agentOptions: { reasoningEffort: ReasoningEffortId('high') },
+    }))).rejects.toMatchObject({ name: 'AbortError' })
+    expect(provider.startCount).toBe(0)
+
+    await expect(subagents.start('missing', baseRequest({
+      signal: controller.signal,
+      agentOptions: { model: 'child-model' },
+    }))).rejects.toMatchObject({ code: 'NO_PROVIDER' })
   })
 
   it('validates depth and schema semantics before provider startup', async () => {

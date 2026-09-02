@@ -11,7 +11,8 @@
     "sandbox-exec",
     "tar",
     "taskkill",
-    "where.exe"
+    "where.exe",
+    "which"
   ],
   "ignoreWorkspaces": [
     "vendor/*",
@@ -718,16 +719,6 @@
         "tests/**/*.ts"
       ]
     },
-    "packages/test-support/loader-smoke": {
-      "entry": [
-        "tests/**/*.spec.ts",
-        "tests/fixtures/*.ts"
-      ],
-      "project": [
-        "src/**/*.ts",
-        "tests/**/*.ts"
-      ]
-    },
     "packages/experimental/agent-team-profile": {
       "ignoreDependencies": [
         "@deepseek-ai/dsh-experimental-agent-team",
@@ -768,6 +759,74 @@
     "packages/experimental/agent-team-web-profile": {
       "ignoreDependencies": [
         "@deepseek-ai/dsh-experimental-client-ui-agent-team"
+      ]
+    },
+    "packages/experimental/dior-agent-profile": {
+      "ignoreDependencies": [
+        "@deepseek-ai/dsh-subagent-codex",
+        "@deepseek-ai/dsh-subagent-claude-code",
+        "@deepseek-ai/dsh-experimental-dior-memory",
+        "@deepseek-ai/dsh-experimental-dior-worktree-verifier",
+        "@deepseek-ai/dsh-experimental-dior-agent-presets",
+        "@deepseek-ai/dsh-experimental-dior-node-runner",
+        "@deepseek-ai/dsh-experimental-dior-controller",
+        "@deepseek-ai/dsh-experimental-dior-worktree-manager",
+        "@deepseek-ai/dsh-experimental-dior-git-gateway"
+      ]
+    },
+    "packages/experimental/dior-agent-presets": {
+      "ignoreDependencies": [
+        "@deepseek-ai/dsh-agent-instructions",
+        "@deepseek-ai/dsh-persona",
+        "@deepseek-ai/dsh-plan-mode",
+        "@deepseek-ai/dsh-skill-filesystem",
+        "@deepseek-ai/dsh-tool-bash",
+        "@deepseek-ai/dsh-tool-fs",
+        "@deepseek-ai/dsh-tool-fs-search",
+        "@deepseek-ai/dsh-tool-pwsh",
+        "@deepseek-ai/dsh-tool-skill",
+        "@deepseek-ai/dsh-tool-todo",
+        "@deepseek-ai/dsh-tool-web"
+      ]
+    },
+    "packages/experimental/dior-agent-web-profile": {
+      "ignoreDependencies": [
+        "@deepseek-ai/dsh-experimental-client-ui-dior-agent",
+        "@deepseek-ai/dsh-experimental-client-ui-dior-tasks"
+      ]
+    },
+    "packages/experimental/dior-contracts": {
+      "entry": [
+        "tests/**/*.spec.ts"
+      ]
+    },
+    "packages/experimental/dior-git-gateway": {
+      "entry": [
+        "tests/**/*.spec.ts"
+      ]
+    },
+    "packages/experimental/dior-workflow-catalog": {
+      "entry": [
+        "tests/**/*.spec.ts"
+      ]
+    },
+    "packages/experimental/dior-worktree-manager": {
+      "entry": [
+        "tests/**/*.spec.ts"
+      ]
+    },
+    "packages/experimental/dior-controller": {
+      "entry": [
+        "tests/**/*.spec.ts",
+        "tests/**/*.e2e.ts"
+      ],
+      "ignoreDependencies": [
+        "zod"
+      ]
+    },
+    "packages/experimental/dior-node-runner": {
+      "ignoreDependencies": [
+        "zod"
       ]
     },
     "packages/bundle/web-app": {

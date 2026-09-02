@@ -31,6 +31,8 @@ The `workflow` tool runs a model-authored orchestration script that fans work ou
 
 The model submits three parameters: `meta` (required identity data: `name`, `description`, and optional `whenToUse` and `phases`), `script` (required plain JavaScript body — no `export const meta` statement; the tool description carries the complete authoring contract), and `args` (optional JSON object exposed to the script as the `args` global; wrap a bare list in a field so the wire schema stays honest).
 
+Inside `script`, `agent(prompt, opts?)` supports exactly `{ provider?, model?, reasoningEffort?, schema?, label?, phase? }`. When present, `reasoningEffort` must be a non-empty adapter-owned string and requires the selected provider's `agentOptions` capability; it is forwarded with the provider/model selection. Unknown options such as `effort`, `isolation`, and `agentType` are rejected.
+
 Success returns the canonical envelope `{ runId, agentsStarted, result }`, rendered to the model as `workflow "<name>" completed (<count> agent<optional-s>).` followed by `Return value:` and the pretty-printed JSON. A workflow that cannot start — a script parse or meta validation failure — returns an error the model can correct from. Cancellation and execution failures return `Error: workflow run was cancelled` or `Error: workflow run failed: <error>`; partial output is never reported as success.
 
 ### What to expect during a run

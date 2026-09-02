@@ -16,6 +16,7 @@ import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import type {
   ISessions, PendingSubmissionRetirement, SessionFace,
 } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import type { ComposerAttachment } from './contract/slots.ts'
@@ -25,6 +26,10 @@ import type {
   DraftAttachmentId, SessionInputResolver, SubmitImageAttachment, SubmitOutcome,
 } from './contract/input.ts'
 import type { InputSubmitMode } from './contract/composer-submission.ts'
+import type { createConversationStore } from './stores.ts'
+
+/** The live engine instance `createConversationStore()`'s handle produces. */
+type ConversationInstance = ReturnType<ReturnType<typeof createConversationStore>['create']>
 
 /**
  * The outward conversation face (`ctx.conversation`): the scope-addressed
@@ -62,6 +67,15 @@ export interface IConversation {
    * @returns completion of the page pull.
    */
   loadOlder(): Promise<void>
+  /**
+   * Select one `conversation.view` entry as the scoped session's active tab.
+   * Writes the exact same live store instance a mounted `ConversationSession`
+   * reads (resolved through the Slot registry's session-scope store cache,
+   * not an independent instance), so an already-open, already-rendered
+   * session's tablist updates immediately — no reopen required.
+   * @param view - the `conversation.view` slot entry id to select.
+   */
+  selectView(view: string): void
 }
 
 /** Create one browser-only draft descriptor; only its id enters input state. */
@@ -150,18 +164,27 @@ export class ConversationController extends Service implements IConversation {
   /** The per-session composer-block registry. */
   readonly blocks: ComposerBlocks
   private readonly draftAttachments = new Map<DraftAttachmentId, ComposerAttachment>()
+  private readonly conversationStore: ReturnType<typeof createConversationStore>
+  private readonly slots: SlotRegistry
 
   /**
    * @param ctx - owning root context (the plugin apply context; the service
    * registers itself and follows that fiber's lifetime).
-   * @param config - carries the SessionInputResolver and composer-block registry
-   * constructed by the plugin apply (the same instances the slot inject
-   * factories close over).
+   * @param config - carries the SessionInputResolver, composer-block registry,
+   * Conversation store handle, and Slot registry constructed by the plugin
+   * apply (the same instances the slot inject factories close over).
    */
-  constructor(ctx: Context, config: { input: SessionInputResolver; blocks: ComposerBlocks }) {
+  constructor(ctx: Context, config: {
+    input: SessionInputResolver
+    blocks: ComposerBlocks
+    conversationStore: ReturnType<typeof createConversationStore>
+    slots: SlotRegistry
+  }) {
     super(ctx, 'conversation')
     this.input = config.input
     this.blocks = config.blocks
+    this.conversationStore = config.conversationStore
+    this.slots = config.slots
     ctx.effect(() => () => {
       for (const attachment of this.draftAttachments.values()) {
         revokePreview(attachment.previewUrl)
@@ -331,6 +354,20 @@ export class ConversationController extends Service implements IConversation {
   /** Pull one older history page for the scoped Session. */
   async loadOlder(): Promise<void> {
     await this.scopedSession('loadOlder').loadOlder()
+  }
+
+  /** Select one `conversation.view` entry as the scoped session's active tab; see {@link IConversation.selectView}. */
+  selectView(view: string): void {
+    const id = this.scopeId('selectView')
+    const binding = this.requireSessions().binding(id)
+    if (binding === undefined) throw new Error(`conversation.selectView: session "${id}" resolved no binding`)
+    // Not conversationStore.create(id): that mints an independent instance
+    // never seen by the mounted ConversationSession — resolveStoreInstance
+    // returns the exact same cached instance a live `store:` slot reads, so
+    // an already-mounted tab observes this write.
+    const instance = this.slots.resolveStoreInstance(this.conversationStore, { key: id, ctx: binding.ctx }) as
+      ConversationInstance
+    instance.actions.setView(view)
   }
 
   /** Resolve the caller scope's session face or throw on root contexts. */

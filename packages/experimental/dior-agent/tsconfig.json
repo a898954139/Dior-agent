@@ -1,0 +1,24 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "lib/types"
+  },
+  "include": ["src"],
+  "references": [
+    { "path": "../../../vendor/cosmokit" },
+    { "path": "../../../vendor/schemastery" },
+    { "path": "../../../vendor/cordis" },
+    { "path": "../../util/brand" },
+    { "path": "../../llm/llm" },
+    { "path": "../../core/session" },
+    { "path": "../../core/agent" },
+    { "path": "../../api/session-controller/tsconfig.host.json" },
+    { "path": "../../goal/goal" },
+    { "path": "../../experimental/agent-team" },
+    { "path": "../../experimental/dior-contracts" },
+    { "path": "../../typert/protocol" },
+    { "path": "../../session/session-projection" },
+    { "path": "../../runtime-diagnostics/invariants" }
+  ]
+}

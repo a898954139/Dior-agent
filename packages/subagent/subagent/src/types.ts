@@ -28,6 +28,13 @@ export function SubagentRunId(id: string): SubagentRunId {
   return id as SubagentRunId
 }
 
+/** One key from the shared {@link AgentOptions} route surface. */
+export type SubagentAgentOptionKey =
+  | 'provider'
+  | 'model'
+  | 'reasoningEffort'
+  | 'maxTokens'
+
 /**
  * Observe-only identifying detail for a published subagent run, carried by
  * `subagent/start`. One-shot runs and continuable Activation epochs share this
@@ -85,10 +92,24 @@ export interface SubagentRunEndInfo {
  */
 export interface SubagentCapabilities {
   readonly agentOptions: boolean
+  /**
+   * Optional exact subset of {@link AgentOptions} keys accepted by this
+   * provider. Omission preserves the historical meaning that an
+   * `agentOptions: true` provider accepts the full shared surface.
+   */
+  readonly supportedAgentOptions?: readonly SubagentAgentOptionKey[]
   readonly outputSchema: boolean
   readonly depthLimit: boolean
   readonly toolFilter: boolean
   readonly persona: boolean
+  /**
+   * Whether the provider honours a per-request working directory. Only a
+   * provider that already resolves a cwd for the child it launches can, so an
+   * in-process provider — whose child shares the host process working
+   * directory — leaves this false and rejects the option rather than accepting
+   * and ignoring it.
+   */
+  readonly cwd: boolean
 }
 
 /**
@@ -146,6 +167,15 @@ export interface SubagentStartRequest {
    * unknown-name validation.
    */
   readonly toolFilter?: ToolRestriction
+  /**
+   * Optional absolute working directory for THIS child, overriding the parent
+   * session's workspace cwd. Requires {@link SubagentCapabilities.cwd};
+   * rejected at start otherwise. A caller that confines one child to a
+   * directory it owns — an isolated git worktree, say — passes it here, because
+   * the parent session's cwd is shared by every child the session starts and a
+   * deployment `cwd` override is fixed for every run of that provider.
+   */
+  readonly cwd?: string
   /**
    * Optional per-child persona. Requires {@link SubagentCapabilities.persona};
    * rejected at start otherwise. In-process backends register it as a scoped

@@ -1,0 +1,46 @@
+summary: Build a minimum product from a specification along parallel branches, then integrate and verify the whole.
+nodes:
+  - id: scope
+    role: scope-mvp
+    dependsOn: []
+  - id: scope-audit
+    role: audit-scope
+    dependsOn:
+      - scope
+  - id: build-core
+    role: build-core
+    dependsOn:
+      - scope-audit
+    mutating: true
+  - id: build-surface
+    role: build-surface
+    dependsOn:
+      - scope-audit
+    mutating: true
+  - id: core-review
+    role: review-core
+    dependsOn:
+      - build-core
+  - id: surface-review
+    role: review-surface
+    dependsOn:
+      - build-surface
+  - id: integrate
+    role: integrate-branches
+    dependsOn:
+      - core-review
+      - surface-review
+    mutating: true
+  - id: integration-review
+    role: review-integration
+    dependsOn:
+      - integrate
+  - id: security-review
+    role: security-review
+    dependsOn:
+      - integration-review
+    conditional: true
+  - id: host-verify
+    role: host-verify
+    dependsOn:
+      - integration-review

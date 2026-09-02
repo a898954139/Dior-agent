@@ -1,0 +1,571 @@
+/** Durable, holder-owned execution of one Dior-agent graph node. */
+
+import { randomUUID } from 'node:crypto'
+import { Context } from '@deepseek-ai/cordis'
+import z from '@deepseek-ai/schemastery'
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { SessionStore } from '@deepseek-ai/dsh-session'
+import type { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
+import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import type SubagentRuntime from '@deepseek-ai/dsh-subagent'
+import type { SubagentRun } from '@deepseek-ai/dsh-subagent'
+import { DiorNodeRunError } from './error.ts'
+import {
+  applyDiorNodeRunProjection,
+  foldDiorNodeRuns,
+} from './fold.ts'
+import { NODE_CONTRACTS, VERDICT_NODE_KINDS } from './contracts.ts'
+import {
+  DEFAULT_LIMITS,
+  failureFor,
+  leaderText,
+  nodeValue,
+  resolveDispatchProvider,
+  resolveProviderDispatch,
+  resolveRequest,
+} from './validation.ts'
+import { digestJson, digestText } from './json.ts'
+import type { ResolvedConfig, ResolvedNodeRunRequest } from './validation.ts'
+import type {
+  Config,
+  DiorProviderDispatchRule,
+  DiorNodeRunChange,
+  DiorNodeRunHandle,
+  DiorNodeRunProjection,
+  DiorNodeRunRemoteResult,
+  DiorNodeRunRequest,
+  DiorNodeRunResult,
+  DiorNodeRunSnapshot,
+} from './types.ts'
+import { DiorNodeAttemptId, DiorNodeRunId } from './runtime.ts'
+
+// Type-only imports install the Host service declarations without importing optional runtime packages.
+import type {} from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-session-projection'
+import type {} from '@deepseek-ai/dsh-subagent'
+
+export type * from './types.ts'
+export { DiorNodeAttemptId, DiorNodeRunId } from './runtime.ts'
+export { DiorNodeRunError } from './error.ts'
+export {
+  applyDiorNodeRunEvent,
+  applyDiorNodeRunProjection,
+  decodeDiorNodeRunChange,
+  emptyDiorNodeRunFoldState,
+  foldDiorNodeRuns,
+  isDiorNodeRunEvent,
+} from './fold.ts'
+export { NODE_CONTRACTS, VERDICT_NODE_KINDS, isMutatingKind, nodeKinds } from './contracts.ts'
+export type { DiorNodeContract, DiorNodeDuty } from './contracts.ts'
+export {
+  leaderText,
+  nodeValue,
+  resolveBounds,
+  resolveConfig,
+  resolveDispatchProvider,
+  resolveProfile,
+  resolveProviderDispatch,
+  resolveRequest,
+  resolveWorktreePath,
+} from './validation.ts'
+export { digestJson, digestText } from './json.ts'
+export type {
+  ResolvedConfig,
+  ResolvedNodeRunRequest,
+  ResolvedProviderDispatch,
+  ResolvedProviderDispatchEntry,
+} from './validation.ts'
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    diorNodeRunner: DiorNodeRunnerService
+  }
+}
+
+/** Active run implementation; only this holder can cancel or dispose its children. */
+interface ActiveNodeRun extends DiorNodeRunHandle {
+  readonly initial: DiorNodeRunSnapshot
+  readonly request: ResolvedNodeRunRequest
+  readonly agent: Agent
+  readonly controller: AbortController
+  leader: SubagentRun | undefined
+  disposeLeader(): Promise<void>
+  launched: boolean
+  setupFailure?: DiorNodeRunResult
+  settle(value: DiorNodeRunResult): void
+}
+
+/** The stable fixed task identity is carried by the request, not mutated by this service. */
+function initialSnapshot(agent: Agent, request: ResolvedNodeRunRequest): DiorNodeRunSnapshot {
+  const runId = DiorNodeRunId(`dior-node-run-${randomUUID()}`)
+  /* v8 ignore next -- resolveRequest always supplies a non-empty attempt id. */
+  const attemptId = request.attemptId || DiorNodeAttemptId(`attempt-${randomUUID()}`)
+  return {
+    id: runId,
+    revision: 1,
+    rootSessionId: agent.id,
+    nodeId: request.nodeId,
+    kind: request.kind,
+    taskId: request.taskId as DiorNodeRunSnapshot['taskId'],
+    attemptId,
+    profile: structuredClone(request.profile),
+    bounds: { ...request.bounds },
+    objectiveText: request.objective,
+    objective: digestText(request.objective),
+    artifactRefs: structuredClone(request.artifactRefs),
+    status: 'running',
+  }
+}
+
+/** Determine whether a cause is an operation cancellation. */
+function isAbort(error: unknown, signal: AbortSignal): boolean {
+  return signal.aborted || error instanceof DiorNodeRunError && error.code === 'DIOR_PHASE_ABORTED'
+}
+
+/**
+ * Construct a terminal immutable snapshot. Every value stays bounded by the
+ * run's own limits; `leaderText` is the one field that copies bounded
+ * model-produced content verbatim (the leader's own final answer) rather
+ * than a digest alone, because it is otherwise unreconstructable.
+ */
+function terminalSnapshot(
+  initial: DiorNodeRunSnapshot,
+  status: DiorNodeRunSnapshot['status'],
+  values: {
+    leaderRunId?: string | undefined
+    stopReason?: string | undefined
+    leaderText?: string | undefined
+    result?: { readonly digest: string; readonly size: number } | undefined
+    failure?: { readonly code: string; readonly message: string } | undefined
+  },
+): DiorNodeRunSnapshot {
+  return {
+    ...initial,
+    revision: initial.revision + 1,
+    status,
+    ...values.leaderRunId === undefined ? {} : { leaderRunId: values.leaderRunId as NonNullable<DiorNodeRunSnapshot['leaderRunId']> },
+    ...values.stopReason === undefined ? {} : { stopReason: values.stopReason.slice(0, 64) },
+    ...values.leaderText === undefined ? {} : { leaderText: values.leaderText },
+    ...values.result === undefined ? {} : { result: values.result },
+    ...values.failure === undefined ? {} : { failure: values.failure },
+  }
+}
+
+/** Build the exact leader prompt from detached request values. */
+function leaderPrompt(request: ResolvedNodeRunRequest): string {
+  const artifacts = JSON.stringify(request.artifactRefs)
+  const verdictKind = VERDICT_NODE_KINDS.includes(request.kind)
+  return [
+    `You are the Dior-agent ${request.kind} node leader.`,
+    `Current node contract: ${NODE_CONTRACTS[request.kind].leaderContract}`,
+    `Everything you and every sub-agent you delegate to do must perform only this ${request.kind} node's duties; never perform another node's duties.`,
+    ...request.instructions === undefined ? [] : [`Node instructions: ${request.instructions}`],
+    'Do the work yourself. You may delegate independent sub-tasks to your own sub-agents and read their results; keep every sub-agent on your own model.',
+    'Finish with your conclusion as plain text.',
+    ...verdictKind
+      ? [
+        'This is a verdict-kind node: the LAST line of your answer must be exactly `decision: pass`, `decision: changes_requested`, or `decision: blocked`. `blocked` means you cannot judge at all; a rejection is `changes_requested`.',
+      ]
+      : [],
+    // 1800 keeps compliant summaries under the controller's 4096-character retention default so the deliverable is never cut mid-sentence.
+    'Your answer is this node\'s entire deliverable to downstream nodes: keep it self-contained within 1800 characters; anything longer is cut off mid-sentence before downstream nodes read it.',
+    `Objective: ${request.objective}`,
+    `Input artifact references: ${artifacts}`,
+  ].join('\n')
+}
+
+/**
+ * One (provider kind, duty) pair and the registered provider serving it. A
+ * deployment lists only the pairs its graphs reach; a pair a run does need but
+ * no rule names fails closed at dispatch.
+ */
+const PROVIDER_DISPATCH_RULE: z<DiorProviderDispatchRule> = z.object({
+  kind: z.union(['claude-code', 'codex', 'deepseek'] as const).required(),
+  duty: z.union(['read-only', 'write'] as const).required(),
+  provider: z.string().min(1).required(),
+})
+
+/** Service dependencies are looked up at each operation so stale service handles cannot survive HMR. */
+interface Dependencies {
+  readonly subagents: SubagentRuntime
+  readonly sessions: SessionStore
+}
+
+/** Holder-owned node execution service. */
+export class DiorNodeRunnerService extends TypertRemoteService {
+  static inject = ['agents']
+
+  static Config: z<Config> = z.object({
+    maxObjectiveLength: z.number().step(1).min(1).default(DEFAULT_LIMITS.maxObjectiveLength),
+    maxTextLength: z.number().step(1).min(1).default(DEFAULT_LIMITS.maxTextLength),
+    maxArtifactRefs: z.number().step(1).min(1).default(DEFAULT_LIMITS.maxArtifactRefs),
+    maxArtifactIdLength: z.number().step(1).min(1).default(DEFAULT_LIMITS.maxArtifactIdLength),
+    maxArtifactDigestLength: z.number().step(1).min(1).default(DEFAULT_LIMITS.maxArtifactDigestLength),
+    maxFailureMessageLength: z.number().step(1).min(1).default(DEFAULT_LIMITS.maxFailureMessageLength),
+    maxLeaderOutputBytes: z.number().step(1).min(1).default(DEFAULT_LIMITS.maxLeaderOutputBytes),
+    maxTotalAgents: z.number().step(1).min(1).default(DEFAULT_LIMITS.maxTotalAgents),
+    disposalTimeoutMs: z.number().step(1).min(1).default(DEFAULT_LIMITS.disposalTimeoutMs),
+    providerDispatch: z.array(PROVIDER_DISPATCH_RULE),
+  })
+
+  private readonly config: ResolvedConfig
+  private readonly active = new Set<ActiveNodeRun>()
+  private readonly reservations = new Set<string>()
+  private disposed = false
+
+  constructor(ctx: Context, config: Config = {}) {
+    super(ctx, 'diorNodeRunner')
+    this.config = this.resolveConfig(config)
+    ctx.effect(() => async () => {
+      this.disposed = true
+      for (const run of this.active) run.cancel('Dior node runner is unloading')
+      const pending = [...this.active].map(run => run.dispose())
+      await Promise.race([
+        Promise.allSettled(pending),
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, this.config.disposalTimeoutMs)
+          timer.unref()
+        }),
+      ])
+    }, 'diorNodeRunner.lifecycle()')
+    ctx.inject(['sessionProjections'], (projectionCtx: Context & { sessionProjections: SessionProjectionRegistry }) => {
+      const stateSchema = {
+        parse(value: unknown): DiorNodeRunProjection {
+          if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('invalid projection state')
+          const record = value as Record<string, unknown>
+          if (typeof record['rootSessionId'] !== 'string' || !Array.isArray(record['runs'])) throw new Error('invalid projection state')
+          return value as DiorNodeRunProjection
+        },
+      }
+      projectionCtx.sessionProjections.register<'diorNodeRuns', DiorNodeRunProjection>({
+        key: 'diorNodeRuns',
+        stateSchema: stateSchema as never,
+        init: header => ({ rootSessionId: header.id, runs: [] }),
+        apply: applyDiorNodeRunProjection,
+        wire: { viewSchema: stateSchema as never, view: state => state },
+        stateVersion: 1,
+      })
+    })
+  }
+
+  /**
+   * Reconstruct current node attempts from the exact live Agent's root Session.
+   * @param agent - Exact live root Agent whose attempts are requested.
+   * @returns Detached attempts in durable event order.
+   */
+  view(agent: Agent): readonly DiorNodeRunSnapshot[] {
+    this.assertLive(agent)
+    return foldDiorNodeRuns(agent.id, agent.session.events)
+  }
+
+  /**
+   * Return the Remote-safe current attempt view.
+   * @param agent - Exact live root Agent resolved by the Typert authority boundary.
+   * @returns Detached attempts or a sanitized Remote rejection.
+   */
+  @Remote('view')
+  remoteView(agent: Agent): DiorNodeRunRemoteResult<readonly DiorNodeRunSnapshot[]> {
+    try {
+      return { ok: true, value: this.view(agent) }
+    } catch (_error) {
+      return {
+        ok: false,
+        error: { code: 'dior-node-rejected', message: 'Dior node view is unavailable' },
+      }
+    }
+  }
+
+  /**
+   * Validate, durably mark, and launch one node attempt.
+   * @param agent - exact live Agent authority.
+   * @param request - node identity and kind, task, profile, objective, input refs, and bounds.
+   * @returns holder-owned handle whose result never rejects.
+   */
+  async start(agent: Agent, request: DiorNodeRunRequest): Promise<DiorNodeRunHandle> {
+    const spec = resolveRequest(request, this.config)
+    this.assertLive(agent)
+    if (this.disposed) throw new DiorNodeRunError('Dior node runner is disposed', 'DIOR_PHASE_DISPOSED')
+    const dependencies = this.dependencies()
+    this.assertNotAborted(spec.signal)
+    const attemptKey = `${agent.id}\u0000${spec.nodeId}\u0000${spec.taskId}\u0000${spec.attemptId}`
+    if (foldDiorNodeRuns(agent.id, agent.session.events).some(run => (
+      `${run.rootSessionId}\u0000${run.nodeId}\u0000${run.taskId}\u0000${run.attemptId}` === attemptKey
+    )) || this.reservations.has(attemptKey)) {
+      throw new DiorNodeRunError('Dior node attempt already exists', 'DIOR_PHASE_DUPLICATE_ATTEMPT')
+    }
+    this.reservations.add(attemptKey)
+    const initial = initialSnapshot(agent, spec)
+    const run = this.createHandle(agent, spec, initial, dependencies)
+    this.active.add(run)
+    try {
+      await this.appendAndFlush(agent, { version: 1, kind: 'start', run: initial }, spec.signal)
+      this.reservations.delete(attemptKey)
+      if (run.controller.signal.aborted) {
+        throw new DiorNodeRunError('Dior node runner is disposed', 'DIOR_PHASE_DISPOSED')
+      }
+      run.launched = true
+      void this.execute(run, dependencies)
+      return run
+    } catch (error: unknown) {
+      this.reservations.delete(attemptKey)
+      this.active.delete(run)
+      run.setupFailure = { run: terminalSnapshot(initial, 'failed', { failure: failureFor(error, 'durability', this.config.maxFailureMessageLength) }) }
+      run.settle(run.setupFailure)
+      await run.dispose()
+      throw error
+    }
+  }
+
+  /** Validate direct config independently from Loader defaults. */
+  private resolveConfig(config: Config): ResolvedConfig {
+    const merged = { ...DEFAULT_LIMITS, ...config }
+    const keys = Object.keys(config)
+    if (keys.some(key => !(key in DEFAULT_LIMITS) && key !== 'providerDispatch')) {
+      throw new DiorNodeRunError('Dior node runner config contains an unknown field', 'DIOR_PHASE_INVALID_CONFIG')
+    }
+    const values = {} as Record<keyof typeof DEFAULT_LIMITS, number>
+    for (const key of Object.keys(DEFAULT_LIMITS) as (keyof typeof DEFAULT_LIMITS)[]) {
+      const value = merged[key]
+      if (!Number.isSafeInteger(value) || value < 1 || value > HARD_LIMITS[key]) {
+        throw new DiorNodeRunError('Dior node runner config contains an invalid limit', 'DIOR_PHASE_INVALID_CONFIG')
+      }
+      values[key] = value
+    }
+    return { ...values, providerDispatch: resolveProviderDispatch(config.providerDispatch) }
+  }
+
+  /** Resolve optional runtime services, preserving a typed NOT_READY denial. */
+  private dependencies(): Dependencies {
+    const subagents = this.ctx.get('subagents')
+    const sessions = this.ctx.get('sessions')
+    if (subagents === undefined || sessions === undefined) {
+      throw new DiorNodeRunError('Dior node runner dependencies are unavailable', 'DIOR_PHASE_NOT_READY')
+    }
+    return { subagents, sessions }
+  }
+
+  /** Create one holder-owned operation with cancellation wired before admission. */
+  private createHandle(
+    agent: Agent,
+    request: ResolvedNodeRunRequest,
+    initial: DiorNodeRunSnapshot,
+    dependencies: Dependencies,
+  ): ActiveNodeRun {
+    const controller = new AbortController()
+    let resolveResult!: (value: DiorNodeRunResult) => void
+    const result = new Promise<DiorNodeRunResult>((resolve) => { resolveResult = resolve })
+    let settled = false
+    let disposed: Promise<void> | undefined
+    let leaderDisposal: Promise<void> | undefined
+    const run = {
+      id: initial.id,
+      attemptId: initial.attemptId,
+      initial,
+      request,
+      agent,
+      controller,
+      leader: undefined,
+      disposeLeader: (): Promise<void> => {
+        if (leaderDisposal !== undefined) return leaderDisposal
+        const leader = run.leader
+        if (leader === undefined) return Promise.resolve()
+        leaderDisposal = Promise.resolve().then(() => leader.dispose())
+        return leaderDisposal
+      },
+      launched: false,
+      result,
+      cancel: (reason?: string): void => {
+        if (settled) return
+        if (!controller.signal.aborted) controller.abort(reason ?? 'Dior node run cancelled')
+        void run.disposeLeader().catch(() => undefined)
+      },
+      dispose: (): Promise<void> => {
+        if (disposed !== undefined) return disposed
+        run.cancel('Dior node run disposed')
+        disposed = (async () => {
+          if (!run.launched && run.setupFailure === undefined) {
+            run.setupFailure = {
+              run: terminalSnapshot(initial, 'cancelled', { stopReason: 'cancelled' }),
+            }
+            run.settle(run.setupFailure)
+          }
+          await result
+          await run.disposeLeader().catch(() => undefined)
+        })()
+        return disposed
+      },
+      settle: (value: DiorNodeRunResult): void => {
+        if (settled) return
+        settled = true
+        resolveResult(value)
+        this.active.delete(run)
+      },
+    } as ActiveNodeRun
+    const onAbort = (): void => { run.cancel('Dior node run cancelled') }
+    /* v8 ignore next -- start() checks a pre-aborted signal before creating this handle. */
+    if (request.signal?.aborted === true) controller.abort('Dior node run cancelled')
+    else request.signal?.addEventListener('abort', onAbort, { once: true })
+    void result.finally(() => { request.signal?.removeEventListener('abort', onAbort) })
+    void dependencies
+    return run
+  }
+
+  /** Execute the node leader turn and take its final text as the node result. */
+  private async execute(run: ActiveNodeRun, dependencies: Dependencies): Promise<void> {
+    let terminal = terminalSnapshot(run.initial, 'failed', {
+      failure: failureFor(undefined, 'leader', this.config.maxFailureMessageLength),
+    })
+    let value: unknown
+    let leaderRunId: string | undefined
+    let stopReason: string | undefined
+    let leaderTextValue: string | undefined
+    let cleanupFailure: unknown
+    try {
+      this.assertNotAborted(run.controller.signal)
+      // The profile names a provider KIND; the deployment map names which
+      // registered provider serves that kind under this node's duty, so an
+      // audit and an implementation on the same kind can carry different
+      // permissions.
+      const provider = resolveDispatchProvider(
+        this.config.providerDispatch,
+        run.request.profile.provider,
+        NODE_CONTRACTS[run.request.kind].duty,
+      )
+      const leader = await dependencies.subagents.start(provider, {
+        label: `dior-${run.request.kind}-leader`,
+        prompt: [{ type: 'text', text: leaderPrompt(run.request) }],
+        parent: run.agent,
+        signal: run.controller.signal,
+        ...run.request.worktreePath === undefined ? {} : { cwd: run.request.worktreePath },
+        agentOptions: {
+          model: run.request.profile.model,
+          reasoningEffort: ReasoningEffortId(run.request.profile.reasoningEffort),
+        },
+      })
+      run.leader = leader
+      leaderRunId = String(leader.id)
+      const leaderResult = await leader.result
+      stopReason = leaderResult.stopReason
+      if (leaderResult.stopReason !== 'completed') {
+        throw new DiorNodeRunError('Dior leader did not complete', 'DIOR_PHASE_LEADER_FAILED')
+      }
+      leaderTextValue = leaderText(leaderResult.output, run.request.bounds.maxLeaderOutputBytes)
+      value = nodeValue(leaderTextValue, run.request.kind)
+      terminal = terminalSnapshot(run.initial, 'completed', {
+        leaderRunId,
+        stopReason,
+        leaderText: leaderTextValue,
+        result: digestJson(value),
+      })
+    } catch (error: unknown) {
+      const cancelled = isAbort(error, run.controller.signal)
+      const fallback = cancelled
+        ? 'cancelled'
+        : error instanceof DiorNodeRunError && error.code === 'DIOR_PHASE_OUTPUT_INVALID'
+          ? 'output'
+          : 'leader'
+      terminal = terminalSnapshot(run.initial, cancelled ? 'cancelled' : 'failed', {
+        leaderRunId,
+        stopReason: cancelled ? 'cancelled' : stopReason,
+        leaderText: leaderTextValue,
+        failure: failureFor(error, fallback, this.config.maxFailureMessageLength),
+      })
+    } finally {
+      try {
+        await run.disposeLeader()
+      } catch (error: unknown) {
+        cleanupFailure = error
+      }
+      run.leader = undefined
+    }
+    if (cleanupFailure !== undefined && terminal.status === 'completed') {
+      terminal = terminalSnapshot(run.initial, 'failed', {
+        leaderRunId,
+        stopReason,
+        leaderText: leaderTextValue,
+        failure: failureFor(cleanupFailure, 'leader', this.config.maxFailureMessageLength),
+      })
+      value = undefined
+    }
+    const settled = await this.publishTerminal(run.agent, terminal, value, dependencies.sessions)
+    run.settle(settled)
+  }
+
+  /** Publish a terminal event, degrading a false/failed flush to durable failure. */
+  private async publishTerminal(
+    agent: Agent,
+    terminal: DiorNodeRunSnapshot,
+    value: unknown,
+    sessions: SessionStore,
+  ): Promise<DiorNodeRunResult> {
+    try {
+      const kind: DiorNodeRunChange['kind'] = terminal.status === 'failed' ? 'failure' : 'end'
+      await this.appendAndFlushWith(sessions, agent, { version: 1, kind, run: terminal })
+      return {
+        run: terminal,
+        ...terminal.status === 'completed' ? { value: structuredClone(value) } : {},
+      }
+    } catch (error: unknown) {
+      if (terminal.status === 'failed') return { run: terminal }
+      const failed = terminalSnapshot(terminal, 'failed', {
+        leaderRunId: terminal.leaderRunId,
+        failure: failureFor(error, 'durability', this.config.maxFailureMessageLength),
+      })
+      try {
+        await this.appendAndFlushWith(sessions, agent, { version: 1, kind: 'failure', run: failed })
+      } catch {
+        // The result remains failed: a false/failed flush is never reported as success.
+      }
+      return { run: failed }
+    }
+  }
+
+  /** Append one log-only event and require at least one successful flush listener. */
+  private async appendAndFlush(agent: Agent, change: DiorNodeRunChange, signal?: AbortSignal): Promise<void> {
+    this.assertNotAborted(signal)
+    const sessions = this.ctx.get('sessions')
+    /* v8 ignore next -- dependencies() admits this helper only with a live SessionStore. */
+    if (sessions === undefined) throw new DiorNodeRunError('Dior node Session service is unavailable', 'DIOR_PHASE_NOT_READY')
+    try {
+      await this.appendAndFlushWith(sessions, agent, change)
+    } catch (error: unknown) {
+      if (error instanceof DiorNodeRunError) throw error
+      throw new DiorNodeRunError('Dior node Session durability is unavailable', 'DIOR_PHASE_DURABILITY_UNAVAILABLE')
+    }
+  }
+
+  /** SessionStore-aware append helper used by both start and terminal settlement. */
+  private async appendAndFlushWith(sessions: SessionStore, agent: Agent, change: DiorNodeRunChange): Promise<void> {
+    agent.session.append('dior/node-run', change)
+    const flushed = await sessions.flush(agent.session)
+    if (!flushed) throw new DiorNodeRunError('Dior node Session durability is unavailable', 'DIOR_PHASE_DURABILITY_UNAVAILABLE')
+  }
+
+  /** Require an exact live Agent object, not merely a matching session id. */
+  private assertLive(agent: Agent): void {
+    const agents = this.ctx.get('agents') as { get(id: Agent['id']): Agent | undefined } | undefined
+    if (agents?.get(agent.id) !== agent) {
+      throw new DiorNodeRunError('Dior node Agent is not live', 'DIOR_PHASE_AGENT_NOT_LIVE')
+    }
+  }
+
+  /** Cancel before every externally visible effect. */
+  private assertNotAborted(signal: AbortSignal | undefined): void {
+    if (signal?.aborted === true) throw new DiorNodeRunError('Dior node run was cancelled', 'DIOR_PHASE_ABORTED')
+  }
+}
+
+const HARD_LIMITS: Record<keyof typeof DEFAULT_LIMITS, number> = {
+  maxObjectiveLength: 16_384,
+  maxTextLength: 256,
+  maxArtifactRefs: 64,
+  maxArtifactIdLength: 256,
+  maxArtifactDigestLength: 256,
+  maxFailureMessageLength: 512,
+  maxLeaderOutputBytes: 1_048_576,
+  maxTotalAgents: 1_000,
+  disposalTimeoutMs: 60_000,
+}
+
+export default DiorNodeRunnerService

@@ -45,7 +45,9 @@ describe('Codex provider public Loader composition', () => {
         {
           name: 'codex',
           capabilities: {
-            agentOptions: false,
+            agentOptions: true,
+            cwd: true,
+            supportedAgentOptions: ['model', 'reasoningEffort'],
             outputSchema: false,
             depthLimit: false,
             toolFilter: false,
@@ -56,7 +58,9 @@ describe('Codex provider public Loader composition', () => {
         {
           name: 'codex-primary',
           capabilities: {
-            agentOptions: false,
+            agentOptions: true,
+            cwd: true,
+            supportedAgentOptions: ['model', 'reasoningEffort'],
             outputSchema: false,
             depthLimit: false,
             toolFilter: false,
@@ -67,7 +71,9 @@ describe('Codex provider public Loader composition', () => {
         {
           name: 'codex-secondary',
           capabilities: {
-            agentOptions: false,
+            agentOptions: true,
+            cwd: true,
+            supportedAgentOptions: ['model', 'reasoningEffort'],
             outputSchema: false,
             depthLimit: false,
             toolFilter: false,

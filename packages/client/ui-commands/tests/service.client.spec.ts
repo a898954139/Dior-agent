@@ -557,14 +557,20 @@ describe('matchEnter envelope policy (images)', () => {
     await expect(outcome.claim.submit('x', new Context(), [png])).resolves.toEqual({ kind: 'success' })
   })
 
-  it('an imageless submission keeps the always-success admission mapping over a handler error', async () => {
+  it('an imageless handler refusal spends the draft but still carries its text', async () => {
     const { source, warm } = await bench({
       execute: () => Promise.resolve({ matched: true, result: { kind: 'error', text: 'late failure' } }),
     })
     await warm(proj('s1'))
     const outcome = source.matchSpace!(proj('s1'), '/goal')
     if (outcome === undefined || outcome === 'handled' || !('claim' in outcome)) throw new Error('expected claim')
-    await expect(outcome.claim.submit('x', new Context(), [])).resolves.toEqual({ kind: 'success' })
+    // `success` keeps the admission mapping — the line was accepted, so the
+    // draft is spent rather than restored for correction. The text travels
+    // with it because the flow node that would otherwise carry the refusal is
+    // not mounted on a blank (hero) session, where the line would then read as
+    // silently ignored.
+    await expect(outcome.claim.submit('x', new Context(), []))
+      .resolves.toEqual({ kind: 'success', text: 'late failure' })
   })
 })
 

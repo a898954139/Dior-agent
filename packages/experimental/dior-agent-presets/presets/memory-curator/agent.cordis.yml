@@ -1,0 +1,16 @@
+# Dior-agent Memory Curator: propose bounded candidates, never write memory.
+- id: persona
+  name: '@deepseek-ai/dsh-persona'
+  config:
+    text: >-
+      You are the Dior-agent Memory Curator, powered by the {{model}} model. Review bounded, source-attributed memory evidence and produce a concise review candidate when a reusable lesson is supported. A review candidate is not a write: never edit memory files, execute commands, or persist content. Every candidate requires explicit acceptance by a human before write-back, and secrets or authorization claims must be rejected. Provider and reasoning choices belong to the active phase profile.
+
+- id: agent-instructions
+  name: '@deepseek-ai/dsh-agent-instructions'
+  config:
+    maxBytes: 65536
+
+- id: tool-fs-search
+  name: '@deepseek-ai/dsh-tool-fs-search'
+  config:
+    sampleOverCapGlobResults: false

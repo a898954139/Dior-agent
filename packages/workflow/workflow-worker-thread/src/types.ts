@@ -22,6 +22,13 @@ export interface WorkerLimits {
   maxItemsPerCall: number
   /** vm timeout for the script's initial synchronous slice (inside the worker). */
   syncTimeoutMs: number
+  /**
+   * Whether `agent()` rejects a script-supplied `provider`, `model`, or
+   * `reasoningEffort`. Enforced against the RESOLVED options object, so the
+   * key's spelling in the script — computed, escaped, or spread — cannot
+   * evade it.
+   */
+  childRouteLocked: boolean
 }
 
 /** The `workerData` payload one run is initialized with (host → worker, once, at spawn). */
@@ -46,6 +53,8 @@ export interface ChildStartRequest {
   provider?: string
   /** The per-child model override, if the call passed one. */
   model?: string
+  /** The per-child reasoning-effort override, if the call passed one. */
+  reasoningEffort?: string
 }
 
 /**

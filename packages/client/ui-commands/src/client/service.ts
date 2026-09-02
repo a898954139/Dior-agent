@@ -389,13 +389,15 @@ export class CommandUiRuntime extends Service implements CommandUiContract {
   /**
    * The command.execute transaction, addressed to the session's agent — pure
    * admission semantics. An unmatched line reports an error outcome (the
-   * composer's immediate admission feedback); an admitted command reports
-   * plain success regardless of its handler outcome, because the host
-   * executor durably logged the lifecycle (`command/run`/`command/done`) and
-   * the outcome renders as a persistent flow node — the composer never
-   * echoes it. A handler error result reports an error outcome so the
-   * composer keeps the submission (draft and images) for correction.
-   * Transport failures throw.
+   * composer's immediate admission feedback).
+   *
+   * An admitted command was accepted, so its draft is spent and the outcome
+   * reports `success` — except when it carried images, which stay in the
+   * composer for correction and therefore report `error`. Either way a
+   * handler refusal carries its text: the durable `command/run`/`command/done`
+   * pair renders as a flow node only once a transcript is mounted, so on the
+   * hero screen the text is the sole thing that tells the writer the line was
+   * refused rather than ignored. Transport failures throw.
    */
   private async execute(
     session: ClientSessionContext,
@@ -410,6 +412,15 @@ export class CommandUiRuntime extends Service implements CommandUiContract {
     // success; an error outcome keeps draft and images in the composer.
     if (images.length > 0 && result.value.result.kind === 'error') {
       return { kind: 'error', text: result.value.result.text }
+    }
+    // A text-only refusal keeps `success` — the line was admitted and its
+    // draft is spent — but carries the handler's text so the composer states
+    // it. Without this the refusal is visible only as the flow node the host
+    // logged, and the hero screen has no flow mounted yet: the line then
+    // reads as ignored (`ConversationRoot` gates the transcript on a
+    // non-blank session).
+    if (result.value.result.kind === 'error') {
+      return { kind: 'success', text: result.value.result.text }
     }
     return { kind: 'success' }
   }

@@ -416,6 +416,29 @@ export class SessionProjectionRegistry extends Service {
   }
 
   /**
+   * Whether any registered client-visible unit's checkpoint row exists but
+   * disagrees with that unit's live `stateVersion` — the general, key-agnostic
+   * signal a caller serving {@link viewCheckpoint} needs to decide whether its
+   * zero-I/O view is silently missing a value the session actually has, rather
+   * than one that never existed. A row genuinely absent (the unit never
+   * folded a value for this session) is not stale by this check — only a
+   * version disagreement is, since that is the one case `viewCheckpoint`
+   * drops without any way for the caller to tell "never had it" from "had it,
+   * under an old version".
+   * @param checkpoint - persisted rows for one session (possibly stale or empty).
+   * @returns true when at least one client-visible row's `ver` does not match
+   *   its unit's current `stateVersion`.
+   */
+  hasStaleRows(checkpoint: ProjectionCheckpoint): boolean {
+    for (const registration of this.registrations.values()) {
+      if (registration.def.wire === undefined) continue
+      const row = checkpoint[registration.def.key]
+      if (row !== undefined && row.ver !== registration.def.stateVersion) return true
+    }
+    return false
+  }
+
+  /**
    * View a checkpoint's rows without any log read: for every registered
    * client-visible unit whose row's `ver` matches, serve the schema-validated
    * `view` of the schema-validated stored state; mismatched, malformed, or absent rows leave their key

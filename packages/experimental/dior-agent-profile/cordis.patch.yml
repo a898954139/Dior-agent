@@ -1,0 +1,124 @@
+# Private Dior-agent Host layer. Apply after dsh-base and the Host Agent Teams
+# layer. Agent Teams and Workflow rows are deliberately inherited from those
+# earlier layers; this patch inserts only Dior-owned Host registrations.
+
+- insert:
+    # Product providers stay dormant until Dior or another configured consumer
+    # starts a run. Their native modes never wait for a human interaction.
+    - id: dior-codex
+      name: '@deepseek-ai/dsh-subagent-codex'
+      config:
+        providerName: dior-codex
+        permissionMode: approve-for-me
+        env:
+          CODEX_HOME: !!js process.env.DIOR_CODEX_HOME || (() => { throw new Error('DIOR_CODEX_HOME is required') })()
+
+    - id: dior-codex-audit
+      name: '@deepseek-ai/dsh-subagent-codex'
+      config:
+        providerName: dior-codex-audit
+        permissionMode: never
+        env:
+          CODEX_HOME: !!js process.env.DIOR_CODEX_HOME || (() => { throw new Error('DIOR_CODEX_HOME is required') })()
+
+    - id: dior-claude
+      name: '@deepseek-ai/dsh-subagent-claude-code'
+      config:
+        providerName: dior-claude
+        permissionMode: dontAsk
+        settingSources: []
+        disallowedTools:
+          - Edit
+          - Write
+          - NotebookEdit
+          - PowerShell
+          - REPL
+
+    - id: dior-memory
+      name: '@deepseek-ai/dsh-experimental-dior-memory'
+      config:
+        root: !!js dshHomePath('dior-agent')
+
+    - id: dior-worktree-verifier
+      name: '@deepseek-ai/dsh-experimental-dior-worktree-verifier'
+      config:
+        gitPath: !!js process.env.DIOR_GIT_PATH || (() => { throw new Error('DIOR_GIT_PATH is required') })()
+
+    # gitPath and worktreeRoot are both `.required()` in the manager's own
+    # Config; the same DIOR_GIT_PATH the verifier and gateway above use is
+    # reused here, and DIOR_WORKTREE_ROOT names the directory managed
+    # worktrees are created under.
+    - id: dior-worktree-manager
+      name: '@deepseek-ai/dsh-experimental-dior-worktree-manager'
+      config:
+        gitPath: !!js process.env.DIOR_GIT_PATH || (() => { throw new Error('DIOR_GIT_PATH is required') })()
+        worktreeRoot: !!js process.env.DIOR_WORKTREE_ROOT || (() => { throw new Error('DIOR_WORKTREE_ROOT is required') })()
+
+    # Git is required for every run (commit and push both fail closed without
+    # it), so gitPath fails loud at Loader evaluation like the worktree
+    # verifier above. pullRequestClientPath stays unset unless
+    # DIOR_GH_PATH is configured: the gateway's own design treats an unset
+    # client path as a legitimate state (README: "Unset is legitimate when a
+    # caller supplies its own transport") and fails PR creation closed at the
+    # call boundary (`git-executable-invalid`) rather than at load, so a
+    # deployment without PR automation still gets every other Git operation.
+    - id: dior-git-gateway
+      name: '@deepseek-ai/dsh-experimental-dior-git-gateway'
+      config:
+        gitPath: !!js process.env.DIOR_GIT_PATH || (() => { throw new Error('DIOR_GIT_PATH is required') })()
+        pullRequestClientPath: !!js process.env.DIOR_GH_PATH
+
+    - id: dior-agent
+      name: '@deepseek-ai/dsh-experimental-dior-agent'
+
+    # A node profile names a provider KIND; this map names which registered
+    # provider above serves that kind under the executing node's duty. Codex
+    # splits: an audit or review runs on the permissionMode `never` provider,
+    # while `execute` — the only writing kind — runs on the approving one. The
+    # Claude provider forbids Edit/Write/NotebookEdit, so it serves read-only
+    # duties only; a graph that routes `execute` to claude-code fails closed at
+    # dispatch rather than silently running a write node that cannot write.
+    # deepseek is unmapped for the same reason: no deepseek subagent provider is
+    # registered here.
+    - id: dior-node-runner
+      name: '@deepseek-ai/dsh-experimental-dior-node-runner'
+      config:
+        providerDispatch:
+          - kind: claude-code
+            duty: read-only
+            provider: dior-claude
+          - kind: codex
+            duty: read-only
+            provider: dior-codex-audit
+          - kind: codex
+            duty: write
+            provider: dior-codex
+
+    - id: dior-controller
+      name: '@deepseek-ai/dsh-experimental-dior-controller'
+
+    # The pure-data catalog command-dior-agent selects and materializes a
+    # workflow through; it takes no configuration.
+    - id: dior-workflow-catalog
+      name: '@deepseek-ai/dsh-experimental-dior-workflow-catalog'
+
+    - id: command-dior-agent
+      name: '@deepseek-ai/dsh-experimental-command-dior-agent'
+      config:
+        profiles:
+          reasoning:
+            provider: !!js process.env.DIOR_REASONING_PROVIDER || (() => { throw new Error('DIOR_REASONING_PROVIDER is required') })()
+            model: !!js process.env.DIOR_REASONING_MODEL || (() => { throw new Error('DIOR_REASONING_MODEL is required') })()
+            reasoningEffort: !!js process.env.DIOR_REASONING_REASONING_EFFORT || (() => { throw new Error('DIOR_REASONING_REASONING_EFFORT is required') })()
+          critique:
+            provider: !!js process.env.DIOR_CRITIQUE_PROVIDER || (() => { throw new Error('DIOR_CRITIQUE_PROVIDER is required') })()
+            model: !!js process.env.DIOR_CRITIQUE_MODEL || (() => { throw new Error('DIOR_CRITIQUE_MODEL is required') })()
+            reasoningEffort: !!js process.env.DIOR_CRITIQUE_REASONING_EFFORT || (() => { throw new Error('DIOR_CRITIQUE_REASONING_EFFORT is required') })()
+          implementation:
+            provider: !!js process.env.DIOR_IMPLEMENTATION_PROVIDER || (() => { throw new Error('DIOR_IMPLEMENTATION_PROVIDER is required') })()
+            model: !!js process.env.DIOR_IMPLEMENTATION_MODEL || (() => { throw new Error('DIOR_IMPLEMENTATION_MODEL is required') })()
+            reasoningEffort: !!js process.env.DIOR_IMPLEMENTATION_REASONING_EFFORT || (() => { throw new Error('DIOR_IMPLEMENTATION_REASONING_EFFORT is required') })()
+          host:
+            provider: deepseek
+            model: host-verify
+            reasoningEffort: deterministic

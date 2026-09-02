@@ -337,6 +337,95 @@ describe('dsh-tool-workflow', () => {
     expect(result.error?.info?.code).toBe('INVALID_ARGS')
   })
 
+  it('pins the model-facing agent hook contract and parameter schema', async () => {
+    const { ctx } = await setup()
+    const schema = ctx.tools.schemas().find(entry => entry.name === 'workflow')
+    expect(schema).toBeDefined()
+    if (!schema) throw new Error('workflow schema was not registered')
+    const parameters = schema.parameters as {
+      type: string
+      required?: string[]
+      properties?: Record<string, {
+        type?: string
+        description?: string
+        additionalProperties?: boolean
+        required?: string[]
+        properties?: Record<string, {
+          type?: string
+          description?: string
+          additionalProperties?: boolean
+          properties?: Record<string, { type?: string; description?: string }>
+          items?: {
+            type?: string
+            additionalProperties?: boolean
+            properties?: Record<string, { type?: string; description?: string }>
+          }
+        }>
+        items?: {
+          type?: string
+          additionalProperties?: boolean
+          properties?: Record<string, { type?: string; description?: string }>
+        }
+      }>
+    }
+    const phaseSchema = parameters.properties?.meta?.properties?.phases
+    expect(schema.description.slice(
+      schema.description.indexOf('- `agent('),
+      schema.description.indexOf('\n- `pipeline'),
+    )).toMatchInlineSnapshot("\"- `agent(prompt, opts?): Promise<any>` — run one subagent to completion. `opts` supports exactly { provider?, model?, reasoningEffort?, schema?, label?, phase? }. Without `opts.schema` it resolves to the child's final text; with `opts.schema` (an object-rooted JSON Schema using ONLY type/properties/required/additionalProperties/items/enum/const/oneOf — no pattern/format/numeric bounds) it resolves to the validated object. Resolves `null` when the child fails (filter with `.filter(Boolean)`). `provider`/`model` are independent LLM target overrides (either may be provided alone); `reasoningEffort`, when present, must be a non-empty adapter-owned string and requires the selected provider's `agentOptions` capability. Anything else (`effort`/`isolation`/`agentType`) is rejected loudly.\"")
+    expect({
+      type: parameters.type,
+      required: parameters.required,
+      topLevel: Object.fromEntries(Object.entries(parameters.properties ?? {}).map(([key, value]) => [
+        key,
+        {
+          type: value.type,
+          ...value.additionalProperties === undefined ? {} : { additionalProperties: value.additionalProperties },
+        },
+      ])),
+      phases: {
+        type: phaseSchema?.type,
+        description: phaseSchema?.description,
+        itemType: phaseSchema?.items?.type,
+        itemAdditionalProperties: phaseSchema?.items?.additionalProperties,
+        properties: Object.keys(phaseSchema?.items?.properties ?? {}),
+      },
+    }).toMatchInlineSnapshot(`
+      {
+        "phases": {
+          "description": "Optional phase declarations matched by phase() calls.",
+          "itemAdditionalProperties": true,
+          "itemType": "object",
+          "properties": [
+            "title",
+            "detail",
+            "provider",
+            "model",
+          ],
+          "type": "array",
+        },
+        "required": [
+          "script",
+          "meta",
+        ],
+        "topLevel": {
+          "args": {
+            "additionalProperties": true,
+            "type": "object",
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+          },
+          "script": {
+            "type": "string",
+          },
+        },
+        "type": "object",
+      }
+    `)
+  })
+
   it('skips workflow startup when exec.signal is already aborted', async () => {
     const { ctx, engine, parent } = await setup()
     const controller = new AbortController()
@@ -427,7 +516,7 @@ describe('dsh-tool-workflow', () => {
       await ctx.plugin(SubagentRuntime)
       ctx.subagents.registerProvider({
         name: 'spawn',
-        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: true },
+        capabilities: { agentOptions: true, outputSchema: true, depthLimit: true, toolFilter: true, persona: true, cwd: false },
         inheritsParentContext: false,
         start: () => Promise.reject(new Error('the parked-script fixture must not start a child')),
       })

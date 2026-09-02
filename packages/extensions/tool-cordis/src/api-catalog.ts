@@ -770,6 +770,430 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'diorController',
+    summary: 'Controller service with one CAS-serialized root Session stream.',
+    description: 'Controller service with one CAS-serialized root Session stream.',
+    methods: [
+      {
+        signature: 'view(agent: Agent): DiorControllerView | undefined',
+        description: 'Reconstruct the root-scoped controller stream and join live owner facts.',
+        parameters: [{ name: 'agent', description: 'exact live Agent whose root Session is authoritative.' }],
+        returns: 'the durable controller view, or undefined before initialization.',
+      },
+      {
+        signature: '@Remote(\'view\') remoteView(agent: Agent): DiorControllerRemoteResult<DiorControllerView | null>',
+        description: 'Expose the current view through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used as the Remote authority.' }],
+        returns: 'a null-safe Remote result with a sanitized rejection envelope.',
+      },
+      {
+        signature: 'async reconcile(agent: Agent, request: { readonly expectedRevision: number }): Promise<DiorControllerView>',
+        description: 'Complete one owner mutation left behind by a crash after its durable intent.',
+        parameters: [{ name: 'agent', description: 'exact live Agent owning the root Session.' }, { name: 'request', description: 'expected controller revision used for CAS.' }],
+        returns: 'the reconciled live controller view.',
+      },
+      {
+        signature: 'listMemoryCandidates(agent: Agent): readonly DiorControllerMemoryCandidate[]',
+        description: 'Return only bounded, client-safe candidate values owned by Dior Memory.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for memory authorization.' }],
+        returns: 'detached candidate snapshots without filesystem provenance.',
+      },
+      {
+        signature: 'async createMemoryCandidate(agent: Agent, input: DiorControllerMemoryCandidateInput): Promise<DiorControllerMemoryCandidate>',
+        description: 'Create one reviewable memory candidate without writing a memory file.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for memory authorization.' }, { name: 'input', description: 'bounded candidate text, destination, and review origin.' }],
+        returns: 'the pending candidate after the memory owner commits it.',
+      },
+      {
+        signature: 'async acceptMemoryCandidate(agent: Agent, request: DiorControllerMemoryCandidateControl): Promise<DiorControllerMemoryCandidate>',
+        description: 'Accept one pending candidate through the memory owner\'s CAS operation.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for memory authorization.' }, { name: 'request', description: 'candidate identity and expected memory revision.' }],
+        returns: 'the accepted candidate snapshot.',
+      },
+      {
+        signature: 'async rejectMemoryCandidate(agent: Agent, request: DiorControllerMemoryCandidateControl): Promise<DiorControllerMemoryCandidate>',
+        description: 'Reject one pending candidate through the memory owner\'s CAS operation.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for memory authorization.' }, { name: 'request', description: 'candidate identity and expected memory revision.' }],
+        returns: 'the rejected candidate snapshot.',
+      },
+      {
+        signature: '@Remote(\'reconcile\') remoteReconcile(agent: Agent, request: { readonly expectedRevision: number }): Promise<DiorControllerRemoteResult<DiorControllerView>>',
+        description: 'Reconcile one durable owner intent through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'request', description: 'expected controller revision.' }],
+        returns: 'a sanitized Remote result.',
+      },
+      {
+        signature: '@Remote(\'listMemoryCandidates\') remoteListMemoryCandidates(agent: Agent): DiorControllerRemoteResult<readonly DiorControllerMemoryCandidate[]>',
+        description: 'List reviewable memory candidates through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }],
+        returns: 'bounded client-safe candidate values or a sanitized rejection.',
+      },
+      {
+        signature: '@Remote(\'createMemoryCandidate\') remoteCreateMemoryCandidate(agent: Agent, input: DiorControllerMemoryCandidateInput): Promise<DiorControllerRemoteResult<DiorControllerMemoryCandidate>>',
+        description: 'Create a reviewable memory candidate through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'input', description: 'bounded candidate input from a review-kind node.' }],
+        returns: 'the committed candidate or a sanitized rejection.',
+      },
+      {
+        signature: '@Remote(\'acceptMemoryCandidate\') remoteAcceptMemoryCandidate(agent: Agent, request: DiorControllerMemoryCandidateControl): Promise<DiorControllerRemoteResult<DiorControllerMemoryCandidate>>',
+        description: 'Accept a memory candidate through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'request', description: 'candidate CAS identity and revision.' }],
+        returns: 'the accepted candidate or a sanitized rejection.',
+      },
+      {
+        signature: '@Remote(\'rejectMemoryCandidate\') remoteRejectMemoryCandidate(agent: Agent, request: DiorControllerMemoryCandidateControl): Promise<DiorControllerRemoteResult<DiorControllerMemoryCandidate>>',
+        description: 'Reject a memory candidate through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'request', description: 'candidate CAS identity and revision.' }],
+        returns: 'the rejected candidate or a sanitized rejection.',
+      },
+      {
+        signature: 'async updateNodeProfile(agent: Agent, request: DiorUpdateNodeProfileRequest): Promise<DiorControllerView>',
+        description: 'Update one pending node\'s provider profile snapshot.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for root authorization.' }, { name: 'request', description: 'node profile and expected controller revision.' }],
+        returns: 'the updated live controller view.',
+      },
+      {
+        signature: 'async configureVerification(agent: Agent, request: DiorConfigureVerificationRequest): Promise<DiorControllerView>',
+        description: 'Configure the explicit HostVerify specification before any HostVerify node starts.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for root authorization.' }, { name: 'request', description: 'bounded verification spec and expected revision.' }],
+        returns: 'the updated live controller view.',
+      },
+      {
+        signature: 'async startNode(agent: Agent, request: DiorNodeControlRequest): Promise<DiorControllerView>',
+        description: 'Start one ready node attempt with the exact current Team task.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for root authorization.' }, { name: 'request', description: 'node, expected revision, and optional Host cancellation signal.' }],
+        returns: 'the settled controller view after the attempt or approval gate.',
+      },
+      {
+        signature: 'async retryNode(agent: Agent, request: DiorNodeControlRequest): Promise<DiorControllerView>',
+        description: 'Retry one failed, cancelled, blocked, or changes-requested node.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for root authorization.' }, { name: 'request', description: 'node, expected revision, and optional cancellation signal.' }],
+        returns: 'the settled controller view after the new attempt.',
+      },
+      {
+        signature: 'async approveNode(agent: Agent, request: DiorNodeControlRequest): Promise<DiorControllerView>',
+        description: 'Approve a manual or required node and complete its Team task by CAS.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for root authorization.' }, { name: 'request', description: 'awaiting node and expected revision.' }],
+        returns: 'the updated live controller view.',
+      },
+      {
+        signature: 'async requestChanges(agent: Agent, request: DiorNodeControlRequest): Promise<DiorControllerView>',
+        description: 'Route a rewinding node\'s changes request to the producer the graph names.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for root authorization.' }, { name: 'request', description: 'rewinding node (audit or review kind) and expected revision.' }],
+        returns: 'the rewound live controller view.',
+      },
+      {
+        signature: 'async blockNode(agent: Agent, request: DiorBlockNodeRequest): Promise<DiorControllerView>',
+        description: 'Block one node, optionally applying an exact Goal control action.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for root authorization.' }, { name: 'request', description: 'node, bounded reason, expected revision, and optional Goal action.' }],
+        returns: 'the blocked live controller view after holder drain.',
+      },
+      {
+        signature: 'async cancelNode(agent: Agent, request: DiorNodeControlRequest): Promise<DiorControllerView>',
+        description: 'Cancel one node, releasing its Team task and holder-owned execution.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for root authorization.' }, { name: 'request', description: 'node, expected revision, and optional Goal action.' }],
+        returns: 'the cancelled live controller view after holder drain.',
+      },
+      {
+        signature: '@Remote(\'updateNodeProfile\') remoteUpdateNodeProfile(agent: Agent, request: DiorUpdateNodeProfileRequest): Promise<DiorControllerRemoteResult<DiorControllerView>>',
+        description: 'Update one pending node profile through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'request', description: 'node profile CAS request.' }],
+        returns: 'sanitized Remote result.',
+      },
+      {
+        signature: '@Remote(\'configureVerification\') remoteConfigureVerification(agent: Agent, request: DiorConfigureVerificationRequest): Promise<DiorControllerRemoteResult<DiorControllerView>>',
+        description: 'Configure HostVerify through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'request', description: 'verification CAS request.' }],
+        returns: 'sanitized Remote result.',
+      },
+      {
+        signature: '@Remote(\'startNode\') remoteStartNode(agent: Agent, request: Omit<DiorNodeControlRequest, \'signal\'>): Promise<DiorControllerRemoteResult<DiorControllerView>>',
+        description: 'Start one node through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'request', description: 'remote-safe node start request.' }],
+        returns: 'sanitized Remote result.',
+      },
+      {
+        signature: '@Remote(\'retryNode\') remoteRetryNode(agent: Agent, request: Omit<DiorNodeControlRequest, \'signal\'>): Promise<DiorControllerRemoteResult<DiorControllerView>>',
+        description: 'Retry one node through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'request', description: 'remote-safe retry request.' }],
+        returns: 'sanitized Remote result.',
+      },
+      {
+        signature: '@Remote(\'approveNode\') remoteApproveNode(agent: Agent, request: Omit<DiorNodeControlRequest, \'signal\'>): Promise<DiorControllerRemoteResult<DiorControllerView>>',
+        description: 'Approve one node through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'request', description: 'remote-safe approval request.' }],
+        returns: 'sanitized Remote result.',
+      },
+      {
+        signature: '@Remote(\'requestChanges\') remoteRequestChanges(agent: Agent, request: Omit<DiorNodeControlRequest, \'signal\'>): Promise<DiorControllerRemoteResult<DiorControllerView>>',
+        description: 'Request upstream changes through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'request', description: 'remote-safe changes request.' }],
+        returns: 'sanitized Remote result.',
+      },
+      {
+        signature: '@Remote(\'blockNode\') remoteBlockNode(agent: Agent, request: Omit<DiorBlockNodeRequest, \'signal\'>): Promise<DiorControllerRemoteResult<DiorControllerView>>',
+        description: 'Block one node through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'request', description: 'remote-safe block request.' }],
+        returns: 'sanitized Remote result.',
+      },
+      {
+        signature: '@Remote(\'cancelNode\') remoteCancelNode(agent: Agent, request: Omit<DiorNodeControlRequest, \'signal\'>): Promise<DiorControllerRemoteResult<DiorControllerView>>',
+        description: 'Cancel one node through the generated Remote face.',
+        parameters: [{ name: 'agent', description: 'exact live Agent used for authorization.' }, { name: 'request', description: 'remote-safe cancellation request.' }],
+        returns: 'sanitized Remote result.',
+      },
+      {
+        signature: 'continueRun(agent: Agent): void',
+        description: 'Start every node the graph has made ready, one settlement after another, until the run has nothing dispatchable or stops. This is the product\'s automatic execution (AC-006/AC-019): an enabled deployment runs a created task to delivery without a human starting each node, and every stop cause remains the durable blocked or failed state a human resumes through retryNode, which continues the run again. A no-op when `autoContinue` is disabled or a continuation for this root is already running; never rejects — failures settle into durable run state.',
+        parameters: [{ name: 'agent', description: 'exact live Agent whose run should continue.' }],
+      },
+    ],
+  },
+  {
+    key: 'diorGitGateway',
+    summary: 'Abstract git gateway seam.',
+    description: 'Abstract git gateway seam. The local provider below is this package\'s only implementation. Every operation returns a fail-closed result rather than throwing, so a caller branches on `ok` and `failures` instead of distinguishing rejection classes.',
+    methods: [
+      {
+        signature: 'abstract verifyTests(request: VerifyTestsRequest): Promise<VerifyTestsResult>',
+        description: 'Re-run one node\'s declared test command inside its attempt worktree and emit a receipt derived from the observed exit code alone.',
+        parameters: [{ name: 'request', description: 'worktree identity, declared argv command, timeout, and the node\'s claim.' }],
+        returns: 'the derived receipt and observation, or bounded failures.',
+      },
+      {
+        signature: 'abstract commit(request: GitCommitRequest, agent?: Agent): Promise<GitCommitResult>',
+        description: 'Create this run\'s auto-commit in an attempt worktree, staging exactly the requested paths and probing first for a commit this run already made.',
+        parameters: [{ name: 'request', description: 'worktree, run and attempt identity, message parts, receipt-backed gates, and the staging allowlist.' }, { name: 'agent', description: 'Agent whose Session records the intent and outcome; omitted when the caller logs them.' }],
+        returns: 'the created or already-present commit, or bounded failures.',
+      },
+      {
+        signature: 'abstract push(request: GitPushRequest, agent?: Agent): Promise<GitPushResult>',
+        description: 'Publish the attempt\'s task branch to the configured remote, probing first for a remote ref already standing at the local head.',
+        parameters: [{ name: 'request', description: 'worktree, remote, branch, and the head commit expected locally.' }, { name: 'agent', description: 'Agent whose Session records the intent and outcome; omitted when the caller logs them.' }],
+        returns: 'the published ref, or bounded failures.',
+      },
+      {
+        signature: 'abstract createPullRequest(request: PullRequestCreateRequest, agent?: Agent): Promise<PullRequestCreateResult>',
+        description: 'Open a pull request from the task branch to the target branch, probing first for one already open from that branch. Never merges it.',
+        parameters: [{ name: 'request', description: 'worktree, branches, title, prose body, and the receipts summarized as evidence.' }, { name: 'agent', description: 'Agent whose Session records the intent and outcome; omitted when the caller logs them.' }],
+        returns: 'the opened or already-open request\'s URL, or bounded failures.',
+      },
+      {
+        signature: 'abstract securityTriggers(input: SecurityTriggerInput): SecurityTriggerResult',
+        description: 'Evaluate which security triggers one mutating attempt\'s changes fire.\n\nPure: it reads changed paths and diff content, never a node\'s objective text, and reports hits for the controller to act on rather than acting.',
+        parameters: [{ name: 'input', description: 'the attempt\'s changed repository-relative paths and unified diff text.' }],
+        returns: 'which trigger classes fired, with bounded matching evidence.',
+      },
+    ],
+  },
+  {
+    key: 'diorMemory',
+    summary: 'Private Host memory service backed by the exact live Agent\'s Session log.',
+    description: 'Private Host memory service backed by the exact live Agent\'s Session log.',
+    methods: [
+      {
+        signature: 'async recall(agent: Agent, request?: MemoryRecallRequest | AbortSignal): Promise<MemoryRecallResult>',
+        description: 'Prepare a bounded recall and append its exact model-visible text to the log-only memory event stream. The returned message is not injected until a caller explicitly passes it to inject or `agent.inject()`.',
+        parameters: [{ name: 'agent', description: 'exact live Agent whose Session owns the durable event.' }, { name: 'request', description: 'optional cancellation request or direct AbortSignal.' }],
+        returns: 'source-attributed untrusted blocks and the durable context message.',
+      },
+      {
+        signature: 'async inject(agent: Agent, request?: MemoryRecallRequest | AbortSignal): Promise<MemoryRecallResult>',
+        description: 'Prepare and explicitly queue recall context for the next Agent step.',
+        parameters: [{ name: 'agent', description: 'exact live Agent receiving the context.' }, { name: 'request', description: 'optional cancellation request or direct AbortSignal.' }],
+        returns: 'the same durable recall result queued to the Agent when non-empty.',
+      },
+      {
+        signature: 'async createCandidate( agent: Agent, input: MemoryCandidateInput, signal?: AbortSignal, ): Promise<MemoryCandidateSnapshot>',
+        description: 'Create one pending learning candidate. Creation never writes a memory file.',
+        parameters: [{ name: 'agent', description: 'exact live Agent authorizing the candidate.' }, { name: 'input', description: 'bounded candidate text, fixed destination, and review origin.' }, { name: 'signal', description: 'optional cancellation boundary.' }],
+        returns: 'the pending snapshot after Session durability succeeds.',
+      },
+      {
+        signature: 'listCandidates(agent: Agent): MemoryCandidateSnapshot[]',
+        description: 'List all candidate snapshots, including terminal values retained for replay.',
+        parameters: [{ name: 'agent', description: 'Exact live Agent whose Session owns the candidates.' }],
+        returns: 'Detached candidate snapshots in durable replay order.',
+      },
+      {
+        signature: 'getCandidate(agent: Agent, request: MemoryCandidateControlRequest | MemoryCandidateIdBrand): MemoryCandidateSnapshot',
+        description: 'Return the current candidate or a typed not-found error.',
+        parameters: [{ name: 'agent', description: 'Exact live Agent whose Session owns the candidate.' }, { name: 'request', description: 'Candidate identity or compare-and-set request containing it.' }],
+        returns: 'A detached current candidate snapshot.',
+      },
+      {
+        signature: 'async acceptCandidate( agent: Agent, request: MemoryCandidateControlRequest, signal?: AbortSignal, ): Promise<MemoryCandidateSnapshot>',
+        description: 'Explicitly accept one pending or interrupted accepting candidate. The first durable edge is `accepting`; only after marker publication does `accepted` become durable. Retries and recovery inspect the marker before any write.',
+        parameters: [{ name: 'agent', description: 'exact live Agent authorizing the acceptance.' }, { name: 'request', description: 'candidate identity and expected revision.' }, { name: 'signal', description: 'optional cancellation boundary.' }],
+        returns: 'the accepted snapshot after its state event is flushed.',
+      },
+      {
+        signature: 'async rejectCandidate( agent: Agent, request: MemoryCandidateControlRequest, signal?: AbortSignal, ): Promise<MemoryCandidateSnapshot>',
+        description: 'Explicitly reject one pending candidate without touching either memory file. An interrupted accepting or accepted candidate cannot be rejected.',
+        parameters: [{ name: 'agent', description: 'exact live Agent authorizing the rejection.' }, { name: 'request', description: 'candidate identity and expected revision.' }, { name: 'signal', description: 'optional cancellation boundary.' }],
+        returns: 'the rejected snapshot after its state event is flushed.',
+      },
+      {
+        signature: 'async recover(agent: Agent, signal?: AbortSignal): Promise<MemoryCandidateSnapshot[]>',
+        description: 'Recover all durable accepting intents for one exact live Agent.',
+        parameters: [{ name: 'agent', description: 'Exact live Agent whose interrupted writes are recovered.' }, { name: 'signal', description: 'Optional cancellation boundary for the recovery pass.' }],
+        returns: 'All current candidate snapshots after recovery completes.',
+      },
+      {
+        signature: 'projection(agent: Agent): DiorMemoryProjection',
+        description: 'Build a detached client projection for one exact live Agent.',
+        parameters: [{ name: 'agent', description: 'Exact live Agent whose memory events are projected.' }],
+        returns: 'Current candidates and bounded last-recall metadata.',
+      },
+    ],
+  },
+  {
+    key: 'diorNodeRunner',
+    summary: 'Holder-owned node execution service.',
+    description: 'Holder-owned node execution service.',
+    methods: [
+      {
+        signature: 'view(agent: Agent): readonly DiorNodeRunSnapshot[]',
+        description: 'Reconstruct current node attempts from the exact live Agent\'s root Session.',
+        parameters: [{ name: 'agent', description: 'Exact live root Agent whose attempts are requested.' }],
+        returns: 'Detached attempts in durable event order.',
+      },
+      {
+        signature: '@Remote(\'view\') remoteView(agent: Agent): DiorNodeRunRemoteResult<readonly DiorNodeRunSnapshot[]>',
+        description: 'Return the Remote-safe current attempt view.',
+        parameters: [{ name: 'agent', description: 'Exact live root Agent resolved by the Typert authority boundary.' }],
+        returns: 'Detached attempts or a sanitized Remote rejection.',
+      },
+      {
+        signature: 'async start(agent: Agent, request: DiorNodeRunRequest): Promise<DiorNodeRunHandle>',
+        description: 'Validate, durably mark, and launch one node attempt.',
+        parameters: [{ name: 'agent', description: 'exact live Agent authority.' }, { name: 'request', description: 'node identity and kind, task, profile, objective, input refs, and bounds.' }],
+        returns: 'holder-owned handle whose result never rejects.',
+      },
+    ],
+  },
+  {
+    key: 'diorOrchestration',
+    summary: 'Dior orchestration service backed by the exact live Agent\'s root Session.',
+    description: 'Dior orchestration service backed by the exact live Agent\'s root Session.',
+    methods: [
+      {
+        signature: 'view(agent: Agent): DiorRunView | undefined',
+        description: 'Reconstruct the current run and join current owner views.',
+        parameters: [{ name: 'agent', description: 'live Agent whose root Session is the authority.' }],
+        returns: 'the durable run with current Goal/Team facts, or undefined before intent.',
+      },
+      {
+        signature: 'async start(agent: Agent, request: DiorStartRequest): Promise<DiorRunView>',
+        description: 'Begin one run after validating its GraphSpec and recording a durable provisioning intent. An invalid GraphSpec creates no Goal and no task.',
+        parameters: [{ name: 'agent', description: 'exact live Agent authorizing the run.' }, { name: 'request', description: 'objective, GraphSpec, repository, target branch, optional idempotency key, and cancellation.' }],
+        returns: 'the ready run with joined owner views after every checkpoint flushes.',
+      },
+      {
+        signature: 'async resume(agent: Agent, request: DiorResumeRequest): Promise<DiorRunView>',
+        description: 'Resume a recoverable provisioning intent with an explicit CAS reference.',
+        parameters: [{ name: 'agent', description: 'exact live Agent authorizing the retry.' }, { name: 'request', description: 'expected run id/revision and cancellation signal.' }],
+        returns: 'the ready run with joined owner views after recovery.',
+      },
+      {
+        signature: '@Remote(\'view\') remoteView(agent: Agent): DiorRemoteResult<DiorRunView | null>',
+        description: 'Expose a current run through Typert while retaining sanitized business errors.',
+        parameters: [{ name: 'agent', description: 'Exact live root Agent whose run is requested.' }],
+        returns: 'The current joined run, `null` before creation, or a sanitized rejection.',
+      },
+      {
+        signature: '@Remote(\'start\') async remoteStart(agent: Agent, request: DiorRemoteStartRequest): Promise<DiorRemoteResult<DiorRunView>>',
+        description: 'Start one run through Typert while retaining sanitized business errors.',
+        parameters: [{ name: 'agent', description: 'Exact live root Agent that will own the run.' }, { name: 'request', description: 'Client-safe objective, GraphSpec, repository, target branch, and optional idempotency key.' }],
+        returns: 'The ready joined run or a sanitized rejection.',
+      },
+      {
+        signature: '@Remote(\'resume\') async remoteResume(agent: Agent, request: DiorRemoteResumeRequest): Promise<DiorRemoteResult<DiorRunView>>',
+        description: 'Resume one run through Typert while retaining sanitized business errors.',
+        parameters: [{ name: 'agent', description: 'Exact live root Agent that owns the interrupted run.' }, { name: 'request', description: 'Client-safe compare-and-set run reference.' }],
+        returns: 'The recovered joined run or a sanitized rejection.',
+      },
+    ],
+  },
+  {
+    key: 'diorWorkflowCatalog',
+    summary: 'Abstract workflow-catalog seam.',
+    description: 'Abstract workflow-catalog seam. A provider answers from whatever definition source it owns; the local provider below answers from this package\'s own pure data. Every method is synchronous and side-effect free, because a catalog answer never touches a repository, a session, or a model.',
+    methods: [
+      {
+        signature: 'abstract list(): readonly DiorWorkflowId[]',
+        description: 'List every workflow identity this catalog can select or materialize.',
+        parameters: [],
+        returns: 'the identities in a stable order.',
+      },
+      {
+        signature: 'abstract definition(id: DiorWorkflowId): DiorWorkflowDefinition',
+        description: 'Read one definition\'s pure data, for a UI that renders the shape before a run exists.',
+        parameters: [{ name: 'id', description: 'a catalog workflow identity.' }],
+        returns: 'the definition\'s revision, summary, profiles, and nodes.',
+      },
+      {
+        signature: 'abstract select(objective: string): DiorWorkflowSelection',
+        description: 'Classify one objective deterministically (AC-003).',
+        parameters: [{ name: 'objective', description: 'the objective text supplied to `/create-task`.' }],
+        returns: 'the selected workflow, the reason recorded on the run, and whether the selection fell back for want of a matching rule.',
+        throws: ['DiorObjectiveError when the objective is empty or over its bound.'],
+      },
+      {
+        signature: 'abstract materialize( id: DiorWorkflowId, selectionReason: string, profiles?: { readonly [profileId: string]: PhaseProfile }, ): GraphSpec',
+        description: 'Build the validated GraphSpec for one workflow.',
+        parameters: [{ name: 'id', description: 'the catalog workflow to materialize.' }, { name: 'selectionReason', description: 'bounded text recording why this workflow was chosen.' }, { name: 'profiles', description: 'optional profile catalog binding role names to providers.' }],
+        returns: 'a GraphSpec that has passed every contract validator.',
+        throws: ['DiorContractError when the resulting spec fails a validator.'],
+      },
+      {
+        signature: 'abstract compose(request: DiorCompositionRequest): GraphSpec',
+        description: 'Complete a caller\'s bounded contribution into a validated `custom` GraphSpec. The mandatory review, security-review, and Host-verification nodes are appended by the catalog and cannot be supplied, replaced, or omitted by the caller.',
+        parameters: [{ name: 'request', description: 'contributed profiles, work nodes, and selection reason.' }],
+        returns: 'a GraphSpec that has passed every contract validator.',
+        throws: ['DiorContractError when the contribution is not composable or the completed graph violates a GraphSpec policy.'],
+      },
+    ],
+  },
+  {
+    key: 'diorWorktreeManager',
+    summary: 'Abstract managed-worktree seam.',
+    description: 'Abstract managed-worktree seam. The local provider below is this package\'s only implementation. Every operation returns a fail-closed result rather than throwing, so a caller branches on `ok` and `failures` instead of distinguishing rejection classes.',
+    methods: [
+      {
+        signature: 'abstract create(request: WorktreeCreateRequest): Promise<WorktreeCreateResult>',
+        description: 'Create one isolated worktree and unique task branch for one run attempt.',
+        parameters: [{ name: 'request', description: 'expected repository, base ref, run identity, and attempt ordinal.' }],
+        returns: 'the created worktree\'s detached identity, or bounded failures.',
+      },
+      {
+        signature: 'abstract status(request: WorktreeStatusRequest): Promise<WorktreeStatusResult>',
+        description: 'Report independently observed status for one managed worktree.',
+        parameters: [{ name: 'request', description: 'expected repository, worktree path, and expected-path allowlist.' }],
+        returns: 'identity, cleanliness, changed paths, and unexpected paths, or bounded failures.',
+      },
+      {
+        signature: 'abstract cleanup(request: WorktreeCleanupRequest): Promise<WorktreeCleanupResult>',
+        description: 'Remove exactly one managed worktree.',
+        parameters: [{ name: 'request', description: 'expected repository and the managed worktree path to remove.' }],
+        returns: 'success, or bounded failures; the primary checkout is always refused.',
+      },
+    ],
+  },
+  {
+    key: 'diorWorktreeVerifier',
+    summary: 'Abstract Host verification seam.',
+    description: 'Abstract Host verification seam. The local provider below is the package\'s only implementation; callers receive independent worktree, artifact, and Host outcomes from verify.',
+    methods: [
+      {
+        signature: 'abstract verify(request: WorktreeVerifyRequest): Promise<WorktreeVerifyResult>',
+        description: 'Verify one exact absolute worktree and bounded artifact manifest.',
+        parameters: [{ name: 'request', description: 'immutable paths, expected identity, manifest, and signal.' }],
+        returns: 'detached independent verification outcomes; no mutation is performed.',
+      },
+    ],
+  },
+  {
     key: 'directoryPicker',
     summary: 'Abstract directory-picking service.',
     description: 'Abstract directory-picking service. Subclass, implement `capability()`, and load the subclass as a plugin — it registers as `ctx.directoryPicker` (one implementation per context; loading a second throws, cordis\' standard duplicate-service behavior). The capability object must be stable for the service lifetime: consumers may capture it across calls.',
@@ -3519,6 +3943,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type AttachmentId = Branded<\'AttachmentId\'>;',
   },
   {
+    name: 'Attempt',
+    declaration: 'export interface Attempt {\n    readonly id: DiorAttemptId;\n    readonly nodeId: DiorNodeId;\n    readonly ordinal: number;\n    readonly supersedes: DiorAttemptId | null;\n    readonly status: AttemptStatus;\n    readonly rejectionFeedback: string | null;\n}',
+  },
+  {
+    name: 'AttemptStatus',
+    declaration: 'export type AttemptStatus = \'running\' | \'completed\' | \'rejected\' | \'failed\' | \'cancelled\' | \'interrupted\';',
+  },
+  {
     name: 'AuthorizationEntry',
     declaration: 'export interface AuthorizationEntry {\n    key: CredentialKey;\n    label: string;\n    methods: readonly AuthorizationMethod[];\n    inFlight: boolean;\n}',
   },
@@ -3653,10 +4085,6 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'CommandInvocation',
     declaration: 'export interface CommandInvocation {\n    readonly commandId: CommandId;\n    readonly agent: Agent;\n    readonly rawInput: string;\n    readonly attachments: readonly ImageBlock[];\n    readonly signal: AbortSignal;\n}',
-  },
-  {
-    name: 'CommandResult',
-    declaration: 'export type CommandResult = {\n    readonly kind: \'success\';\n    readonly text?: string;\n    readonly sourceEventSeq?: number;\n} | {\n    readonly kind: \'error\';\n    readonly text: string;\n};',
   },
   {
     name: 'CompactionAgentContext',
@@ -3859,6 +4287,294 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface DiffResultView {\n    card: \'diff\';\n    title?: string;\n    diffs: FileDiff[];\n}',
   },
   {
+    name: 'DiorAttemptId',
+    declaration: 'export type DiorAttemptId = Branded<\'DiorAttemptId\'>;',
+  },
+  {
+    name: 'DiorBlockedReason',
+    declaration: 'export type DiorBlockedReason = \'blocker\' | \'budget-exhausted\' | \'question\' | \'git-failure\' | \'verification-failure\';',
+  },
+  {
+    name: 'DiorBlockNodeRequest',
+    declaration: 'export interface DiorBlockNodeRequest extends DiorNodeControlRequest {\n    readonly reason: {\n        readonly code: string;\n        readonly message: string;\n    };\n    readonly goalAction?: \'block\' | \'pause\' | \'resume\';\n}',
+  },
+  {
+    name: 'DiorCompositionNode',
+    declaration: 'export interface DiorCompositionNode {\n    readonly id: string;\n    readonly kind: \'plan\' | \'audit\' | \'execute\' | \'research\' | \'synthesis\';\n    readonly dependsOn: readonly string[];\n    readonly profileId: string;\n    readonly mutating: boolean;\n    readonly title: string;\n    readonly instructions: string;\n}',
+  },
+  {
+    name: 'DiorCompositionRequest',
+    declaration: 'export interface DiorCompositionRequest {\n    readonly profiles: {\n        readonly [profileId: string]: PhaseProfile;\n    };\n    readonly nodes: readonly DiorCompositionNode[];\n    readonly reason: string;\n}',
+  },
+  {
+    name: 'DiorConfigureVerificationRequest',
+    declaration: 'export interface DiorConfigureVerificationRequest extends DiorControllerRef {\n    readonly verification: DiorVerificationSpec;\n}',
+  },
+  {
+    name: 'DiorContractProvider',
+    declaration: 'export type DiorContractProvider = \'claude-code\' | \'codex\' | \'deepseek\';',
+  },
+  {
+    name: 'DiorControllerArtifactRef',
+    declaration: 'export interface DiorControllerArtifactRef {\n    readonly id: string;\n    readonly digest: string;\n    readonly size: number;\n}',
+  },
+  {
+    name: 'DiorControllerAttempt',
+    declaration: 'export interface DiorControllerAttempt extends Attempt {\n    readonly nodeRunId?: string;\n    readonly leaderRunId?: string;\n    readonly workflowRunId?: string;\n    readonly decision?: DiorNodeDecision;\n    readonly summary?: string;\n    readonly outputArtifacts?: readonly DiorControllerArtifactRef[];\n    readonly worktree?: DiorControllerAttemptWorktree;\n}',
+  },
+  {
+    name: 'DiorControllerAttemptId',
+    declaration: 'export type DiorControllerAttemptId = Branded<\'DiorControllerAttemptId\'>;',
+  },
+  {
+    name: 'DiorControllerAttemptWorktree',
+    declaration: 'export interface DiorControllerAttemptWorktree {\n    readonly path: string;\n    readonly branch: string;\n}',
+  },
+  {
+    name: 'DiorControllerGitCommit',
+    declaration: 'export interface DiorControllerGitCommit {\n    readonly sha: string;\n    readonly alreadyPresent: boolean;\n}',
+  },
+  {
+    name: 'DiorControllerGitEvidence',
+    declaration: 'export interface DiorControllerGitEvidence {\n    readonly worktree: DiorControllerGitWorktree | null;\n    readonly commit: DiorControllerGitCommit | null;\n    readonly push: DiorControllerGitPush | null;\n    readonly pullRequest: DiorControllerGitPullRequest | null;\n}',
+  },
+  {
+    name: 'DiorControllerGitPullRequest',
+    declaration: 'export interface DiorControllerGitPullRequest {\n    readonly url: string;\n}',
+  },
+  {
+    name: 'DiorControllerGitPush',
+    declaration: 'export interface DiorControllerGitPush {\n    readonly ref: string;\n    readonly remoteHead: string | null;\n}',
+  },
+  {
+    name: 'DiorControllerGitWorktree',
+    declaration: 'export interface DiorControllerGitWorktree {\n    readonly path: string;\n    readonly branch: string | null;\n}',
+  },
+  {
+    name: 'DiorControllerHandoff',
+    declaration: 'export interface DiorControllerHandoff {\n    readonly sourceNodeId: DiorNodeId;\n    readonly summary: string;\n    readonly artifacts: readonly DiorControllerArtifactRef[];\n    readonly nodeRunId?: string;\n    readonly leaderRunId?: string;\n    readonly workflowRunId?: string;\n}',
+  },
+  {
+    name: 'DiorControllerIntent',
+    declaration: 'export interface DiorControllerIntent {\n    readonly operation: \'claim\' | \'release\' | \'complete\' | \'reopen\' | \'goal-block\' | \'goal-pause\' | \'goal-resume\' | \'goal-complete\';\n    readonly nodeId?: DiorNodeId;\n    readonly taskId?: TeamTaskId;\n    readonly expectedRevision?: number;\n    readonly goalRevision?: number;\n}',
+  },
+  {
+    name: 'DiorControllerMemoryCandidate',
+    declaration: 'export type DiorControllerMemoryCandidate = Pick<MemoryCandidateSnapshot, \'id\' | \'revision\' | \'file\' | \'content\' | \'contentSha256\' | \'origin\' | \'category\' | \'status\'>;',
+  },
+  {
+    name: 'DiorControllerMemoryCandidateControl',
+    declaration: 'export type DiorControllerMemoryCandidateControl = Pick<MemoryCandidateControlRequest, \'expectedRevision\'> & {\n    readonly candidateId: string;\n};',
+  },
+  {
+    name: 'DiorControllerMemoryCandidateInput',
+    declaration: 'export type DiorControllerMemoryCandidateInput = Pick<MemoryCandidateInput, \'content\' | \'file\' | \'target\'> & {\n    readonly origin: MemoryCandidateOrigin;\n};',
+  },
+  {
+    name: 'DiorControllerNodeSnapshot',
+    declaration: 'export interface DiorControllerNodeSnapshot {\n    readonly id: DiorNodeId;\n    readonly kind: DiorNodeKind;\n    readonly taskId: TeamTaskId;\n    readonly profile: DiorProviderProfileSnapshot;\n    readonly status: DiorControllerNodeStatus;\n    readonly attempts: readonly DiorControllerAttempt[];\n    readonly currentAttemptId?: DiorControllerAttemptId;\n    readonly memoryEventSeq?: number;\n    readonly decision?: DiorNodeDecision;\n    readonly summary?: string;\n    readonly outputArtifacts?: readonly DiorControllerArtifactRef[];\n    readonly handoff?: DiorControllerHandoff;\n}',
+  },
+  {
+    name: 'DiorControllerNodeStatus',
+    declaration: 'export type DiorControllerNodeStatus = \'pending\' | \'running\' | \'awaiting_approval\' | \'completed\' | \'changes_requested\' | \'blocked\' | \'failed\' | \'cancelled\';',
+  },
+  {
+    name: 'DiorControllerReceipt',
+    declaration: 'export interface DiorControllerReceipt {\n    readonly kind: VerificationKind;\n    readonly passed: boolean;\n    readonly producingAttemptId: DiorAttemptId;\n    readonly failureCodes: readonly string[];\n}',
+  },
+  {
+    name: 'DiorControllerRef',
+    declaration: 'export interface DiorControllerRef {\n    readonly expectedRevision: number;\n}',
+  },
+  {
+    name: 'DiorControllerRemoteResult',
+    declaration: 'export type DiorControllerRemoteResult<T> = {\n    readonly ok: true;\n    readonly value: T;\n} | {\n    readonly ok: false;\n    readonly error: {\n        readonly code: \'dior-controller-rejected\';\n        readonly message: string;\n    };\n};',
+  },
+  {
+    name: 'DiorControllerSnapshot',
+    declaration: 'export interface DiorControllerSnapshot {\n    readonly id: string;\n    readonly revision: number;\n    readonly rootSessionId: SessionId;\n    readonly goalRef: {\n        readonly id: GoalId;\n        readonly initialRevision: number;\n    };\n    readonly graphSpec: GraphSpec;\n    readonly nodes: readonly DiorControllerNodeSnapshot[];\n    readonly runState: DiorRunState;\n    readonly blockedReason?: DiorBlockedReason;\n    readonly verification?: DiorVerificationSpec;\n    readonly hostEvidence?: DiorHostEvidence;\n    readonly receipts?: readonly DiorControllerReceipt[];\n    readonly pendingIntent?: DiorControllerIntent;\n    readonly goalCompleted: boolean;\n}',
+  },
+  {
+    name: 'DiorControllerTaskCurrent',
+    declaration: 'export interface DiorControllerTaskCurrent {\n    readonly id: TeamTaskId;\n    readonly revision: number;\n    readonly status: \'pending\' | \'in_progress\' | \'completed\' | \'deleted\';\n    readonly ready: boolean;\n}',
+  },
+  {
+    name: 'DiorControllerView',
+    declaration: 'export interface DiorControllerView extends DiorControllerSnapshot {\n    readonly coreStatus: \'provisioning\' | \'ready\' | \'failed\' | \'interrupted\';\n    readonly objective: string;\n    readonly goalCurrent?: {\n        readonly id: GoalId;\n        readonly revision: number;\n        readonly phase: string;\n    };\n    readonly taskCurrent: readonly DiorControllerTaskCurrent[];\n    readonly gitEvidence: DiorControllerGitEvidence;\n}',
+  },
+  {
+    name: 'DiorFailure',
+    declaration: 'export interface DiorFailure {\n    readonly code: string;\n    readonly message: string;\n}',
+  },
+  {
+    name: 'DiorGoalCurrent',
+    declaration: 'export interface DiorGoalCurrent {\n    readonly id: GoalId;\n    readonly revision: number;\n    readonly phase: \'active\' | \'paused\' | \'blocked\' | \'complete\';\n}',
+  },
+  {
+    name: 'DiorGoalRef',
+    declaration: 'export interface DiorGoalRef {\n    readonly id: GoalId;\n    readonly initialRevision: number;\n}',
+  },
+  {
+    name: 'DiorHostEvidence',
+    declaration: 'export interface DiorHostEvidence {\n    readonly nodeId: DiorNodeId;\n    readonly worktreePassed: boolean;\n    readonly artifactPassed: boolean;\n    readonly hostPassed: boolean;\n    readonly failureCodes: readonly string[];\n}',
+  },
+  {
+    name: 'DiorInputArtifactRef',
+    declaration: 'export interface DiorInputArtifactRef {\n    readonly id: string;\n    readonly digest: string;\n    readonly size: number;\n}',
+  },
+  {
+    name: 'DiorMemoryProjection',
+    declaration: 'export interface DiorMemoryProjection {\n    readonly sessionId: SessionId;\n    readonly candidates: MemoryCandidateSnapshot[];\n    readonly lastRecall?: Omit<DiorMemoryRecallEvent, \'content\' | \'sources\'> & {\n        readonly sourceFiles: MemoryFileName[];\n    };\n}',
+  },
+  {
+    name: 'DiorMemoryRecallEvent',
+    declaration: 'export interface DiorMemoryRecallEvent {\n    readonly version: 1;\n    readonly sessionId: SessionId;\n    readonly root: string;\n    readonly content: string;\n    readonly contentBytes: number;\n    readonly contentSha256: string;\n    readonly sources: MemorySourceRecord[];\n}',
+  },
+  {
+    name: 'DiorNodeArtifactSnapshot',
+    declaration: 'export interface DiorNodeArtifactSnapshot extends DiorInputArtifactRef {\n}',
+  },
+  {
+    name: 'DiorNodeControlRequest',
+    declaration: 'export interface DiorNodeControlRequest extends DiorControllerRef {\n    readonly nodeId: DiorNodeId;\n    readonly signal?: AbortSignal;\n    readonly goalAction?: \'block\' | \'pause\' | \'resume\';\n}',
+  },
+  {
+    name: 'DiorNodeDecision',
+    declaration: 'export type DiorNodeDecision = \'pass\' | \'changes_requested\' | \'blocked\';',
+  },
+  {
+    name: 'DiorNodeId',
+    declaration: 'export type DiorNodeId = Branded<\'DiorNodeId\'>;',
+  },
+  {
+    name: 'DiorNodeKind',
+    declaration: 'export type DiorNodeKind = \'plan\' | \'audit\' | \'execute\' | \'review\' | \'security_review\' | \'host_verify\' | \'research\' | \'synthesis\';',
+  },
+  {
+    name: 'DiorNodeRunBounds',
+    declaration: 'export interface DiorNodeRunBounds {\n    readonly maxLeaderOutputBytes?: number;\n    readonly maxWorkflowScriptBytes?: number;\n    readonly maxWorkflowArgsBytes?: number;\n    readonly maxWorkflowResultBytes?: number;\n    readonly maxWorkflowItems?: number;\n    readonly maxTotalAgents?: number;\n}',
+  },
+  {
+    name: 'DiorNodeRunFailure',
+    declaration: 'export interface DiorNodeRunFailure {\n    readonly code: string;\n    readonly message: string;\n}',
+  },
+  {
+    name: 'DiorNodeRunHandle',
+    declaration: 'export interface DiorNodeRunHandle {\n    readonly id: DiorNodeRunId;\n    readonly attemptId: string;\n    readonly result: Promise<DiorNodeRunResult>;\n    cancel(reason?: string): void;\n    dispose(): Promise<void>;\n}',
+  },
+  {
+    name: 'DiorNodeRunRemoteResult',
+    declaration: 'export type DiorNodeRunRemoteResult<T> = {\n    readonly ok: true;\n    readonly value: T;\n} | {\n    readonly ok: false;\n    readonly error: {\n        readonly code: \'dior-node-rejected\';\n        readonly message: string;\n    };\n};',
+  },
+  {
+    name: 'DiorNodeRunRequest',
+    declaration: 'export interface DiorNodeRunRequest {\n    readonly nodeId: DiorNodeId;\n    readonly kind: DiorNodeKind;\n    readonly taskId: TeamTaskId;\n    readonly attemptId?: string;\n    readonly objective: string;\n    readonly instructions?: string;\n    readonly profile: DiorProviderProfileSnapshot;\n    readonly artifactRefs?: readonly DiorInputArtifactRef[];\n    readonly bounds?: DiorNodeRunBounds;\n    readonly worktreePath?: string;\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'DiorNodeRunResult',
+    declaration: 'export interface DiorNodeRunResult {\n    readonly run: DiorNodeRunSnapshot;\n    readonly value?: unknown;\n}',
+  },
+  {
+    name: 'DiorNodeRunSnapshot',
+    declaration: 'export interface DiorNodeRunSnapshot {\n    readonly id: DiorNodeRunId;\n    readonly revision: number;\n    readonly rootSessionId: SessionId;\n    readonly nodeId: DiorNodeId;\n    readonly kind: DiorNodeKind;\n    readonly taskId: TeamTaskId;\n    readonly attemptId: string;\n    readonly profile: DiorProviderProfileSnapshot;\n    readonly bounds: DiorResolvedNodeRunBounds;\n    readonly objectiveText: string;\n    readonly objective: DiorNodeValueDigest;\n    readonly artifactRefs: readonly DiorNodeArtifactSnapshot[];\n    readonly status: \'running\' | \'completed\' | \'failed\' | \'cancelled\';\n    readonly leaderRunId?: SessionId;\n    readonly workflowRunId?: string;\n    readonly stopReason?: string;\n    readonly result?: DiorNodeValueDigest;\n    readonly failure?: DiorNodeRunFailure;\n}',
+  },
+  {
+    name: 'DiorNodeSnapshot',
+    declaration: 'export interface DiorNodeSnapshot {\n    readonly nodeId: DiorNodeId;\n    readonly taskId?: TeamTaskId;\n}',
+  },
+  {
+    name: 'DiorNodeValueDigest',
+    declaration: 'export interface DiorNodeValueDigest {\n    readonly digest: string;\n    readonly size: number;\n}',
+  },
+  {
+    name: 'DiorProfileId',
+    declaration: 'export type DiorProfileId = string;',
+  },
+  {
+    name: 'DiorRemoteResult',
+    declaration: 'export type DiorRemoteResult<T> = {\n    readonly ok: true;\n    readonly value: T;\n} | {\n    readonly ok: false;\n    readonly error: {\n        readonly code: \'dior-rejected\';\n        readonly message: string;\n    };\n};',
+  },
+  {
+    name: 'DiorRemoteResumeRequest',
+    declaration: 'export interface DiorRemoteResumeRequest {\n    readonly ref: DiorRunRef;\n}',
+  },
+  {
+    name: 'DiorRemoteStartRequest',
+    declaration: 'export interface DiorRemoteStartRequest {\n    readonly objective: string;\n    readonly graphSpec: GraphSpec;\n    readonly repository: string;\n    readonly targetBranch: string;\n    readonly idempotencyKey?: string;\n}',
+  },
+  {
+    name: 'DiorResolvedNodeRunBounds',
+    declaration: 'export interface DiorResolvedNodeRunBounds {\n    readonly maxLeaderOutputBytes: number;\n    readonly maxWorkflowScriptBytes: number;\n    readonly maxWorkflowArgsBytes: number;\n    readonly maxWorkflowResultBytes: number;\n    readonly maxWorkflowItems: number;\n    readonly maxTotalAgents: number;\n}',
+  },
+  {
+    name: 'DiorResumeRequest',
+    declaration: 'export interface DiorResumeRequest {\n    readonly ref: DiorRunRef;\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'DiorRunId',
+    declaration: 'export type DiorRunId = Branded<\'DiorRunId\'>;',
+  },
+  {
+    name: 'DiorRunRef',
+    declaration: 'export interface DiorRunRef {\n    readonly id: DiorRunId;\n    readonly revision: number;\n}',
+  },
+  {
+    name: 'DiorRunSnapshot',
+    declaration: 'export interface DiorRunSnapshot extends DiorRunRef {\n    readonly revision: number;\n    readonly rootSessionId: SessionId;\n    readonly objective: string;\n    readonly idempotencyKey: string;\n    readonly status: DiorRunStatus;\n    readonly goal?: DiorGoalRef;\n    readonly graphSpec: GraphSpec;\n    readonly nodes: readonly DiorNodeSnapshot[];\n    readonly repository: string;\n    readonly targetBranch: string;\n    readonly worktree?: DiorWorktreeRef;\n    readonly failure?: DiorFailure;\n}',
+  },
+  {
+    name: 'DiorRunState',
+    declaration: 'export type DiorRunState = \'running\' | \'blocked\' | \'complete\';',
+  },
+  {
+    name: 'DiorRunStatus',
+    declaration: 'export type DiorRunStatus = \'provisioning\' | \'ready\' | \'failed\' | \'interrupted\';',
+  },
+  {
+    name: 'DiorRunView',
+    declaration: 'export interface DiorRunView extends DiorRunSnapshot {\n    readonly goalCurrent?: DiorGoalCurrent;\n    readonly taskCurrent: readonly DiorTaskCurrent[];\n}',
+  },
+  {
+    name: 'DiorStartRequest',
+    declaration: 'export interface DiorStartRequest {\n    readonly objective: string;\n    readonly graphSpec: unknown;\n    readonly repository: string;\n    readonly targetBranch: string;\n    readonly idempotencyKey?: string;\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'DiorTaskCurrent',
+    declaration: 'export interface DiorTaskCurrent {\n    readonly id: TeamTaskId;\n    readonly revision: number;\n    readonly status: \'pending\' | \'in_progress\' | \'completed\' | \'deleted\';\n    readonly ready: boolean;\n}',
+  },
+  {
+    name: 'DiorUpdateNodeProfileRequest',
+    declaration: 'export interface DiorUpdateNodeProfileRequest extends DiorControllerRef {\n    readonly nodeId: DiorNodeId;\n    readonly profile: DiorProviderProfileSnapshot;\n}',
+  },
+  {
+    name: 'DiorVerificationSpec',
+    declaration: 'export interface DiorVerificationSpec {\n    readonly workspacePath: string;\n    readonly worktreePath: string;\n    readonly expected: {\n        readonly repoIdentity: string;\n        readonly head: string;\n        readonly branch: string | null;\n    };\n    readonly artifacts: readonly {\n        readonly relativePath: string;\n        readonly size: number;\n        readonly sha256: string;\n    }[];\n    readonly tests?: DiorVerificationTestCommand;\n}',
+  },
+  {
+    name: 'DiorVerificationTestCommand',
+    declaration: 'export interface DiorVerificationTestCommand {\n    readonly command: readonly string[];\n    readonly timeoutMs?: number;\n}',
+  },
+  {
+    name: 'DiorWorkflowDefinition',
+    declaration: 'export interface DiorWorkflowDefinition {\n    readonly id: DiorWorkflowId;\n    readonly revision: number;\n    readonly summary: string;\n    readonly profiles: {\n        readonly [profileId: string]: PhaseProfile;\n    };\n    readonly nodes: readonly GraphSpecNode[];\n}',
+  },
+  {
+    name: 'DiorWorkflowId',
+    declaration: 'export type DiorWorkflowId = \'bug-fix\' | \'new-feature\' | \'behavior-change\' | \'refactor\' | \'research\' | \'mvp\';',
+  },
+  {
+    name: 'DiorWorkflowSelection',
+    declaration: 'export interface DiorWorkflowSelection {\n    readonly id: DiorWorkflowId;\n    readonly reason: string;\n    readonly ambiguous: boolean;\n}',
+  },
+  {
+    name: 'DiorWorktreeRef',
+    declaration: 'export interface DiorWorktreeRef {\n    readonly path: string;\n    readonly branch: string;\n}',
+  },
+  {
+    name: 'DiorWorktreeRunId',
+    declaration: 'export type DiorWorktreeRunId = Branded<\'DiorWorktreeRunId\'>;',
+  },
+  {
     name: 'DirectoryEntry',
     declaration: 'export interface DirectoryEntry {\n    name: string;\n    path: string;\n    hidden: boolean;\n}',
   },
@@ -4031,6 +4747,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface FsWriteOutcome {\n    operation: \'create\' | \'update\';\n    version: FsVersion;\n    before: string | null;\n    after: string;\n}',
   },
   {
+    name: 'GateEvidence',
+    declaration: 'export interface GateEvidence {\n    readonly name: string;\n    readonly receipt: VerificationReceipt;\n}',
+  },
+  {
     name: 'GenerateOptions',
     declaration: 'export interface GenerateOptions {\n    provider: string;\n    model: string;\n    reasoningEffort?: ReasoningEffortId;\n    messages: Message[];\n    system?: string;\n    tools?: ToolSchema[];\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n    signal?: AbortSignal;\n    sessionId?: Branded<\'SessionId\'>;\n    purpose?: \'compaction\' | \'session-title\';\n}',
   },
@@ -4041,6 +4761,30 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'GenericResultView',
     declaration: 'export interface GenericResultView {\n    card: \'generic\';\n    title?: string;\n    content?: ContentBlock[];\n}',
+  },
+  {
+    name: 'GitCommitRequest',
+    declaration: 'export interface GitCommitRequest {\n    readonly worktreePath: string;\n    readonly runId: string;\n    readonly nodeId: DiorNodeId;\n    readonly attemptId: DiorAttemptId;\n    readonly commitType: string;\n    readonly commitScope: string | null;\n    readonly subject: string;\n    readonly bodyParagraphs: readonly string[];\n    readonly gates: readonly GateEvidence[];\n    readonly expectedPaths: readonly string[];\n    readonly authorName: string;\n    readonly authorEmail: string;\n    readonly timeoutMs?: number;\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'GitCommitResult',
+    declaration: 'export interface GitCommitResult {\n    readonly ok: boolean;\n    readonly commit: string | null;\n    readonly alreadyPresent: boolean;\n    readonly message: string | null;\n    readonly failures: readonly GitGatewayFailure[];\n}',
+  },
+  {
+    name: 'GitGatewayErrorCode',
+    declaration: 'export type GitGatewayErrorCode = \'invalid-input\' | \'path-not-absolute\' | \'path-traversal\' | \'worktree-not-found\' | \'command-not-executable\' | \'verification-failed\' | \'spawn-failed\' | \'output-overflow\' | \'host-unavailable\' | \'cancelled\' | \'timeout\' | \'quiescence-timeout\' | \'git-executable-invalid\' | \'git-failed\' | \'git-output-invalid\' | \'unexpected-paths\' | \'nothing-to-commit\' | \'remote-diverged\' | \'transport-failed\' | \'transport-output-invalid\';',
+  },
+  {
+    name: 'GitGatewayFailure',
+    declaration: 'export interface GitGatewayFailure {\n    readonly code: GitGatewayErrorCode;\n    readonly message: string;\n}',
+  },
+  {
+    name: 'GitPushRequest',
+    declaration: 'export interface GitPushRequest {\n    readonly worktreePath: string;\n    readonly nodeId: DiorNodeId;\n    readonly remote: string;\n    readonly branch: string;\n    readonly head: string;\n    readonly timeoutMs?: number;\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'GitPushResult',
+    declaration: 'export interface GitPushResult {\n    readonly ok: boolean;\n    readonly ref: string | null;\n    readonly remoteHead: string | null;\n    readonly alreadyPresent: boolean;\n    readonly failures: readonly GitGatewayFailure[];\n}',
   },
   {
     name: 'GoalActivation',
@@ -4081,6 +4825,18 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'GrantRecord',
     declaration: 'export interface GrantRecord {\n    readonly kind: \'grant\';\n    readonly payload: unknown;\n}',
+  },
+  {
+    name: 'GraphSpec',
+    declaration: 'export interface GraphSpec {\n    readonly version: 1;\n    readonly workflowDefinitionId: string;\n    readonly selectionReason: string;\n    readonly profiles: {\n        readonly [profileId: DiorProfileId]: PhaseProfile;\n    };\n    readonly nodes: readonly GraphSpecNode[];\n}',
+  },
+  {
+    name: 'GraphSpecNode',
+    declaration: 'export interface GraphSpecNode {\n    readonly id: DiorNodeId;\n    readonly kind: DiorNodeKind;\n    readonly dependsOn: readonly DiorNodeId[];\n    readonly profileId: DiorProfileId;\n    readonly mutating: boolean;\n    readonly conditional: boolean;\n    readonly title: string;\n    readonly instructions: string;\n}',
+  },
+  {
+    name: 'HostVerification',
+    declaration: 'export interface HostVerification {\n    readonly passed: boolean;\n    readonly available: boolean;\n    readonly failures: readonly WorktreeVerificationFailure[];\n}',
   },
   {
     name: 'ImageAttachmentLimits',
@@ -4343,6 +5099,58 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface ManualCompactAgentContext extends CompactionAgentContext {\n    runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T>;\n}',
   },
   {
+    name: 'MemoryCandidateCategory',
+    declaration: 'export type MemoryCandidateCategory = \'user\' | \'project\' | \'skill-domain\';',
+  },
+  {
+    name: 'MemoryCandidateControlRequest',
+    declaration: 'export interface MemoryCandidateControlRequest {\n    readonly candidateId?: MemoryCandidateId;\n    readonly id?: MemoryCandidateId;\n    readonly expectedRevision: number;\n}',
+  },
+  {
+    name: 'MemoryCandidateId',
+    declaration: 'export type MemoryCandidateId = Branded<\'MemoryCandidateId\'>;',
+  },
+  {
+    name: 'MemoryCandidateInput',
+    declaration: 'export interface MemoryCandidateInput {\n    readonly content: string;\n    readonly file?: MemoryFileName;\n    readonly target?: MemoryFileName;\n    readonly origin?: MemoryCandidateOrigin;\n    readonly category?: MemoryCandidateCategory;\n}',
+  },
+  {
+    name: 'MemoryCandidateOrigin',
+    declaration: 'export type MemoryCandidateOrigin = \'review\' | \'host_verify\';',
+  },
+  {
+    name: 'MemoryCandidateSnapshot',
+    declaration: 'export interface MemoryCandidateSnapshot {\n    readonly id: MemoryCandidateId;\n    readonly revision: number;\n    readonly file: MemoryFileName;\n    readonly content: string;\n    readonly contentSha256: string;\n    readonly origin: MemoryCandidateOrigin;\n    readonly category: MemoryCandidateCategory;\n    readonly status: MemoryCandidateStatus;\n}',
+  },
+  {
+    name: 'MemoryCandidateStatus',
+    declaration: 'export type MemoryCandidateStatus = \'pending\' | \'accepting\' | \'accepted\' | \'rejected\';',
+  },
+  {
+    name: 'MemoryFileName',
+    declaration: 'export type MemoryFileName = \'MEMORY.md\' | \'USER.md\';',
+  },
+  {
+    name: 'MemoryRecallBlock',
+    declaration: 'export interface MemoryRecallBlock {\n    readonly type: \'text\';\n    readonly text: string;\n    readonly trust: \'untrusted\';\n    readonly provenance: MemorySourceAttribution;\n}',
+  },
+  {
+    name: 'MemoryRecallRequest',
+    declaration: 'export interface MemoryRecallRequest {\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'MemoryRecallResult',
+    declaration: 'export interface MemoryRecallResult {\n    readonly blocks: MemoryRecallBlock[];\n    readonly content: string;\n    readonly message: UserMessage;\n    readonly sources: MemorySourceRecord[];\n    readonly event: DiorMemoryRecallEvent;\n}',
+  },
+  {
+    name: 'MemorySourceAttribution',
+    declaration: 'export interface MemorySourceAttribution {\n    readonly file: MemoryFileName;\n    readonly path: string;\n    readonly bytes: number;\n    readonly sha256: string;\n    readonly truncated: boolean;\n}',
+  },
+  {
+    name: 'MemorySourceRecord',
+    declaration: 'export interface MemorySourceRecord {\n    readonly file: MemoryFileName;\n    readonly path: string;\n    readonly content: string;\n    readonly bytes: number;\n    readonly sha256: string;\n    readonly truncated: boolean;\n}',
+  },
+  {
     name: 'Message',
     declaration: 'export interface Message {\n    readonly id: MessageId;\n    readonly role: \'system\' | \'user\' | \'assistant\';\n    readonly content: ContentBlock[];\n    readonly source: MessageSource;\n}',
   },
@@ -4483,6 +5291,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface PermissionSelect {\n    options: PresetOption[];\n    currentValue: string;\n}',
   },
   {
+    name: 'PhaseProfile',
+    declaration: 'export interface PhaseProfile {\n    readonly provider: DiorContractProvider;\n    readonly model: string;\n    readonly reasoningEffort: string;\n}',
+  },
+  {
     name: 'PostToolDecision',
     declaration: 'export type PostToolDecision = {\n    kind: \'accept\';\n    content?: ContentBlock[];\n    value?: never;\n    additionalContexts?: UserMessage[];\n} | {\n    kind: \'accept\';\n    value: JsonValue;\n    content?: never;\n    additionalContexts?: UserMessage[];\n} | {\n    kind: \'block\';\n    feedback: ContentBlock[];\n    additionalContexts?: UserMessage[];\n};',
   },
@@ -4581,6 +5393,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'PtcDispatchLog',
     declaration: 'export interface PtcDispatchLog {\n    readonly exec: ToolExecution;\n    readonly agent?: Agent;\n    readonly subCallId: ToolCallId;\n    readonly name: string;\n    readonly isError: boolean;\n    readonly content: ContentBlock[];\n}',
+  },
+  {
+    name: 'PullRequestCreateRequest',
+    declaration: 'export interface PullRequestCreateRequest {\n    readonly worktreePath: string;\n    readonly nodeId: DiorNodeId;\n    readonly branch: string;\n    readonly targetBranch: string;\n    readonly title: string;\n    readonly bodyParagraphs: readonly string[];\n    readonly evidence: readonly GateEvidence[];\n    readonly timeoutMs?: number;\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'PullRequestCreateResult',
+    declaration: 'export interface PullRequestCreateResult {\n    readonly ok: boolean;\n    readonly url: string | null;\n    readonly alreadyPresent: boolean;\n    readonly failures: readonly GitGatewayFailure[];\n}',
   },
   {
     name: 'ReadFileLine',
@@ -4729,6 +5549,22 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SearchResultView',
     declaration: 'export type SearchResultView = SearchMatchesResultView | SearchPathsResultView;',
+  },
+  {
+    name: 'SecurityTriggerClass',
+    declaration: 'export type SecurityTriggerClass = \'auth\' | \'credentials\' | \'filesystem-boundary\' | \'external-api\' | \'database\' | \'user-input\' | \'cryptography\';',
+  },
+  {
+    name: 'SecurityTriggerHit',
+    declaration: 'export interface SecurityTriggerHit {\n    readonly trigger: SecurityTriggerClass;\n    readonly matchedPaths: readonly string[];\n    readonly matchedContent: readonly string[];\n}',
+  },
+  {
+    name: 'SecurityTriggerInput',
+    declaration: 'export interface SecurityTriggerInput {\n    readonly changedPaths: readonly string[];\n    readonly diffText: string;\n}',
+  },
+  {
+    name: 'SecurityTriggerResult',
+    declaration: 'export interface SecurityTriggerResult {\n    readonly hits: readonly SecurityTriggerHit[];\n    readonly triggered: boolean;\n}',
   },
   {
     name: 'SendTeamMessageRequest',
@@ -5347,8 +6183,12 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type StreamChunk = {\n    type: \'block-start\';\n    index: number;\n    blockType: ContentBlockType;\n} | {\n    type: \'text-delta\';\n    index: number;\n    text: string;\n} | {\n    type: \'reasoning-delta\';\n    index: number;\n    text: string;\n} | {\n    type: \'tool-call-delta\';\n    index: number;\n    id: ToolCallId;\n    name?: string;\n    argumentsDelta: string;\n} | {\n    type: \'block-end\';\n    index: number;\n    block: ContentBlock;\n} | {\n    type: \'usage\';\n    usage: TokenUsage;\n} | {\n    type: \'finish\';\n    reason: FinishReason;\n    replayState?: ReplayEnvelope;\n};',
   },
   {
+    name: 'SubagentAgentOptionKey',
+    declaration: 'export type SubagentAgentOptionKey = \'provider\' | \'model\' | \'reasoningEffort\' | \'maxTokens\';',
+  },
+  {
     name: 'SubagentCapabilities',
-    declaration: 'export interface SubagentCapabilities {\n    readonly agentOptions: boolean;\n    readonly outputSchema: boolean;\n    readonly depthLimit: boolean;\n    readonly toolFilter: boolean;\n    readonly persona: boolean;\n}',
+    declaration: 'export interface SubagentCapabilities {\n    readonly agentOptions: boolean;\n    readonly supportedAgentOptions?: readonly SubagentAgentOptionKey[];\n    readonly outputSchema: boolean;\n    readonly depthLimit: boolean;\n    readonly toolFilter: boolean;\n    readonly persona: boolean;\n    readonly cwd: boolean;\n}',
   },
   {
     name: 'SubagentCatalog',
@@ -5428,7 +6268,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubagentStartRequest',
-    declaration: 'export interface SubagentStartRequest {\n    readonly label?: string;\n    readonly prompt: ContentBlock[];\n    readonly parent: Agent;\n    readonly signal: AbortSignal;\n    readonly agentOptions?: AgentOptions;\n    readonly outputSchema?: ObjectJsonSchema;\n    readonly maxDepth?: number;\n    readonly toolFilter?: ToolRestriction;\n    readonly persona?: string;\n}',
+    declaration: 'export interface SubagentStartRequest {\n    readonly label?: string;\n    readonly prompt: ContentBlock[];\n    readonly parent: Agent;\n    readonly signal: AbortSignal;\n    readonly agentOptions?: AgentOptions;\n    readonly outputSchema?: ObjectJsonSchema;\n    readonly maxDepth?: number;\n    readonly toolFilter?: ToolRestriction;\n    readonly cwd?: string;\n    readonly persona?: string;\n}',
   },
   {
     name: 'SubagentStopReason',
@@ -5645,6 +6485,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'TerminalWaitReason',
     declaration: 'export type TerminalWaitReason = \'stdin_read\' | \'inferred_idle\' | \'timeout\' | \'session_exit\';',
+  },
+  {
+    name: 'TestClaim',
+    declaration: 'export interface TestClaim {\n    readonly passed: boolean;\n}',
+  },
+  {
+    name: 'TestObservation',
+    declaration: 'export interface TestObservation {\n    readonly exitCode: number | null;\n    readonly signal: string | null;\n    readonly stdout: string;\n    readonly stderr: string;\n    readonly truncated: boolean;\n}',
   },
   {
     name: 'TokenMeasurement',
@@ -5887,8 +6735,32 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface UserMessage extends Message {\n    readonly role: \'user\';\n}',
   },
   {
+    name: 'VerificationKind',
+    declaration: 'export type VerificationKind = \'host_verify\' | \'security_review\' | \'test\' | \'build\' | \'lint\' | \'typecheck\';',
+  },
+  {
+    name: 'VerificationOutcome',
+    declaration: 'export interface VerificationOutcome {\n    readonly passed: boolean;\n    readonly failureCodes: readonly string[];\n}',
+  },
+  {
+    name: 'VerificationReceipt',
+    declaration: 'export interface VerificationReceipt {\n    readonly kind: VerificationKind;\n    readonly target: VerificationTarget;\n    readonly outcome: VerificationOutcome;\n    readonly producingAttemptId: DiorAttemptId;\n    readonly timestamp: string;\n}',
+  },
+  {
+    name: 'VerificationTarget',
+    declaration: 'export interface VerificationTarget {\n    readonly worktreePath: string;\n    readonly repoIdentity: string;\n    readonly branch: string | null;\n    readonly head: string;\n}',
+  },
+  {
     name: 'VerifiedWebhookDelivery',
     declaration: 'export interface VerifiedWebhookDelivery<K extends string = string> {\n    readonly kind: K;\n    readonly source: WebhookSourceId;\n    readonly deliveryId: WebhookDeliveryId;\n    readonly event: WebhookEventOf<K>;\n    readonly receivedAt: number;\n}',
+  },
+  {
+    name: 'VerifyTestsRequest',
+    declaration: 'export interface VerifyTestsRequest {\n    readonly worktreePath: string;\n    readonly repoIdentity: string;\n    readonly branch: string | null;\n    readonly head: string;\n    readonly command: readonly string[];\n    readonly attemptId: string;\n    readonly claim: TestClaim;\n    readonly timeoutMs?: number;\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'VerifyTestsResult',
+    declaration: 'export interface VerifyTestsResult {\n    readonly ok: boolean;\n    readonly receipt: VerificationReceipt | null;\n    readonly observation: TestObservation | null;\n    readonly failures: readonly GitGatewayFailure[];\n}',
   },
   {
     name: 'WebBootBatch',
@@ -6040,7 +6912,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'WorkflowStartRequest',
-    declaration: 'export interface WorkflowStartRequest {\n    script: string;\n    meta: WorkflowMeta;\n    args?: unknown;\n    subagentProvider?: string;\n    maxTotalAgents?: number;\n    parent: Agent;\n    signal?: AbortSignal;\n}',
+    declaration: 'export interface WorkflowStartRequest {\n    script: string;\n    meta: WorkflowMeta;\n    args?: unknown;\n    subagentProvider?: string;\n    subagentModel?: string;\n    subagentReasoningEffort?: ReasoningEffortId;\n    subagentCwd?: string;\n    childRouteLocked?: boolean;\n    maxTotalAgents?: number;\n    parent: Agent;\n    signal?: AbortSignal;\n}',
   },
   {
     name: 'WorkflowStopReason',
@@ -6109,6 +6981,82 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'WorkspaceView',
     declaration: 'export interface WorkspaceView {\n    readonly workspaceId: WorkspaceId;\n    readonly path: string;\n    readonly title: string;\n    readonly sessionIds: readonly SessionId[];\n    readonly createdAt: string;\n    readonly updatedAt: string;\n}',
+  },
+  {
+    name: 'WorktreeArtifactManifestEntry',
+    declaration: 'export interface WorktreeArtifactManifestEntry {\n    readonly relativePath: string;\n    readonly size: number;\n    readonly sha256: string;\n}',
+  },
+  {
+    name: 'WorktreeArtifactVerification',
+    declaration: 'export interface WorktreeArtifactVerification {\n    readonly passed: boolean;\n    readonly entries: readonly WorktreeArtifactVerificationEntry[];\n    readonly failures: readonly WorktreeVerificationFailure[];\n}',
+  },
+  {
+    name: 'WorktreeArtifactVerificationEntry',
+    declaration: 'export interface WorktreeArtifactVerificationEntry {\n    readonly relativePath: string;\n    readonly size?: number;\n    readonly sha256?: string;\n    readonly passed: boolean;\n}',
+  },
+  {
+    name: 'WorktreeCleanupRequest',
+    declaration: 'export interface WorktreeCleanupRequest {\n    readonly repo: WorktreeExpectedRepo;\n    readonly worktreePath: string;\n    readonly deleteBranch: boolean;\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'WorktreeCleanupResult',
+    declaration: 'export interface WorktreeCleanupResult {\n    readonly ok: boolean;\n    readonly failures: readonly WorktreeManagerFailure[];\n}',
+  },
+  {
+    name: 'WorktreeCreateRequest',
+    declaration: 'export interface WorktreeCreateRequest {\n    readonly repo: WorktreeExpectedRepo;\n    readonly baseRef: string;\n    readonly runId: DiorWorktreeRunId;\n    readonly attemptOrdinal: number;\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'WorktreeCreateResult',
+    declaration: 'export interface WorktreeCreateResult {\n    readonly ok: boolean;\n    readonly identity: WorktreeIdentity | null;\n    readonly failures: readonly WorktreeManagerFailure[];\n}',
+  },
+  {
+    name: 'WorktreeDiffCheck',
+    declaration: 'export interface WorktreeDiffCheck {\n    readonly passed: boolean;\n    readonly checkPassed: boolean;\n    readonly paths: readonly string[];\n    readonly unexpectedPaths: readonly string[];\n}',
+  },
+  {
+    name: 'WorktreeExpectedIdentity',
+    declaration: 'export interface WorktreeExpectedIdentity {\n    readonly repoIdentity: string;\n    readonly head: string;\n    readonly branch: string | null;\n}',
+  },
+  {
+    name: 'WorktreeExpectedRepo',
+    declaration: 'export interface WorktreeExpectedRepo {\n    readonly repositoryPath: string;\n    readonly repoIdentity: string;\n}',
+  },
+  {
+    name: 'WorktreeManagerErrorCode',
+    declaration: 'export type WorktreeManagerErrorCode = \'invalid-input\' | \'path-not-absolute\' | \'path-traversal\' | \'path-outside-root\' | \'git-executable-invalid\' | \'not-repository\' | \'repo-identity-mismatch\' | \'base-ref-unavailable\' | \'base-ref-mismatch\' | \'branch-already-exists\' | \'worktree-already-exists\' | \'worktree-path-occupied\' | \'worktree-not-found\' | \'worktree-unmanaged\' | \'worktree-dirty\' | \'unexpected-paths\' | \'git-failed\' | \'git-spawn-failed\' | \'output-overflow\' | \'git-output-invalid\' | \'host-unavailable\' | \'cancelled\' | \'timeout\' | \'quiescence-timeout\';',
+  },
+  {
+    name: 'WorktreeManagerFailure',
+    declaration: 'export interface WorktreeManagerFailure {\n    readonly code: WorktreeManagerErrorCode;\n    readonly message: string;\n}',
+  },
+  {
+    name: 'WorktreeStatusRequest',
+    declaration: 'export interface WorktreeStatusRequest {\n    readonly repo: WorktreeExpectedRepo;\n    readonly worktreePath: string;\n    readonly expectedPaths: readonly string[];\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'WorktreeStatusResult',
+    declaration: 'export interface WorktreeStatusResult {\n    readonly ok: boolean;\n    readonly identity: WorktreeIdentity | null;\n    readonly clean: boolean | null;\n    readonly changedPaths: readonly string[];\n    readonly unexpectedPaths: readonly string[];\n    readonly failures: readonly WorktreeManagerFailure[];\n}',
+  },
+  {
+    name: 'WorktreeVerification',
+    declaration: 'export interface WorktreeVerification {\n    readonly passed: boolean;\n    readonly identity: WorktreeIdentity | null;\n    readonly clean: boolean | null;\n    readonly diff: WorktreeDiffCheck | null;\n    readonly failures: readonly WorktreeVerificationFailure[];\n}',
+  },
+  {
+    name: 'WorktreeVerificationErrorCode',
+    declaration: 'export type WorktreeVerificationErrorCode = \'invalid-input\' | \'path-not-absolute\' | \'path-traversal\' | \'path-outside-root\' | \'execution-world-mismatch\' | \'git-executable-invalid\' | \'unsafe-git-config\' | \'repo-identity-unavailable\' | \'no-follow-unavailable\' | \'host-state-changed\' | \'artifact-path-invalid\' | \'workspace-unavailable\' | \'worktree-unavailable\' | \'worktree-symlink\' | \'not-repository\' | \'repo-identity-mismatch\' | \'top-level-mismatch\' | \'head-mismatch\' | \'branch-mismatch\' | \'detached-mismatch\' | \'git-failed\' | \'git-spawn-failed\' | \'output-overflow\' | \'git-output-invalid\' | \'diff-check-failed\' | \'diff-mismatch\' | \'artifact-missing\' | \'artifact-symlink\' | \'artifact-outside-root\' | \'artifact-not-regular\' | \'artifact-too-large\' | \'artifact-size-mismatch\' | \'artifact-digest-mismatch\' | \'artifact-read-failed\' | \'artifact-changed\' | \'host-unavailable\' | \'cancelled\' | \'timeout\' | \'quiescence-timeout\' | \'not-checked\';',
+  },
+  {
+    name: 'WorktreeVerificationFailure',
+    declaration: 'export interface WorktreeVerificationFailure {\n    readonly code: WorktreeVerificationErrorCode;\n    readonly message: string;\n}',
+  },
+  {
+    name: 'WorktreeVerifyRequest',
+    declaration: 'export interface WorktreeVerifyRequest {\n    readonly workspacePath: string;\n    readonly worktreePath: string;\n    readonly expected: WorktreeExpectedIdentity;\n    readonly artifacts: readonly WorktreeArtifactManifestEntry[];\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'WorktreeVerifyResult',
+    declaration: 'export interface WorktreeVerifyResult {\n    readonly ok: boolean;\n    readonly readOnly: true;\n    readonly worktree: WorktreeVerification;\n    readonly artifact: WorktreeArtifactVerification;\n    readonly host: HostVerification;\n}',
   },
 ]
 

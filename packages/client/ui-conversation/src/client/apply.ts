@@ -310,9 +310,33 @@ export function apply(ctx: Context): void {
         },
         command: async (line) => {
           const session = sessions.binding(sessionId)?.session
-          if (session === undefined) return false
+          // A command typed before this session exists has nowhere to run.
+          // Saying so beats consuming the line silently, which reads as the
+          // composer ignoring the key.
+          if (session === undefined) {
+            shell.notify('error', t('command.noSession'))
+            return false
+          }
           const result = await session.command(line)
-          return result.ok && result.value.matched
+          // The host executor logs a matched command's own outcome, which the
+          // flow renders. Everything else dies here unless it is surfaced: a
+          // transport failure, and a line no registered command claimed.
+          if (!result.ok) {
+            shell.notify('error', t('command.transportFailed'))
+            return false
+          }
+          if (!result.value.matched) {
+            shell.notify('error', t('command.unknown', { command: line.trim().split(/\s+/u)[0] ?? line }))
+            return false
+          }
+          // A matched command that refused states why. The flow renders that
+          // outcome too, but the hero composer has no flow yet, so without this
+          // the refusal is invisible and the line reads as ignored.
+          if (result.value.rejection !== undefined) {
+            shell.notify('error', result.value.rejection)
+            return false
+          }
+          return true
         },
         hooks: {
           notices: shell.notices,
@@ -330,7 +354,9 @@ export function apply(ctx: Context): void {
     yield registerComposerBar()
   })
 
-  ctx.plugin(ConversationController, { input: inputHub, blocks: composerBlocks })
+  ctx.plugin(ConversationController, {
+    input: inputHub, blocks: composerBlocks, conversationStore, slots: ctx.slots,
+  })
   ctx.plugin(todoDockEntry)
   ctx.plugin(queueDockEntry)
 }

@@ -58,7 +58,7 @@ kind: "package-reference"
 
 ### 读取缓存值
 
-`cachedSnapshot(meta)` 以零 I/O 从存储域的内存表同步提供客户端值。它只接受身份匹配的记录以及版本和 schema 均匹配的 key，再按所服务行的最低水位返回 `{ asOfSeq, values }` 切面。对于未知 id、无关生命周期、缺失或外来的记录文档，或没有可用行的情况，它返回 `undefined`。`coldSnapshot(meta, events)` 接受完整有序日志，在折叠时跳过已检查点化的前缀，并在自身不读取持久化层的情况下刷新记录。
+`cachedSnapshot(meta)` 以零 I/O 从存储域的内存表同步提供客户端值。它只接受身份匹配的记录以及版本和 schema 均匹配的 key，再按所服务行的最低水位返回 `{ asOfSeq, values }` 切面。对于未知 id、无关生命周期、缺失或外来的记录文档，或没有可用行的情况，它返回 `undefined`。`coldSnapshot(meta, events)` 接受完整有序日志，在折叠时跳过已检查点化的前缀，并在自身不读取持久化层的情况下刷新记录。`hasStaleRows(meta)` 告诉 `cachedSnapshot` 的调用方：这份身份匹配记录中是否存在版本不匹配的行——这是 `cachedSnapshot` 自身无法呈现的事实，因为不匹配的行只会让其 key 从所服务视图中缺席，与会话从未产生过该 key 时的表现无法区分。为冷列表提供服务的调用方用它来决定是否改为在完整日志上回退到 `coldSnapshot`，而不是默默提供一份不完整的切面（否则 `stateVersion` 提升会让某个未开启会话的投影值从列表中消失，直到该会话下次被开启为止）。
 
 ### 缓存保证什么
 

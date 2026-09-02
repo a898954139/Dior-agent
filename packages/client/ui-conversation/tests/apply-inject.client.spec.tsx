@@ -1,12 +1,16 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
-import type { ISession } from '@deepseek-ai/dsh-api-session-controller/client'
+import { act, render } from '@testing-library/react'
+import type { ISession, SessionListState, SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import {
-  SlotTestRuntime, stubSettingsScope, usePinnedBrowserLanguages,
+  SlotTestRuntime, bindSnapshotSelector, makeTranslate, sessionSnapshot as sessionFixture, stubSettingsScope,
+  usePinnedBrowserLanguages,
 } from '@deepseek-ai/dsh-client-test-runtime'
 import type { SessionBehaviorOverrides } from '@deepseek-ai/dsh-client-test-runtime'
+import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
 import {
   apply, inject, type ComposerBarInjected, type ConversationInjected,
   type ConversationSessionInjected, type ViewTab,
@@ -14,6 +18,9 @@ import {
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import { createConversationStore } from '../src/client/stores.ts'
+import { EMPTY_CONVERSATION_SNAPSHOT } from '../src/client/contract/snapshot.ts'
+import { ConversationSessionHeader } from '../src/client/skeleton/ConversationSession.tsx'
+import { en } from '../src/client/locales.ts'
 
 usePinnedBrowserLanguages('zh-CN')
 
@@ -27,6 +34,7 @@ function sessionFakeFor() {
     loadOlder: vi.fn<ISession['loadOlder']>(() => Promise.resolve()),
     prompt: vi.fn<ISession['prompt']>(() => Promise.resolve({ ok: true, value: { accepted: true } })),
     cancel: vi.fn<ISession['cancel']>(() => Promise.resolve({ ok: true, value: { accepted: true } })),
+    command: vi.fn<ISession['command']>(() => Promise.resolve({ ok: true, value: { matched: true } })),
   } satisfies SessionBehaviorOverrides
 }
 
@@ -157,6 +165,46 @@ describe('Conversation inject API', () => {
     await b.runtime.dispose()
   })
 
+  it('tells the writer why a command line went nowhere instead of consuming it silently', async () => {
+    const b = await bench()
+    const notices = () => b.composerApi(ROOT).hooks.notices.getSnapshot()
+
+    // A line no registered command claims: without a notice this reads as the
+    // composer ignoring the key, which is what made a rejected /create-task
+    // look like nothing happened at all.
+    b.sessionFake.command.mockResolvedValueOnce({ ok: true, value: { matched: false } })
+    expect(await b.composerApi(ROOT).command!('/nope')).toBe(false)
+    expect(notices()?.level).toBe('error')
+    expect(notices()?.text).toContain('/nope')
+
+    // A line that never reached the host at all.
+    b.sessionFake.command.mockResolvedValueOnce({
+      ok: false, error: { code: 'internal', message: 'transport died', details: {} },
+    })
+    const beforeTransport = notices()?.seq ?? 0
+    expect(await b.composerApi(ROOT).command!('/create-task x')).toBe(false)
+    expect(notices()?.level).toBe('error')
+    expect(notices()?.seq).toBeGreaterThan(beforeTransport)
+
+    // A matched command that refused: the hero composer has no flow to render
+    // that outcome, so the refusal has to reach the writer here or it reads as
+    // the line being ignored.
+    b.sessionFake.command.mockResolvedValueOnce({
+      ok: true,
+      value: { matched: true, rejection: 'Dior-agent already has a run for this agent.' },
+    })
+    expect(await b.composerApi(ROOT).command!('/create-task x')).toBe(false)
+    expect(notices()?.level).toBe('error')
+    expect(notices()?.text).toBe('Dior-agent already has a run for this agent.')
+
+    // A matched command that succeeded settles through its own durable
+    // outcome; the composer adds no notice of its own.
+    const beforeMatched = notices()?.seq ?? 0
+    expect(await b.composerApi(ROOT).command!('/create-task x')).toBe(true)
+    expect(notices()?.seq).toBe(beforeMatched)
+    await b.runtime.dispose()
+  })
+
   it('moves a draft only when Workspace navigation changes Session', async () => {
     const b = await bench()
     const resident = b.residentApi(ROOT)
@@ -218,6 +266,98 @@ describe('Conversation inject API', () => {
     removeNamed()
     removeBare()
     unsubscribe()
+    await b.runtime.dispose()
+  })
+})
+
+describe('selectView reaches the live-mounted tablist', () => {
+  const t = makeTranslate(en, commonEn)
+
+  /** Render the REAL ConversationSessionHeader against a real registry-resolved store instance. */
+  function renderHeader(runtime: SlotTestRuntime, id: SessionId, tabs: readonly ViewTab[]) {
+    const instance = runtime.storeOf('conversation.session.header', id) as ConversationInstance
+    const session = createSnapshotStore<SessionSnapshot>(sessionFixture(id))
+    const sessions = createSnapshotStore<SessionListState>({
+      ids: [id],
+      byId: { [id]: { id, displayTitle: 'R', running: false, blank: false, updatedAt: 1 } },
+      current: id,
+      phase: 'ready', subagentsByParent: {}, jobsBySession: {}, currentAddress: undefined,
+    })
+    return render(
+      <ConversationSessionHeader
+        sessionId={id}
+        SessionProvider={({ children }) => children}
+        useSession={bindSnapshotSelector(session)}
+        useSessions={bindSnapshotSelector(sessions)}
+        useConversation={(() => EMPTY_CONVERSATION_SNAPSHOT) as never}
+        useConversationViews={selector => selector(tabs)}
+        useSessionPendingInteraction={(() => undefined) as never}
+        useWorkspaces={(() => undefined) as never}
+        useProjection={() => undefined}
+        useInput={(() => undefined) as never}
+        inputActions={undefined as never}
+        useChat={() => { throw new Error('unused') }}
+        useTrajectory={() => { throw new Error('unused') }}
+        useStore={bindSnapshotSelector(instance)}
+        actions={instance.actions}
+        renderSlot={(() => null) as never}
+        open={vi.fn()}
+        t={t}
+      />,
+    )
+  }
+
+  it('a null→run edge selects the Dior-agent tab in the already-mounted tablist, no reload', async () => {
+    const b = await bench()
+    b.slots.register(
+      { name: 'conversation.view', id: 'chat', order: 0, label: 'Chat' },
+      (() => null) as never,
+    )
+    const removeDior = b.slots.register(
+      { name: 'conversation.view', id: 'dior-agent', order: 20, label: 'Dior-agent' },
+      (() => null) as never,
+    )
+    await b.runtime.flush()
+    const tabs = b.viewSource(ROOT).getSnapshot()
+    const view = renderHeader(b.runtime, ROOT, tabs)
+
+    expect(view.getByRole('tab', { name: 'Chat' }).getAttribute('aria-selected')).toBe('true')
+    expect(view.queryByRole('tab', { name: 'Dior-agent' })?.getAttribute('aria-selected')).toBe('false')
+
+    // The exact IConversation.selectView path the bridge calls — through the
+    // service face, not a fresh conversationStore.create(id) that would never
+    // reach this already-mounted instance (the defect this fix closes).
+    act(() => { b.runtime.sessions.scope(ROOT)!.get('conversation')!.selectView('dior-agent') })
+
+    expect(view.getByRole('tab', { name: 'Dior-agent' }).getAttribute('aria-selected')).toBe('true')
+    expect(view.getByRole('tab', { name: 'Chat' }).getAttribute('aria-selected')).toBe('false')
+    removeDior()
+    view.unmount()
+    await b.runtime.dispose()
+  })
+
+  it('selectView before mount, then mount → selected (the bridge may fire before tabs mount)', async () => {
+    const b = await bench()
+    b.slots.register(
+      { name: 'conversation.view', id: 'chat', order: 0, label: 'Chat' },
+      (() => null) as never,
+    )
+    const removeDior = b.slots.register(
+      { name: 'conversation.view', id: 'dior-agent', order: 20, label: 'Dior-agent' },
+      (() => null) as never,
+    )
+    await b.runtime.flush()
+    const tabs = b.viewSource(ROOT).getSnapshot()
+
+    // selectView reaches the shared per-session instance before any tablist
+    // for this session has rendered.
+    act(() => { b.runtime.sessions.scope(ROOT)!.get('conversation')!.selectView('dior-agent') })
+
+    const view = renderHeader(b.runtime, ROOT, tabs)
+    // The tablist reads the already-stored selection on its first render.
+    expect(view.getByRole('tab', { name: 'Dior-agent' }).getAttribute('aria-selected')).toBe('true')
+    removeDior()
+    view.unmount()
     await b.runtime.dispose()
   })
 })

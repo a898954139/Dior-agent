@@ -150,6 +150,9 @@ class AcpProvider implements SubagentProvider {
     depthLimit: false,
     toolFilter: false,
     persona: false,
+    // The ACP child's working directory is resolved once from deployment
+    // `cwd` or the parent session; this provider accepts no per-request one.
+    cwd: false,
   }
   // Context contract: an out-of-process ACP child starts fresh — no parent conversation crosses the process boundary.
   readonly inheritsParentContext = false

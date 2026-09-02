@@ -9,6 +9,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
+import type { AgentOptions } from '@deepseek-ai/dsh-agent'
+import type { EffortLevel, SettingSource } from '@anthropic-ai/claude-agent-sdk'
 import {
   assertPositiveFinite,
   NO_START_CAPABILITIES,
@@ -32,14 +34,32 @@ export const inject = ['subagents', 'subprocess']
 
 const DEFAULT_PROVIDER_NAME = 'claude-code'
 
+/** Effort levels accepted by the pinned Claude Agent SDK. */
+export const CLAUDE_CODE_EFFORT_LEVELS = [
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+] as const satisfies readonly EffortLevel[]
+
+/** Native Claude reasoning effort accepted by this provider. */
+export type ClaudeCodeEffortLevel = typeof CLAUDE_CODE_EFFORT_LEVELS[number]
+
 /* jscpd:ignore-start -- sibling product providers intentionally expose
  * overlapping deployment-owned fields without adding a shared config owner. */
-/** Deployment-owned model, permission, environment, and process-release settings. */
+/** Deployment-owned model, reasoning effort, permission, environment, and process-release settings. */
 export interface Config {
   /** Provider name on `ctx.subagents` (default `claude-code`). */
   providerName?: string
   /** Native Claude model fixed for this instance; omitted to inherit Claude settings. */
   model?: string
+  /** Native Claude reasoning effort fixed for this instance; omitted to inherit Claude settings. */
+  reasoningEffort?: ClaudeCodeEffortLevel
+  /** Native settings tiers loaded by Claude Code; omitted to preserve its default lookup. */
+  settingSources?: SettingSource[]
+  /** Additional native Claude tools denied for every run from this provider. */
+  disallowedTools?: string[]
   /**
    * Explicit environment entries layered over the subprocess seam's
    * credential-scrubbed parent environment.
@@ -59,19 +79,75 @@ export interface Config {
 export const Config: z<Config> = z.object({
   providerName: z.string().min(1).default(DEFAULT_PROVIDER_NAME),
   model: z.string().min(1),
+  reasoningEffort: z.union([...CLAUDE_CODE_EFFORT_LEVELS]),
+  settingSources: z.array(z.union(['user', 'project', 'local']))
+    .default(undefined as unknown as SettingSource[]),
+  disallowedTools: z.array(z.string().min(1))
+    .default(undefined as unknown as string[]),
   env: z.dict(z.string()).default({}),
   permissionMode: z.union([...CLAUDE_CODE_PERMISSION_MODES])
     .default(DEFAULT_CLAUDE_CODE_PERMISSION_MODE),
   disposeGraceMs: z.number().default(DEFAULT_DISPOSE_GRACE_MS),
 })
 
-type ResolvedConfig = Omit<Required<Config>, 'model'> & Pick<Config, 'model'>
+type ResolvedConfig = Omit<Required<Config>, 'model' | 'reasoningEffort' | 'settingSources' | 'disallowedTools'>
+  & Pick<Config, 'model' | 'reasoningEffort' | 'settingSources' | 'disallowedTools'>
 /* jscpd:ignore-end */
+
+/** Claude Code accepts only per-run model and reasoning-effort overrides. */
+const CLAUDE_CODE_SUPPORTED_AGENT_OPTIONS = Object.freeze(['model', 'reasoningEffort'] as const)
+
+/** Resolve a request effort against the pinned Claude SDK vocabulary. */
+function resolveEffort(value: string): ClaudeCodeEffortLevel {
+  if ((CLAUDE_CODE_EFFORT_LEVELS as readonly string[]).includes(value)) {
+    return value as ClaudeCodeEffortLevel
+  }
+  throw new Error(
+    `subagent-claude-code: reasoningEffort must be one of ${CLAUDE_CODE_EFFORT_LEVELS.join(', ')}`,
+  )
+}
+
+/** Resolve the provider-supported subset of per-run Agent options. */
+function resolveAgentOptions(
+  options: AgentOptions | undefined,
+  config: ResolvedConfig,
+): { model?: string; effort?: ClaudeCodeEffortLevel } {
+  if (options === undefined) {
+    return {
+      ...config.model === undefined ? {} : { model: config.model },
+      ...config.reasoningEffort === undefined ? {} : { effort: config.reasoningEffort },
+    }
+  }
+  if (options.provider !== undefined) {
+    throw new Error('subagent-claude-code: provider overrides are unsupported; configure the provider instance instead')
+  }
+  if (options.maxTokens !== undefined) {
+    throw new Error('subagent-claude-code: maxTokens overrides are unsupported; configure the provider instance instead')
+  }
+  const unsupported = Object.keys(options).find(key => key !== 'model' && key !== 'reasoningEffort')
+  if (unsupported !== undefined) {
+    throw new Error(`subagent-claude-code: agentOptions.${unsupported} is unsupported; only model and reasoningEffort are supported`)
+  }
+  const reasoningEffort = options.reasoningEffort === undefined
+    ? config.reasoningEffort
+    : resolveEffort(options.reasoningEffort)
+  return {
+    ...options.model === undefined ? config.model === undefined ? {} : { model: config.model } : { model: options.model },
+    ...reasoningEffort === undefined ? {} : { effort: reasoningEffort },
+  }
+}
 
 /* jscpd:ignore-start -- Cordis registration and shared-seam plumbing mirror
  * the Codex sibling; each product's lifecycle remains package-private. */
 class ClaudeCodeProvider implements SubagentProvider {
-  readonly capabilities: SubagentCapabilities = NO_START_CAPABILITIES
+  readonly capabilities: SubagentCapabilities = Object.freeze({
+    ...NO_START_CAPABILITIES,
+    agentOptions: true,
+    supportedAgentOptions: CLAUDE_CODE_SUPPORTED_AGENT_OPTIONS,
+    // The CLI takes its working directory per spawn, so a per-request cwd is
+    // honoured exactly, not approximated.
+    cwd: true,
+  })
   readonly inheritsParentContext = false
 
   constructor(
@@ -81,8 +157,12 @@ class ClaudeCodeProvider implements SubagentProvider {
   ) {}
 
   async start(request: ResolvedSubagentStartRequest) {
+    if (request.signal.aborted) {
+      throw new Error('subagent-claude-code: request was aborted before SDK startup')
+    }
+    const options = resolveAgentOptions(request.agentOptions, this.config)
     const parentCwd = request.parent.session.header.cwd
-    if (parentCwd === undefined) {
+    if (request.cwd === undefined && parentCwd === undefined) {
       throw new Error(
         'subagent-claude-code: no working directory for the child — delegate from a parent session that has one',
       )
@@ -93,13 +173,9 @@ class ClaudeCodeProvider implements SubagentProvider {
         'subagent-claude-code',
         undefined,
         parentCwd,
+        request.cwd,
       )
     } catch (error: unknown) {
-      if (request.signal.aborted) {
-        throw new Error(
-          'subagent-claude-code: request was aborted before SDK startup',
-        )
-      }
       const failure = claudeCodeStartupFailure(error)
       this.ctx.logger.warn(
         `subagent-claude-code "${this.name}": child start failed: %o`,
@@ -109,7 +185,9 @@ class ClaudeCodeProvider implements SubagentProvider {
     }
     const spec: ClaudeCodeRunSpec = {
       cwd,
-      ...this.config.model === undefined ? {} : { model: this.config.model },
+      ...options,
+      ...this.config.settingSources === undefined ? {} : { settingSources: [...this.config.settingSources] },
+      ...this.config.disallowedTools === undefined ? {} : { disallowedTools: [...this.config.disallowedTools] },
       permissionMode: this.config.permissionMode,
       env: this.config.env,
       disposeGraceMs: this.config.disposeGraceMs,
@@ -134,6 +212,9 @@ export function apply(ctx: Context, config: Config): void {
   const resolved: ResolvedConfig = {
     providerName: config.providerName ?? DEFAULT_PROVIDER_NAME,
     ...config.model === undefined ? {} : { model: config.model },
+    ...config.reasoningEffort === undefined ? {} : { reasoningEffort: resolveEffort(config.reasoningEffort) },
+    ...config.settingSources === undefined ? {} : { settingSources: [...config.settingSources] },
+    ...config.disallowedTools === undefined ? {} : { disallowedTools: [...config.disallowedTools] },
     env: config.env as Record<string, string>,
     permissionMode: config.permissionMode ?? DEFAULT_CLAUDE_CODE_PERMISSION_MODE,
     disposeGraceMs: config.disposeGraceMs as number,

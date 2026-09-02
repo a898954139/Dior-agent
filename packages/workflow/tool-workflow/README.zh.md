@@ -31,6 +31,8 @@ kind: "package-reference"
 
 模型提交三个参数：`meta`（必需的身份数据：`name`、`description`，以及可选的 `whenToUse` 与 `phases`）、`script`（必需的纯 JavaScript 脚本体——不含 `export const meta` 语句；工具描述携带完整的编写约定）与 `args`（可选 JSON 对象，作为全局变量 `args` 向脚本公开；裸列表应包装到字段中，使协议 schema 如实表达形态）。
 
+在 `script` 内，`agent(prompt, opts?)` 严格支持 `{ provider?, model?, reasoningEffort?, schema?, label?, phase? }`。如提供 `reasoningEffort`，它必须是非空、由 adapter 所有的 string，并要求选定 provider 支持 `agentOptions` capability；它会与 provider/model 选择一并转发。`effort`、`isolation` 与 `agentType` 等未知选项会被拒绝。
+
 成功返回规范包络 `{ runId, agentsStarted, result }`，向模型渲染为 `workflow "<name>" completed (<count> agent<optional-s>).`，后接 `Return value:` 与美化打印的 JSON。无法启动的工作流——脚本解析或 meta 校验失败——返回模型可以修正的错误。取消与执行失败返回 `Error: workflow run was cancelled` 或 `Error: workflow run failed: <error>`；部分输出绝不会被报告为成功。
 
 ### 运行期间的预期

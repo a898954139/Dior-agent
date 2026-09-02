@@ -1,0 +1,18 @@
+summary: Investigate a question from several angles in parallel and synthesize one answer. Changes no code.
+nodes:
+  - id: frame-question
+    role: frame-question
+    dependsOn: []
+  - id: investigate-code
+    role: investigate-code
+    dependsOn:
+      - frame-question
+  - id: investigate-history
+    role: investigate-history
+    dependsOn:
+      - frame-question
+  - id: synthesize
+    role: synthesize-answer
+    dependsOn:
+      - investigate-code
+      - investigate-history

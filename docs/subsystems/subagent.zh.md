@@ -26,16 +26,30 @@ Service Definition：[dsh-subagent](../../packages/subagent/subagent)（`ctx.sub
  */
 interface SubagentCapabilities {
   readonly agentOptions: boolean
+  /**
+   * Optional exact subset of {@link AgentOptions} keys accepted by this
+   * provider. Omission preserves the historical meaning that an
+   * `agentOptions: true` provider accepts the full shared surface.
+   */
+  readonly supportedAgentOptions?: readonly SubagentAgentOptionKey[]
   readonly outputSchema: boolean
   readonly depthLimit: boolean
   readonly toolFilter: boolean
   readonly persona: boolean
+  /**
+   * Whether the provider honours a per-request working directory. Only a
+   * provider that already resolves a cwd for the child it launches can, so an
+   * in-process provider — whose child shares the host process working
+   * directory — leaves this false and rejects the option rather than accepting
+   * and ignoring it.
+   */
+  readonly cwd: boolean
 }
 ```
 
 ## 单次启动请求
 
-工具层根据模型输入和自身配置构建此请求；服务在 `start` 之前针对指定提供方进行校验。必填的 `parent` 提供会话 cwd、谱系与委派深度。可选的 Agent 提供方、模型、推理强度与 token 覆盖、output schema、depth、工具过滤器和 persona 需要对应的能力 flag 匹配。进程内后端会把 `agentOptions` 合并到父 Agent 选项之上，将 filter 和 persona 的作用域限定在子 agent 创建阶段，并通过强制 capture 工具实现所支持的 object-rooted schema。DSH SDK 后端会把四个 Agent 路由字段合并到实例默认值之上，并在子运行时初始化期间校验；ACP、Codex 与 Claude Code 会在启动传输前拒绝 `agentOptions`。
+工具层根据模型输入和自身配置构建此请求；服务在 `start` 之前针对指定提供方进行校验。必填的 `parent` 提供会话 cwd、谱系与委派深度。可选的 Agent 提供方、模型、推理强度与 token 覆盖、output schema、depth、工具过滤器和 persona 需要对应的能力 flag 匹配。进程内后端会把 `agentOptions` 合并到父 Agent 选项之上，将 filter 和 persona 的作用域限定在子 agent 创建阶段，并通过强制 capture 工具实现所支持的 object-rooted schema。DSH SDK 后端会把四个 Agent 路由字段合并到实例默认值之上，并在子运行时初始化期间校验。ACP 会拒绝 `agentOptions`；固定版本的 Codex 与 Claude Code 提供方只接受其声明的 `model` 与 `reasoningEffort` 子集，并在 transport 启动前拒绝所有其他 Agent 选项。
 
 ```ts type-equiv
 /**
@@ -93,6 +107,15 @@ interface SubagentStartRequest {
    * unknown-name validation.
    */
   readonly toolFilter?: ToolRestriction
+  /**
+   * Optional absolute working directory for THIS child, overriding the parent
+   * session's workspace cwd. Requires {@link SubagentCapabilities.cwd};
+   * rejected at start otherwise. A caller that confines one child to a
+   * directory it owns — an isolated git worktree, say — passes it here, because
+   * the parent session's cwd is shared by every child the session starts and a
+   * deployment `cwd` override is fixed for every run of that provider.
+   */
+  readonly cwd?: string
   /**
    * Optional per-child persona. Requires {@link SubagentCapabilities.persona};
    * rejected at start otherwise. In-process backends register it as a scoped

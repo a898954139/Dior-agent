@@ -20,15 +20,32 @@ import {
 } from '../src/index.ts'
 
 describe('NO_START_CAPABILITIES', () => {
-  it('advertises nothing and is frozen (shared by every out-of-process backend)', () => {
+  it('advertises the frozen all-false default for backends without start-option support', () => {
     expect(NO_START_CAPABILITIES).toEqual({
       agentOptions: false,
       outputSchema: false,
       depthLimit: false,
       toolFilter: false,
       persona: false,
+      cwd: false,
     })
     expect(Object.isFrozen(NO_START_CAPABILITIES)).toBe(true)
+  })
+
+  it('can be selectively overlaid by a concrete backend without mutating the default', () => {
+    const routeOnlyCapabilities = {
+      ...NO_START_CAPABILITIES,
+      agentOptions: true,
+    }
+    expect(routeOnlyCapabilities).toEqual({
+      agentOptions: true,
+      outputSchema: false,
+      depthLimit: false,
+      toolFilter: false,
+      persona: false,
+      cwd: false,
+    })
+    expect(NO_START_CAPABILITIES.agentOptions).toBe(false)
   })
 })
 
@@ -93,6 +110,15 @@ describe('child cwd resolution', () => {
     expect(resolveChildCwd('p', undefined, tmpdir())).toBe(tmpdir())
     expect(() => resolveChildCwd('p', undefined, undefined)).toThrow('no working directory for the child')
     expect(() => resolveChildCwd('p', undefined, 'relative/parent')).toThrow('parent session cwd must be an absolute path')
+  })
+
+  it('resolveChildCwd: a request cwd outranks both the override and the parent, and is validated here', () => {
+    // The request value never passed load validation, so it is checked at the
+    // start it arrives on rather than trusted like the configured override.
+    expect(resolveChildCwd('p', '/configured', '/parent', tmpdir())).toBe(tmpdir())
+    expect(() => resolveChildCwd('p', undefined, tmpdir(), 'relative/request')).toThrow('request cwd must be an absolute path')
+    expect(() => resolveChildCwd('p', undefined, tmpdir(), join(tmpdir(), 'dsh-absent-request-cwd')))
+      .toThrow('request cwd is not an accessible directory')
   })
 })
 

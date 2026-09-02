@@ -22,10 +22,12 @@ import {
   type Mock,
   vi,
 } from 'vitest'
-import type { Agent } from '@deepseek-ai/dsh-agent'
+import { tmpdir } from 'node:os'
+import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import type { InvariantInstaller } from '@deepseek-ai/dsh-invariants'
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
-import SubagentRuntime from '@deepseek-ai/dsh-subagent'
+import SubagentRuntime, { SUBAGENT_DESCRIPTOR_VERSION } from '@deepseek-ai/dsh-subagent'
 import type {
   SubprocessHandle,
   SubprocessOutcome,
@@ -85,8 +87,14 @@ const fakeParent = {
 function request(
   prompt: ContentBlock[] = [{ type: 'text', text: 'do the task' }],
   signal = new AbortController().signal,
+  agentOptions?: AgentOptions,
 ) {
-  return { prompt, parent: fakeParent, signal }
+  return {
+    prompt,
+    parent: fakeParent,
+    signal,
+    ...agentOptions === undefined ? {} : { agentOptions },
+  }
 }
 
 async function nextTask(): Promise<void> {
@@ -421,6 +429,8 @@ describe('task admission and package contracts', () => {
     expect(ctx.subagents.getProvider('claude-code')).toMatchObject({
       name: 'claude-code',
       capabilities: {
+        agentOptions: true,
+        supportedAgentOptions: ['model', 'reasoningEffort'],
         outputSchema: false,
         depthLimit: false,
         toolFilter: false,
@@ -428,6 +438,7 @@ describe('task admission and package contracts', () => {
       },
       inheritsParentContext: false,
     })
+    expect(Object.isFrozen(ctx.subagents.getProvider('claude-code')!.capabilities.supportedAgentOptions)).toBe(true)
     expect(ctx.subagents.list()).toEqual(['claude-code'])
     await fiber.dispose()
     expect(ctx.subagents.list()).toEqual([])
@@ -576,6 +587,220 @@ describe('task admission and package contracts', () => {
     for (const permissionMode of ['default', 'interactive', 'future-mode']) {
       expect(() => claudeCode.Config({ permissionMode } as never)).toThrow()
     }
+    for (const reasoningEffort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
+      expect(claudeCode.Config({ reasoningEffort }).reasoningEffort).toBe(reasoningEffort)
+    }
+    expect(claudeCode.Config({}).reasoningEffort).toBeUndefined()
+    for (const reasoningEffort of ['off', 'ultra', 1]) {
+      expect(() => claudeCode.Config({ reasoningEffort } as never)).toThrow()
+    }
+  })
+
+  it('applies provider defaults and accepts per-run model and reasoning overrides', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SubagentRuntime)
+    await ctx.plugin(LocalSubprocessRuntime)
+    const fixture = fakeRun([success('overridden answer')])
+    vi.spyOn(ctx.subprocess, 'spawn').mockReturnValue(fixture.child.handle)
+    await ctx.plugin(claudeCode, {
+      providerName: 'claude-routed',
+      model: 'configured-model',
+      reasoningEffort: 'high',
+      env: {},
+      disposeGraceMs: 5,
+    })
+    const run = await ctx.subagents.start('claude-routed', {
+      ...request(),
+      agentOptions: {
+        model: 'request-model',
+        reasoningEffort: ReasoningEffortId('max'),
+      },
+    })
+    await expect(run.result).resolves.toMatchObject({ stopReason: 'completed' })
+    expect(fixture.options[0]?.model).toBe('request-model')
+    expect(fixture.options[0]?.effort).toBe('max')
+    await run.dispose()
+    await ctx.fiber.dispose()
+  })
+
+  it('uses the configured reasoning default when only the per-run model is overridden', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SubagentRuntime)
+    await ctx.plugin(LocalSubprocessRuntime)
+    const fixture = fakeRun([success('model answer')])
+    vi.spyOn(ctx.subprocess, 'spawn').mockReturnValue(fixture.child.handle)
+    await ctx.plugin(claudeCode, {
+      providerName: 'claude-model-only',
+      model: 'configured-model',
+      reasoningEffort: 'high',
+      env: {},
+      disposeGraceMs: 5,
+    })
+    const run = await ctx.subagents.start('claude-model-only', {
+      ...request(),
+      agentOptions: { model: 'request-model' },
+    })
+    await expect(run.result).resolves.toMatchObject({ stopReason: 'completed' })
+    expect(fixture.options[0]?.model).toBe('request-model')
+    expect(fixture.options[0]?.effort).toBe('high')
+    await run.dispose()
+    await ctx.fiber.dispose()
+  })
+
+  it('uses configured model and reasoning defaults when a run omits overrides', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SubagentRuntime)
+    await ctx.plugin(LocalSubprocessRuntime)
+    const fixture = fakeRun([success('default answer')])
+    vi.spyOn(ctx.subprocess, 'spawn').mockReturnValue(fixture.child.handle)
+    await ctx.plugin(claudeCode, {
+      providerName: 'claude-defaults',
+      model: 'configured-model',
+      reasoningEffort: 'medium',
+      env: {},
+      disposeGraceMs: 5,
+    })
+    const run = await ctx.subagents.start('claude-defaults', request())
+    await expect(run.result).resolves.toMatchObject({ stopReason: 'completed' })
+    expect(fixture.options[0]?.model).toBe('configured-model')
+    expect(fixture.options[0]?.effort).toBe('medium')
+    await run.dispose()
+    await ctx.fiber.dispose()
+  })
+
+  it('uses the configured model when only the per-run reasoning effort is overridden', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SubagentRuntime)
+    await ctx.plugin(LocalSubprocessRuntime)
+    const fixture = fakeRun([success('effort answer')])
+    vi.spyOn(ctx.subprocess, 'spawn').mockReturnValue(fixture.child.handle)
+    await ctx.plugin(claudeCode, {
+      providerName: 'claude-effort',
+      model: 'configured-model',
+      reasoningEffort: 'medium',
+      env: {},
+      disposeGraceMs: 5,
+    })
+    const run = await ctx.subagents.start('claude-effort', {
+      ...request(),
+      agentOptions: { reasoningEffort: ReasoningEffortId('low') },
+    })
+    await expect(run.result).resolves.toMatchObject({ stopReason: 'completed' })
+    expect(fixture.options[0]?.model).toBe('configured-model')
+    expect(fixture.options[0]?.effort).toBe('low')
+    await run.dispose()
+    await ctx.fiber.dispose()
+  })
+
+  it('preserves native model and reasoning defaults for an empty options object', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SubagentRuntime)
+    await ctx.plugin(LocalSubprocessRuntime)
+    const fixture = fakeRun([success('native answer')])
+    vi.spyOn(ctx.subprocess, 'spawn').mockReturnValue(fixture.child.handle)
+    await ctx.plugin(claudeCode, {
+      providerName: 'claude-native',
+      env: {},
+      disposeGraceMs: 5,
+    })
+    const run = await ctx.subagents.start('claude-native', {
+      ...request(),
+      agentOptions: {},
+    })
+    await expect(run.result).resolves.toMatchObject({ stopReason: 'completed' })
+    expect(fixture.options[0]).not.toHaveProperty('model')
+    expect(fixture.options[0]).not.toHaveProperty('effort')
+    await run.dispose()
+    await ctx.fiber.dispose()
+  })
+
+  it('rejects unsupported per-run provider, maxTokens, and reasoning values before SDK query', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SubagentRuntime)
+    await ctx.plugin(LocalSubprocessRuntime)
+    await ctx.plugin(claudeCode, {
+      providerName: 'claude-routed',
+      env: {},
+      disposeGraceMs: 5,
+    })
+
+    await expect(ctx.subagents.start('claude-routed', {
+      ...request(),
+      agentOptions: { provider: 'other-provider' },
+    })).rejects.toThrow('agentOptions.provider')
+    expect(queryMock).not.toHaveBeenCalled()
+
+    await expect(ctx.subagents.start('claude-routed', {
+      ...request(),
+      agentOptions: { maxTokens: 1 },
+    })).rejects.toThrow('agentOptions.maxTokens')
+    expect(queryMock).not.toHaveBeenCalled()
+
+    await expect(ctx.subagents.start('claude-routed', {
+      ...request(),
+      agentOptions: { reasoningEffort: ReasoningEffortId('ultra') },
+    })).rejects.toThrow('reasoningEffort must be one of')
+    expect(queryMock).not.toHaveBeenCalled()
+
+    await expect(ctx.subagents.start('claude-routed', {
+      ...request(),
+      agentOptions: { unsupported: true } as never,
+    })).rejects.toThrow('agentOptions.unsupported')
+    expect(queryMock).not.toHaveBeenCalled()
+
+    const provider = ctx.subagents.getProvider('claude-routed')!
+    const descriptor = {
+      version: SUBAGENT_DESCRIPTOR_VERSION,
+      mode: 'one-shot' as const,
+      provider: 'claude-routed',
+    }
+    for (const [agentOptions, message] of [
+      [{ provider: 'other-provider' }, 'provider overrides are unsupported'],
+      [{ maxTokens: 1 }, 'maxTokens overrides are unsupported'],
+      [{ unsupported: true } as never, 'agentOptions.unsupported'],
+    ] as const) {
+      await expect(provider.start({
+        ...request(),
+        agentOptions,
+        descriptor,
+      })).rejects.toThrow(message)
+    }
+    expect(queryMock).not.toHaveBeenCalled()
+
+    await ctx.fiber.dispose()
+  })
+
+  it('lets a pre-aborted provider request win before option and cwd validation', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SubagentRuntime)
+    await ctx.plugin(LocalSubprocessRuntime)
+    await ctx.plugin(claudeCode, {})
+    const provider = ctx.subagents.getProvider('claude-code')!
+    const invalidCwdParent = {
+      ...fakeParent,
+      session: { header: { cwd: 'relative/invalid-cwd' } },
+    } as unknown as Agent
+    const descriptor = {
+      version: SUBAGENT_DESCRIPTOR_VERSION,
+      mode: 'one-shot' as const,
+      provider: 'claude-code',
+    }
+
+    for (const agentOptions of [
+      { provider: 'other-provider' },
+      { reasoningEffort: ReasoningEffortId('ultra') },
+    ] as AgentOptions[]) {
+      const controller = new AbortController()
+      controller.abort()
+      const starting = Promise.resolve().then(() => provider.start({
+        ...request(undefined, controller.signal, agentOptions),
+        parent: invalidCwdParent,
+        descriptor,
+      }))
+      await expect(starting).rejects.toThrow('subagent-claude-code: request was aborted before SDK startup')
+    }
+    expect(queryMock).not.toHaveBeenCalled()
+    await ctx.fiber.dispose()
   })
 
   it('resolves the safe permission default when apply is called directly', async () => {
@@ -651,6 +876,21 @@ describe('task admission and package contracts', () => {
     )
     expect(errorCause(warn.mock.calls[0]?.[1] as unknown)?.message)
       .toContain('relative/SECRET_TOKEN')
+
+    // A per-request cwd replaces the parent workspace for this one child, and
+    // is validated on the same terms — a relative one is refused without the
+    // path reaching the caller.
+    expect(ctx.subagents.getProvider('claude-diagnostic')?.capabilities.cwd).toBe(true)
+    const invalidRequestCwd = ctx.subagents.start('claude-diagnostic', {
+      ...request(),
+      parent: invalidCwdParent,
+      cwd: 'relative/REQUEST_SECRET',
+    })
+    await expect(invalidRequestCwd)
+      .rejects.toThrow(expectedFailureDiagnostic('query-start', 'unknown'))
+    await expect(invalidRequestCwd).rejects.not.toThrow('REQUEST_SECRET')
+    expect(queryMock).not.toHaveBeenCalled()
+    warn.mockClear()
 
     const invalidCwdAbort = new AbortController()
     invalidCwdAbort.abort(new Error('cancel invalid cwd startup'))
@@ -734,6 +974,29 @@ describe('task admission and package contracts', () => {
     await install(new Context(), (message) => { throw new Error(message) })
     expect(invariant.name).toBe('subagent-claude-code-invariant')
     expect(invariant.inject).toEqual(['invariants'])
+  })
+})
+
+describe('per-request working directory', () => {
+  it('starts the child in the requested directory instead of the parent workspace', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SubagentRuntime)
+    await ctx.plugin(LocalSubprocessRuntime)
+    await ctx.plugin(claudeCode, {
+      providerName: 'claude-confined',
+      env: { ANTHROPIC_API_KEY: 'fake-key' },
+    })
+
+    // The spawn beyond this point needs a real CLI, which the unit suite has
+    // no business providing; the assertion is that the requested directory —
+    // not the parent's process.cwd() workspace — is what the SDK was given.
+    await ctx.subagents.start('claude-confined', {
+      ...request(),
+      cwd: tmpdir(),
+    }).catch(() => undefined)
+    expect(queryMock.mock.calls[0]?.[0].options.cwd).toBe(tmpdir())
+    expect(queryMock.mock.calls[0]?.[0].options.cwd).not.toBe(process.cwd())
+    await ctx.fiber.dispose()
   })
 })
 
@@ -864,6 +1127,8 @@ describe('query options and result mapping', () => {
     const spec: ClaudeCodeRunSpec = {
       cwd: '/workspace',
       model: 'claude-explicit-model',
+      settingSources: [],
+      disallowedTools: ['Bash', 'Edit'],
       permissionMode: 'acceptEdits',
       env: {
         HOST_VISIBLE: 'overridden',
@@ -886,8 +1151,9 @@ describe('query options and result mapping', () => {
       abortController: controller,
       cwd: '/workspace',
       model: 'claude-explicit-model',
+      settingSources: [],
       persistSession: false,
-      disallowedTools: ['AskUserQuestion'],
+      disallowedTools: ['AskUserQuestion', 'Bash', 'Edit'],
       permissionMode: 'acceptEdits',
       supportedDialogKinds: ['refusal_fallback_prompt'],
     })
@@ -899,7 +1165,7 @@ describe('query options and result mapping', () => {
     })
     expect(options.env).not.toHaveProperty('HOST_SECRET_TOKEN')
     expect(options.env).not.toHaveProperty('DSH_INTERNAL')
-    expect(options).not.toHaveProperty('settingSources')
+    expect(options.settingSources).toEqual([])
 
     const callbackSignal = new AbortController().signal
     await expect(options.canUseTool!(
@@ -962,6 +1228,7 @@ describe('query options and result mapping', () => {
       }, new AbortController(), () => {}, () => {})
       expect(options.permissionMode).toBe(permissionMode)
       expect(options).not.toHaveProperty('model')
+      expect(options).not.toHaveProperty('settingSources')
       expect(options.disallowedTools).toEqual(permissionMode === 'plan'
         ? ['AskUserQuestion', 'ExitPlanMode']
         : ['AskUserQuestion'])

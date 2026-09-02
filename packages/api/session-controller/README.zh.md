@@ -31,6 +31,8 @@ Client adapter 提供 `SessionEventStream`，即绑定到一个普通 Session �
 
 Session 对象还承载本地提交回显：`session.beginSubmission` 在调用方序列化与 prompt 之前，同步把一条回显写入 `SessionSnapshot.pendingSubmissions`，会话 UI 因此能在点击提交的当帧显示消息。prompt 的 `requestId` 就是关联标识，Host 本就把它回显为 durable user source 的 `rpcId`，queue occurrence 也把它投影为 `SessionQueuedItem.rpcId`。回显在观察到其 durable event 或 queue occurrence 后延迟一个动画帧退休（该延迟保证 transcript 节点可渲染之前回显仍在），带标识的 prompt 失败或被放弃时立即退休，销毁时按 failed 退休；每次退休恰好触发一次注册的 `onRetire` 回调。回显只存在于 Client 内存，刷新与重连只从 durable event 重建会话。
 
+`sessionController.registerContentEvent(type)` 会为该事件类型清除列表摘要的 `blank` 位，方式与 `turn/start` 相同；其 disposer 会取消註冊。`blank` 的其他含义是「尚未运行任何对话轮次」而非「日志为空」——普通的独立事件（斜线命令生命周期记录、plan/mode、工作阶段标题）永不清除它，因此只运行此类命令的全新工作阶段会保持列表隐藏、可复用。若某个领域的独立日志内容本身就是重点（例如一次已完成的背景执行事件），应在此註冊自己的事件类型，而不是在客户端各自堆砌变通方案。
+
 -----
 
 <a id="configuration"></a>
@@ -42,6 +44,8 @@ Session 对象还承载本地提交回显：`session.beginSubmission` 在调用�
 | `nativeOpen` | 平台探测 | 是否能把 Session 工作区路径交给原生桌面打开器 |
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-api-session-controller)是所有受支持字段及其 JSDoc 的完整来源。
+
+一个冷会话的列表读取会经过廉价缓存视图之外的两条独立回退路径，各自不受 `coldBlankProbeMaxBytes` 约束的方式不同：`probeSmallCold`（受该字段约束）用一次完整观测来验证一个可能空白的小型工件；另一条大小不受限的独立重新折叠路径则在 `sessionProjectionCache.hasStaleRows` 报告某行版本不匹配（某个更早的投影缓存行被一次 `stateVersion` 提升甩在后面）时触发，读取该会话完整的持久化日志一次（`sessionPersistence.readFrom`）并把刷新后的检查点写回，因此一个会话的投影值不会仅仅因为某个投影单元的版本前进了而从列表中默默消失。`sessionListMetadata` 自身的 `stateVersion` 提升到 2 以新增 `registerContentEvent`：既有缓存行无法得知某个在其缓存之后才註冊的内容事件类型，因此这次提升迫使每一笔持久化行都经过同一条重新折叠路径，而不是提供陈旧的 `blank` 值。
 
 -----
 

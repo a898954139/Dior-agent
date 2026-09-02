@@ -178,6 +178,24 @@ flowchart LR
   svc_agentTeams["ctx.agentTeams<br/>Agent Teams coordination domain"]
   pkg_experimental_tool_agent_team["experimental-tool-agent-team"]
   pkg_experimental_client_ui_agent_team["experimental-client-ui-agent-team"]
+  pkg_experimental_dior_agent["experimental-dior-agent"]
+  pkg_experimental_dior_controller["experimental-dior-controller"]
+  svc_diorOrchestration["ctx.diorOrchestration<br/>Dior-agent provisioning owner"]
+  pkg_experimental_command_dior_agent["experimental-command-dior-agent"]
+  svc_diorController["ctx.diorController<br/>Dior-agent control plane"]
+  pkg_experimental_client_ui_dior_agent["experimental-client-ui-dior-agent"]
+  pkg_experimental_dior_memory["experimental-dior-memory"]
+  svc_diorMemory["ctx.diorMemory<br/>Dior-agent bounded memory recall"]
+  pkg_experimental_dior_node_runner["experimental-dior-node-runner"]
+  svc_diorNodeRunner["ctx.diorNodeRunner<br/>Dior-agent phase attempt runner"]
+  pkg_experimental_dior_workflow_catalog["experimental-dior-workflow-catalog"]
+  svc_diorWorkflowCatalog["ctx.diorWorkflowCatalog<br/>Dior-agent workflow catalog"]
+  pkg_experimental_dior_worktree_manager["experimental-dior-worktree-manager"]
+  svc_diorWorktreeManager["ctx.diorWorktreeManager<br/>Dior-agent worktree lifecycle"]
+  pkg_experimental_dior_git_gateway["experimental-dior-git-gateway"]
+  svc_diorGitGateway["ctx.diorGitGateway<br/>Dior-agent Git delivery gateway"]
+  pkg_experimental_dior_worktree_verifier["experimental-dior-worktree-verifier"]
+  svc_diorWorktreeVerifier["ctx.diorWorktreeVerifier<br/>Dior-agent read-only HostVerify"]
   pkg_inspector["inspector"]
   svc_inspector["ctx.inspector<br/>Cross-realm runtime inspection"]
   pkg_jobs["jobs"]
@@ -248,6 +266,14 @@ flowchart LR
   pkg_deepseek_llm_api_extensions --> svc_deepseekLlmApiExtensions
   pkg_e2b --> svc_e2b
   pkg_experimental_agent_team --> svc_agentTeams
+  pkg_experimental_dior_agent --> svc_diorOrchestration
+  pkg_experimental_dior_controller --> svc_diorController
+  pkg_experimental_dior_git_gateway --> svc_diorGitGateway
+  pkg_experimental_dior_memory --> svc_diorMemory
+  pkg_experimental_dior_node_runner --> svc_diorNodeRunner
+  pkg_experimental_dior_workflow_catalog --> svc_diorWorkflowCatalog
+  pkg_experimental_dior_worktree_manager --> svc_diorWorktreeManager
+  pkg_experimental_dior_worktree_verifier --> svc_diorWorktreeVerifier
   pkg_file_reference --> svc_fileReferences
   pkg_file_reference_local --> svc_fileReferences
   pkg_fs --> svc_fs
@@ -337,6 +363,8 @@ flowchart LR
   svc_agentDefaultModel --> pkg_headless
   svc_agentLoop --> pkg_agent_spine_demo
   svc_agentTeams --> pkg_experimental_client_ui_agent_team
+  svc_agentTeams --> pkg_experimental_dior_agent
+  svc_agentTeams --> pkg_experimental_dior_controller
   svc_agentTeams --> pkg_experimental_tool_agent_team
   svc_agents --> pkg_acp
   svc_agents --> pkg_agent_loop
@@ -357,6 +385,15 @@ flowchart LR
   svc_credentials --> pkg_llm_deepseek
   svc_credentials --> pkg_llm_pi_ai
   svc_deepseekLlmApiExtensions --> pkg_llm_deepseek
+  svc_diorController --> pkg_experimental_client_ui_dior_agent
+  svc_diorGitGateway --> pkg_experimental_dior_controller
+  svc_diorMemory --> pkg_experimental_dior_controller
+  svc_diorNodeRunner --> pkg_experimental_dior_controller
+  svc_diorOrchestration --> pkg_experimental_command_dior_agent
+  svc_diorOrchestration --> pkg_experimental_dior_controller
+  svc_diorWorkflowCatalog --> pkg_experimental_command_dior_agent
+  svc_diorWorktreeManager --> pkg_experimental_dior_controller
+  svc_diorWorktreeVerifier --> pkg_experimental_dior_controller
   svc_directoryPicker --> pkg_api_workspace_controller
   svc_dynamicCordisRunner --> pkg_tool_cordis
   svc_e2b --> pkg_fs_e2b
@@ -519,7 +556,15 @@ flowchart LR
 | `ctx.fs` | `seam` | [`fs`](../packages/fs/fs) | [`fs-local`](../packages/fs/fs-local), [`fs-sandbox`](../packages/fs/fs-sandbox), [`fs-e2b`](../packages/e2b/fs-e2b) | [`tool-fs`](../packages/fs/tool-fs) | [`fs-observation-policy`](../packages/fs/fs-observation-policy) | tool-fs executes read/write/edit through ctx.fs; fs-sandbox fences mutations by the shared sandbox mode; fs-observation-policy contributes observed-state checks through the fs/* event gate. |
 | `ctx.compaction` | `seam` | [`compaction`](../packages/compaction/compaction) | [`compaction-basic`](../packages/compaction/compaction-basic) | [`compaction-basic`](../packages/compaction/compaction-basic) | - | The basic backend consumes post-step pressure and request-error recovery events; there is no model-facing compact tool. |
 | `ctx.subagents` | `seam` | [`subagent`](../packages/subagent/subagent) | [`subagent-spawn-in-process`](../packages/subagent/subagent-spawn-in-process), [`subagent-fork-in-process`](../packages/subagent/subagent-fork-in-process), [`subagent-acp`](../packages/subagent/subagent-acp), [`subagent-codex`](../packages/subagent/subagent-codex), [`subagent-claude-code`](../packages/subagent/subagent-claude-code), [`subagent-dsh-sdk`](../packages/subagent/subagent-dsh-sdk) | [`tool-subagent`](../packages/subagent/tool-subagent), [`tool-subagent-control`](../packages/subagent/tool-subagent-control), [`tool-ralph`](../packages/workflow/tool-ralph) | - | Providers implement transports; the service also owns optional Activation-based continuation orchestration, tool-subagent selects one-shot or continuable delegation, tool-subagent-control delivers follow-ups, and tool-ralph requires one fresh structured-output route. |
-| `ctx.agentTeams` | `core` | [`experimental-agent-team`](../packages/experimental/agent-team) | - | [`experimental-tool-agent-team`](../packages/experimental/tool-agent-team), [`experimental-client-ui-agent-team`](../packages/experimental/client-ui-agent-team) | - | Owns the implicit-root roster, durable peer mailbox, shared task DAG, continuable-child lifecycle, and generated Team Remote methods; tool-agent-team contributes model controls and client-ui-agent-team mounts the browser contribution. |
+| `ctx.agentTeams` | `core` | [`experimental-agent-team`](../packages/experimental/agent-team) | - | [`experimental-tool-agent-team`](../packages/experimental/tool-agent-team), [`experimental-client-ui-agent-team`](../packages/experimental/client-ui-agent-team), [`experimental-dior-agent`](../packages/experimental/dior-agent), [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | Owns the implicit-root roster, durable peer mailbox, shared task DAG, continuable-child lifecycle, and generated Team Remote methods; tool-agent-team contributes model controls and client-ui-agent-team mounts the browser contribution. |
+| `ctx.diorOrchestration` | `core` | [`experimental-dior-agent`](../packages/experimental/dior-agent) | - | [`experimental-command-dior-agent`](../packages/experimental/command-dior-agent), [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | Materializes one root-scoped GraphSpec run by committing the Goal and per-node Team task references with dependency-derived blocking; later mutable facts stay with Goal, Team, and the controller. |
+| `ctx.diorController` | `core` | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | [`experimental-client-ui-dior-agent`](../packages/experimental/client-ui-dior-agent) | - | Coordinates exact-revision phase controls across the core run, Team tasks, bounded memory recall, phase attempts, Host verification, and Goal completion without owning model execution or worktree mutation. |
+| `ctx.diorMemory` | `core` | [`experimental-dior-memory`](../packages/experimental/dior-memory) | - | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | Reads fixed trusted memory files into explicitly untrusted model context and records reviewable learning candidates whose file writes require separate CAS acceptance. |
+| `ctx.diorNodeRunner` | `core` | [`experimental-dior-node-runner`](../packages/experimental/dior-node-runner) | - | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | Runs one already-authorized phase by delegating a bounded leader through subagents and a bounded workflow script through the workflow engine, returning a holder-owned result handle. |
+| `ctx.diorWorkflowCatalog` | `core` | [`experimental-dior-workflow-catalog`](../packages/experimental/dior-workflow-catalog) | - | [`experimental-command-dior-agent`](../packages/experimental/command-dior-agent) | - | Owns the six pure-data workflow definitions, the deterministic objective selector with its recorded selection reason, and the bounded composer that cannot drop review, HostVerify, or security nodes. |
+| `ctx.diorWorktreeManager` | `core` | [`experimental-dior-worktree-manager`](../packages/experimental/dior-worktree-manager) | - | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | Creates, inspects, and narrowly removes one isolated per-attempt Git worktree with a unique task branch; retries never reuse a dirty predecessor and the primary checkout is never touched. |
+| `ctx.diorGitGateway` | `core` | [`experimental-dior-git-gateway`](../packages/experimental/dior-git-gateway) | - | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | Commits with receipt-backed Checks-run lines, pushes the task branch, opens the target-branch pull request through an abstract transport, re-derives declared test results, and probes durable intents before re-acting; merge and deploy are structurally absent. |
+| `ctx.diorWorktreeVerifier` | `core` | [`experimental-dior-worktree-verifier`](../packages/experimental/dior-worktree-verifier) | - | [`experimental-dior-controller`](../packages/experimental/dior-controller) | - | Verifies an explicitly supplied Git worktree, allow-listed artifact bytes, and Host path stability through local subprocess Git calls without creating, switching, merging, repairing, or deleting a checkout. |
 | `ctx.inspector` | `core` | `inspector` | - | - | - | Owns the Worker-hosted CDP target and the transport-independent Host and Client observation and Cordis-tree query API. |
 | `ctx.jobs` | `seam` | [`jobs`](../packages/jobs/jobs) | [`jobs-local`](../packages/jobs/jobs-local) | [`tool-bash`](../packages/shell/tool-bash), [`tool-terminal`](../packages/terminal/tool-terminal), [`tool-subagent`](../packages/subagent/tool-subagent), [`tool-jobs`](../packages/jobs/tool-jobs) | - | Producers (background bash, PTY sends, and subagent delegations) register running work; tool-jobs is the model-facing controller that reads, lists, and kills it; jobs-local is the process-local registry. |
 | `ctx.web` | `seam` | [`web`](../packages/web/web) | [`web-search-exa`](../packages/web/web-search-exa), [`web-search-perplexity`](../packages/web/web-search-perplexity), [`web-search-deepseek`](../packages/web/web-search-deepseek), [`web-fetch-http`](../packages/web/web-fetch-http) | [`tool-web`](../packages/web/tool-web) | - | Search and fetch providers register into one ctx.web seam; tool-web owns the stable model-facing names. |

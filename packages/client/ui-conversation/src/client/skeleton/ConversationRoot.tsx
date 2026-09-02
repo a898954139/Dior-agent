@@ -269,8 +269,15 @@ export function ConversationRoot({
     (shellPhase === 'blank' && openState === 'loading' && summaryBlank !== true)
     || parentAvailabilityPending
   )
+  // While open, an empty client transcript alone (shellPhase 'blank') is not
+  // proof the session belongs on the hero: the host list summary can carry
+  // content the client transcript never receives (a registered content
+  // event that clears `blank` without a conversation turn — see the
+  // session-list-content-event-registration Agent Note). A summary that
+  // affirmatively says "not blank" always wins over the empty transcript;
+  // `undefined` (not yet loaded) and `true` keep today's hero behavior.
   const hero = sessionId === undefined
-    || (shellPhase === 'blank' && (openState === 'open' || summaryBlank === true))
+    || (shellPhase === 'blank' && summaryBlank !== false)
   const zone: InputZone | undefined =
     session === undefined || inputState === undefined ? undefined : { session, input: inputState }
 

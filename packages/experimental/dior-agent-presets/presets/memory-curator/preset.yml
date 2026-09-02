@@ -1,0 +1,3 @@
+name: Dior-agent Memory Curator
+description: Reviews bounded memory evidence and proposes learning candidates; write-back requires explicit acceptance.
+order: 5

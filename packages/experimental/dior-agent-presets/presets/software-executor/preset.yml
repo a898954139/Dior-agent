@@ -1,0 +1,3 @@
+name: Dior-agent Software Executor
+description: Executes an approved implementation plan with workspace file and shell tools while preserving its scope.
+order: 3

@@ -58,7 +58,7 @@ function styleInjectionModule(
  * Everything else under @deepseek-ai/* is either a module-table entry
  * (external) or a leak the purity gate rejects.
  */
-export const INLINE_SAFE = /^(?:@deepseek-ai\/dsh-(?:file-reference|session|llm|tools|brand|util-crypto|util-workspace-path)(?:\/|$)|@deepseek-ai\/dsh-token-meter\/client$)/
+export const INLINE_SAFE = /^(?:@deepseek-ai\/dsh-(?:file-reference|session|llm|tools|brand|util-crypto|util-workspace-path|experimental-dior-contracts)(?:\/|$)|@deepseek-ai\/dsh-token-meter\/client$)/
 
 /**
  * Vendored framework libraries: rescoped into @deepseek-ai, so the gate below
@@ -191,6 +191,17 @@ export function clientLibrary(id: string, libEntry: readonly string[]): BuildFac
  */
 export function clientOnly(configs: readonly UserConfig[]): BuildFaceConfig {
   return ({ env }) => buildFace(env?.DSH_BUILD_FACE) === 'host'
+    ? [SKIP_WORKSPACE_BUILD]
+    : [...configs]
+}
+
+/**
+ * Select arbitrary package-local configs only during the Host pass.
+ * @param configs - Node-side configs emitted after Host tsc.
+ * @returns ENV-selected tsdown config for the Host build face.
+ */
+export function hostOnly(configs: readonly UserConfig[]): BuildFaceConfig {
+  return ({ env }) => buildFace(env?.DSH_BUILD_FACE) === 'client'
     ? [SKIP_WORKSPACE_BUILD]
     : [...configs]
 }

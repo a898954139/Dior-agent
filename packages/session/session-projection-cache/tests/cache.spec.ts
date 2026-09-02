@@ -323,6 +323,20 @@ describe('SessionProjectionCache listing read', () => {
     expect(cache.cachedSnapshot(headerOf(id, 0))).toBeUndefined()
   })
 
+  it('hasStaleRows reports a version-mismatched row, distinct from no record or a fully current one', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-projcache-'))
+    roots.push(root)
+    await seedRecord(root, 'stale', { 'cache-test/marks': { ver: 2, seq: 4, val: { marks: ['old'] } } })
+    await seedRecord(root, 'current', { 'cache-test/marks': { ver: 1, seq: 4, val: { marks: ['fresh'] } } })
+    const { cache } = await harness({ root })
+    expect(cache.hasStaleRows(headerOf(SessionId('stale')))).toBe(true)
+    expect(cache.hasStaleRows(headerOf(SessionId('current')))).toBe(false)
+    // No record at all is not "stale" — there is nothing to have missed.
+    expect(cache.hasStaleRows(headerOf(SessionId('never-cached')))).toBe(false)
+    // An unrelated record (different createdAt) is not this lifecycle's data.
+    expect(cache.hasStaleRows(headerOf(SessionId('stale'), 777))).toBe(false)
+  })
+
   it('returns undefined for a malformed record document (refold from the log on the caller side)', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-projcache-'))
     roots.push(root)
