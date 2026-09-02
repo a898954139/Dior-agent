@@ -141,7 +141,6 @@ function nodeReport(view) {
       status: attempt.status,
       decision: attempt.decision ?? null,
       leaderRunId: attempt.leaderRunId ?? null,
-      workflowRunId: attempt.workflowRunId ?? null,
       worktree: attempt.worktree ?? null,
     })),
   })) ?? []
@@ -165,7 +164,7 @@ async function startNode(controller, agent, view, id) {
   const settled = nodeState(next, id)
   process.stdout.write(
     `LIVE_NODE_SETTLED ${id} status=${settled.status} decision=${settled.decision ?? ''}`
-    + ` leader=${settled.attempts.at(-1)?.leaderRunId ?? ''} workflow=${settled.attempts.at(-1)?.workflowRunId ?? ''}`
+    + ` leader=${settled.attempts.at(-1)?.leaderRunId ?? ''}`
     + ` ms=${Date.now() - started}\n`,
   )
   if (settled.status === 'awaiting_approval') {

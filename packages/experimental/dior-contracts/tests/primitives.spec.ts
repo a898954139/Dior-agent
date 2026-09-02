@@ -201,6 +201,7 @@ describe('package surface', () => {
   it('re-exports every validator, brand, and bound consumers rely on', () => {
     expect(Object.keys(contracts).sort()).toEqual([
       'ATTEMPT_STATUSES',
+      'DECISION_LINE',
       'DiorAttemptId',
       'DiorContractError',
       'DiorNodeId',
@@ -225,6 +226,7 @@ describe('package surface', () => {
       'VERIFICATION_KINDS',
       'hex64Digest',
       'isRecord',
+      'lastLineDecision',
       'parseArtifactReceipt',
       'parseAttempt',
       'parseGraphSpec',

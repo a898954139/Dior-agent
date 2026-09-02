@@ -95,7 +95,7 @@ function verification(value: unknown): DiorVerificationSpec {
  * plus the run ids and artifacts that attempt produced.
  */
 function attempt(value: unknown, index: number): DiorControllerAttempt {
-  const item = record(value, ['decision', 'decisionSource', 'failureKind', 'id', 'leaderRunId', 'nodeId', 'nodeRunId', 'ordinal', 'outputArtifacts', 'rejectionFeedback', 'status', 'summary', 'supersedes', 'workflowRunId', 'worktree'], `attempt[${index}]`)
+  const item = record(value, ['decision', 'failureKind', 'id', 'leaderRunId', 'nodeId', 'nodeRunId', 'ordinal', 'outputArtifacts', 'rejectionFeedback', 'status', 'summary', 'supersedes', 'worktree'], `attempt[${index}]`)
   const base = parseAttempt({
     id: item['id'],
     nodeId: item['nodeId'],
@@ -106,16 +106,12 @@ function attempt(value: unknown, index: number): DiorControllerAttempt {
   })
   const decision = item['decision']
   if (decision !== undefined && decision !== 'pass' && decision !== 'changes_requested' && decision !== 'blocked') throw new Error(`attempt[${index}].decision is invalid`)
-  const decisionSource = item['decisionSource']
-  if (decisionSource !== undefined && decisionSource !== 'result' && decisionSource !== 'summary') throw new Error(`attempt[${index}].decisionSource is invalid`)
-  if (decisionSource !== undefined && decision === undefined) throw new Error(`attempt[${index}].decisionSource requires a decision`)
   const failureKind = item['failureKind']
   if (failureKind !== undefined && failureKind !== 'provider' && failureKind !== 'durability') throw new Error(`attempt[${index}].failureKind is invalid`)
   if (failureKind !== undefined && base.status !== 'failed') throw new Error(`attempt[${index}].failureKind requires status failed`)
   const optionalText = (key: string, max = 256): string | undefined => item[key] === undefined ? undefined : text(item[key], `attempt[${index}].${key}`, max)
   const nodeRunId = optionalText('nodeRunId')
   const leaderRunId = optionalText('leaderRunId')
-  const workflowRunId = optionalText('workflowRunId')
   const summary = optionalText('summary', 4_096)
   const outputArtifacts = artifactRefs(item['outputArtifacts'], `attempt[${index}].outputArtifacts`)
   const worktree = attemptWorktree(item['worktree'], index)
@@ -123,9 +119,7 @@ function attempt(value: unknown, index: number): DiorControllerAttempt {
     ...base,
     ...nodeRunId === undefined ? {} : { nodeRunId },
     ...leaderRunId === undefined ? {} : { leaderRunId },
-    ...workflowRunId === undefined ? {} : { workflowRunId },
     ...decision === undefined ? {} : { decision },
-    ...decisionSource === undefined ? {} : { decisionSource },
     ...failureKind === undefined ? {} : { failureKind },
     ...summary === undefined ? {} : { summary },
     ...outputArtifacts === undefined ? {} : { outputArtifacts },
@@ -205,11 +199,10 @@ function artifactRefs(value: unknown, label: string): readonly DiorControllerArt
 }
 
 function parseHandoff(value: unknown): DiorControllerHandoff {
-  const item = record(value, ['artifacts', 'leaderRunId', 'nodeRunId', 'sourceNodeId', 'summary', 'workflowRunId'], 'node.handoff')
+  const item = record(value, ['artifacts', 'leaderRunId', 'nodeRunId', 'sourceNodeId', 'summary'], 'node.handoff')
   if (!Array.isArray(item['artifacts'])) throw new Error('node.handoff.artifacts is invalid')
   const nodeRunId = item['nodeRunId'] === undefined ? undefined : text(item['nodeRunId'], 'node.handoff.nodeRunId')
   const leaderRunId = item['leaderRunId'] === undefined ? undefined : text(item['leaderRunId'], 'node.handoff.leaderRunId')
-  const workflowRunId = item['workflowRunId'] === undefined ? undefined : text(item['workflowRunId'], 'node.handoff.workflowRunId')
   return {
     sourceNodeId: DiorNodeId(text(item['sourceNodeId'], 'node.handoff.sourceNodeId', 128)),
     summary: text(item['summary'], 'node.handoff.summary', 4_096),
@@ -217,7 +210,6 @@ function parseHandoff(value: unknown): DiorControllerHandoff {
     artifacts: artifactRefs(item['artifacts'], 'node.handoff.artifacts') ?? [],
     ...nodeRunId === undefined ? {} : { nodeRunId },
     ...leaderRunId === undefined ? {} : { leaderRunId },
-    ...workflowRunId === undefined ? {} : { workflowRunId },
   }
 }
 
@@ -354,7 +346,6 @@ function assertHandoffsMatchProducers(nodes: readonly DiorControllerNodeSnapshot
     if (handoff.summary !== (producer.summary ?? 'No predecessor summary was recorded')
       || handoff.nodeRunId !== latestAttemptField(producer, 'nodeRunId')
       || handoff.leaderRunId !== latestAttemptField(producer, 'leaderRunId')
-      || handoff.workflowRunId !== latestAttemptField(producer, 'workflowRunId')
       || JSON.stringify(handoff.artifacts) !== JSON.stringify(producer.outputArtifacts ?? [])) {
       throw new Error('node.handoff does not match its producer')
     }
@@ -362,7 +353,7 @@ function assertHandoffsMatchProducers(nodes: readonly DiorControllerNodeSnapshot
 }
 
 /** Read one run-id field from a node's latest attempt. */
-function latestAttemptField(node: DiorControllerNodeSnapshot, key: 'nodeRunId' | 'leaderRunId' | 'workflowRunId'): string | undefined {
+function latestAttemptField(node: DiorControllerNodeSnapshot, key: 'nodeRunId' | 'leaderRunId'): string | undefined {
   return node.attempts.at(-1)?.[key]
 }
 

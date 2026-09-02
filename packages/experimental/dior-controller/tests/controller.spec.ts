@@ -176,7 +176,6 @@ interface FakeNodePlan {
   readonly value?: unknown
   readonly result?: { readonly digest: string; readonly size: number }
   readonly leaderRunId?: string
-  readonly workflowRunId?: string
   readonly usage?: { readonly totalTokens?: number }
   readonly failure?: { readonly code: string; readonly message: string }
 }
@@ -190,7 +189,6 @@ interface FakeNodeResult {
     readonly attemptId: string
     readonly result?: { readonly digest: string; readonly size: number }
     readonly leaderRunId?: string
-    readonly workflowRunId?: string
     readonly usage?: { readonly totalTokens?: number }
     readonly failure?: { readonly code: string; readonly message: string }
   }
@@ -230,7 +228,6 @@ class NodeRunner extends Service {
       status: plan.status,
       ...plan.result === undefined ? {} : { result: plan.result },
       ...plan.leaderRunId === undefined ? {} : { leaderRunId: plan.leaderRunId },
-      ...plan.workflowRunId === undefined ? {} : { workflowRunId: plan.workflowRunId },
       ...plan.usage === undefined ? {} : { usage: plan.usage },
       ...plan.failure === undefined ? {} : { failure: plan.failure },
     }
@@ -681,7 +678,6 @@ describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
       value: { decision: 'pass', summary: 'first execute' },
       result: { digest: 'digest-execute-1', size: 7 },
       leaderRunId: 'leader-execute-1',
-      workflowRunId: 'workflow-execute-1',
     })
     let revision = await runNodes(test, ['plan', 'execute'])
 
@@ -692,7 +688,6 @@ describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
       supersedes: null,
       nodeRunId: 'node-run-2',
       leaderRunId: 'leader-execute-1',
-      workflowRunId: 'workflow-execute-1',
     })
     expect(firstAttempt?.outputArtifacts).toEqual([{ id: 'execute-result', digest: 'digest-execute-1', size: 7 }])
 
@@ -1039,43 +1034,10 @@ describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
     expect(view?.nodes.find(item => item.id === 'review')?.status).toBe('completed')
   })
 
-  it('auto-retries a verdict-kind node that invented blocked with no child verdict line', async () => {
-    // The exact live defect (session dior-run-951244ce, build-review node): the leader's
-    // generated script demanded the LAST line be exactly
-    // /^decision:\s*(pass|changes_requested|blocked)$/i after trim/filter, found no match in
-    // the child's actual review text, and discarded the whole review as
-    // { decision: 'blocked', summary: 'The review child did not provide a valid final verdict
-    // line.' } — a script-invented blocked, not a real verdict. resolveDecision's verdictKind
-    // gate rejects this outright (no decision: line at all in the summary), so it settles as a
-    // failed/provider attempt and is auto-retried exactly like any other leader/script fault,
-    // never as a genuine blocked decision that would halt the run.
-    const test = await harness({ autoContinue: true, maxAttemptsPerNode: 3 }, LINEAR)
-    test.runner.plans.set('review', {
-      status: 'completed',
-      value: { decision: 'blocked', summary: 'The review child did not provide a valid final verdict line.' },
-    })
-    test.ctx.diorController.continueRun(test.agent)
-    await vi.waitFor(() => {
-      const review = test.ctx.diorController.view(test.agent)?.nodes.find(item => item.id === 'review')
-      if (review?.status !== 'completed') throw new Error('chain still running')
-    })
-    const view = test.ctx.diorController.view(test.agent)
-    expect(view?.runState).toBe('running')
-    const review = view?.nodes.find(item => item.id === 'review')
-    expect(review?.status).toBe('completed')
-    expect(review?.decision).toBe('pass')
-    // Exactly one extra attempt was appended for the auto-retry; the failed attempt's own
-    // record — a provider fault, never a genuine blocked decision — stands untouched (AC-010).
-    expect(review?.attempts).toHaveLength(2)
-    expect(review?.attempts[0]).toMatchObject({ status: 'failed', ordinal: 1, failureKind: 'provider' })
-    expect(review?.attempts[0]?.decision).toBeUndefined()
-    expect(review?.attempts[1]).toMatchObject({ status: 'completed', ordinal: 2, decision: 'pass', supersedes: review?.attempts[0]?.id })
-    expect(view?.nodes.find(item => item.id === 'host_verify')?.status).toBe('pending')
-  })
-
-  it('never gates a non-verdict-kind node returning blocked with no verdict line', async () => {
-    // execute is not a verdict-kind node; the same fixture from the review case above resolves
-    // as an ordinary blocked decision, unaffected by the verdictKind gate.
+  it('resolves a node result exactly as the leader stated it, with no reinterpretation', async () => {
+    // The leader answers directly: resolveDecision validates the strict { decision, summary }
+    // shape and nothing else, so a blocked decision with no decision: line in the summary
+    // resolves as an ordinary blocked decision regardless of node kind.
     const test = await harness({ autoContinue: true }, LINEAR)
     test.runner.plans.set('execute', {
       status: 'completed',

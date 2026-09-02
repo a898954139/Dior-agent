@@ -46,7 +46,6 @@ const KINDS: Record<string, DiorNodeKind> = {
 interface AttemptRunIds {
   readonly nodeRunId?: string
   readonly leaderRunId?: string
-  readonly workflowRunId?: string
 }
 
 function specSnapshot(
@@ -54,7 +53,7 @@ function specSnapshot(
   status: DiorControllerNodeSnapshot['status'],
   extra: Partial<DiorControllerNodeSnapshot> & AttemptRunIds = {},
 ): DiorControllerNodeSnapshot {
-  const { nodeRunId, leaderRunId, workflowRunId, ...node } = extra
+  const { nodeRunId, leaderRunId, ...node } = extra
   const attempts = status === 'pending'
     ? []
     : [{
@@ -66,7 +65,6 @@ function specSnapshot(
       rejectionFeedback: null,
       ...nodeRunId === undefined ? {} : { nodeRunId },
       ...leaderRunId === undefined ? {} : { leaderRunId },
-      ...workflowRunId === undefined ? {} : { workflowRunId },
     }]
   return {
     id: id as DiorNodeId,
@@ -896,13 +894,13 @@ describe('Dior Kanban interactions', () => {
   })
 
   it('renders every projection attempt and navigates only an existing leader Session', async () => {
-    const current = singleNodeView('execute', 'running', { leaderRunId: 'leader-1', nodeRunId: 'run-current', workflowRunId: 'workflow-current' })
+    const current = singleNodeView('execute', 'running', { leaderRunId: 'leader-1', nodeRunId: 'run-current' })
     const openSession = vi.fn()
     const projection = {
       rootSessionId: current.rootSessionId,
       runs: [
-        { id: 'run-1', nodeId: 'execute', taskId: 'task-execute', attemptId: 'attempt-1', leaderRunId: 'leader-1', workflowRunId: 'workflow-1' },
-        { id: 'run-2', nodeId: 'execute', taskId: 'task-execute', attemptId: 'attempt-2', workflowRunId: 'workflow-2' },
+        { id: 'run-1', nodeId: 'execute', taskId: 'task-execute', attemptId: 'attempt-1', leaderRunId: 'leader-1' },
+        { id: 'run-2', nodeId: 'execute', taskId: 'task-execute', attemptId: 'attempt-2' },
       ],
     }
     const sessions = ((selector?: (state: unknown) => unknown) => selector?.({
@@ -915,7 +913,6 @@ describe('Dior Kanban interactions', () => {
     })} />)
     expect(await screen.findByText('Node execute · attempt-1')).toBeTruthy()
     expect(screen.getByText('Node execute · attempt-2')).toBeTruthy()
-    expect(screen.getByText('workflow-2')).toBeTruthy()
     const leader = screen.getByRole('button', { name: '開啟 DSH Session leader-1' })
     fireEvent.click(leader)
     expect(openSession).toHaveBeenCalledWith('leader-1')

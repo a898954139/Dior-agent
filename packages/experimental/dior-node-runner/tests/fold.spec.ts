@@ -9,15 +9,11 @@ import {
   emptyDiorNodeRunFoldState,
   foldDiorNodeRuns,
 } from '../src/fold.ts'
-import type { DiorNodeLeaderOutputSnapshot, DiorNodeRunChange, DiorNodeRunProjection, DiorNodeRunSnapshot } from '../src/types.ts'
+import type { DiorNodeRunChange, DiorNodeRunProjection, DiorNodeRunSnapshot } from '../src/types.ts'
 
 const PROFILE = { provider: 'claude-code', model: 'm', reasoningEffort: 'high' } as const
 const BOUNDS = {
   maxLeaderOutputBytes: 100,
-  maxWorkflowScriptBytes: 100,
-  maxWorkflowArgsBytes: 100,
-  maxWorkflowResultBytes: 100,
-  maxWorkflowItems: 10,
   maxTotalAgents: 2,
 } as const
 
@@ -41,22 +37,9 @@ function run(status: DiorNodeRunSnapshot['status'] = 'running'): DiorNodeRunSnap
       : status === 'cancelled'
         ? { stopReason: 'cancelled' }
         : status === 'failed'
-          ? { failure: { code: 'workflow-failed', message: 'workflow failed' } }
+          ? { failure: { code: 'leader-failed', message: 'leader failed' } }
           : {}),
   }
-}
-
-const LEADER_OUTPUT: DiorNodeLeaderOutputSnapshot = {
-  meta: {
-    name: 'wf',
-    description: 'desc',
-    whenToUse: 'when needed',
-    phases: [{ title: 'phase-1', detail: 'do it', provider: 'claude-code', model: 'm' }],
-  },
-  script: 'return { decision: "pass", summary: "ok" }',
-  args: { a: 1 },
-  digest: 'sha256:leader-output',
-  size: 5,
 }
 
 function richRun(status: DiorNodeRunSnapshot['status'] = 'running'): DiorNodeRunSnapshot {
@@ -66,8 +49,7 @@ function richRun(status: DiorNodeRunSnapshot['status'] = 'running'): DiorNodeRun
     objective: { digest: 'sha256:objective', size: 9 },
     artifactRefs: [{ id: 'a', digest: 'sha256:a', size: 1 }],
     leaderRunId: 'leader-1' as never,
-    workflowRunId: 'workflow-1',
-    ...(status === 'completed' ? { stopReason: 'completed', result: { digest: 'sha256:result', size: 2 }, leaderOutput: LEADER_OUTPUT } : {}),
+    ...(status === 'completed' ? { stopReason: 'completed', result: { digest: 'sha256:result', size: 2 }, leaderText: 'decision: pass' } : {}),
   }
 }
 
@@ -95,22 +77,7 @@ describe('Dior node-run strict fold', () => {
     rich.append('dior/node-run', event('end', { ...richRun('completed'), rootSessionId: SessionId('rich-root') }))
     const folded1 = foldDiorNodeRuns(SessionId('rich-root'), rich.events)
     expect(folded1[0]?.artifactRefs).toEqual([{ id: 'a', digest: 'sha256:a', size: 1 }])
-    expect(folded1[0]?.leaderOutput).toEqual(LEADER_OUTPUT)
-  })
-
-  it('decodes a leaderOutput whose meta omits whenToUse and every optional phase field', () => {
-    const minimal = decodeDiorNodeRunChange({
-      version: 1,
-      kind: 'end',
-      run: {
-        ...richRun('completed'),
-        leaderOutput: {
-          ...LEADER_OUTPUT,
-          meta: { name: 'wf', description: 'desc', phases: [{ title: 'phase-1' }] },
-        },
-      },
-    })
-    expect(minimal.run.leaderOutput?.meta).toEqual({ name: 'wf', description: 'desc', phases: [{ title: 'phase-1' }] })
+    expect(folded1[0]?.leaderText).toBe('decision: pass')
   })
 
   it('fails closed on invalid progression and duplicate terminal records', () => {
@@ -189,7 +156,6 @@ describe('Dior node-run strict fold', () => {
       { ...base, artifactRefs: new Array(65).fill({ id: 'a', digest: 'd', size: 1 }) },
       { ...base, status: 'bad' },
       { ...base, leaderRunId: '' },
-      { ...base, workflowRunId: '' },
       { ...base, stopReason: '' },
       { ...base, failure: { code: '', message: 'x' } },
       { ...base, failure: { code: 'x', message: '' } },
@@ -197,16 +163,8 @@ describe('Dior node-run strict fold', () => {
       { ...base, profile: { ...PROFILE, extra: true } },
       { ...base, result: { digest: '', size: 1 } },
       { ...base, extra: true },
-      { ...base, leaderOutput: { ...LEADER_OUTPUT, script: '' } },
-      { ...base, leaderOutput: { ...LEADER_OUTPUT, digest: '' } },
-      { ...base, leaderOutput: { ...LEADER_OUTPUT, size: 0 } },
-      { ...base, leaderOutput: { ...LEADER_OUTPUT, meta: { ...LEADER_OUTPUT.meta, name: '' } } },
-      { ...base, leaderOutput: { ...LEADER_OUTPUT, meta: { ...LEADER_OUTPUT.meta, extra: true } } },
-      { ...base, leaderOutput: { ...LEADER_OUTPUT, meta: { ...LEADER_OUTPUT.meta, phases: [{ title: '' }] } } },
-      { ...base, leaderOutput: { ...LEADER_OUTPUT, meta: { ...LEADER_OUTPUT.meta, phases: [{ title: 't', extra: true }] } } },
-      { ...base, leaderOutput: { ...LEADER_OUTPUT, meta: { ...LEADER_OUTPUT.meta, phases: 'not-an-array' } } },
-      { ...base, leaderOutput: { ...LEADER_OUTPUT, args: { big: 'x'.repeat(1_048_576) } } },
-      { ...base, leaderOutput: { ...LEADER_OUTPUT, extra: true } },
+      { ...base, leaderText: '' },
+      { ...base, leaderText: 'x'.repeat(BOUNDS.maxLeaderOutputBytes + 1) },
     ]
     for (const value of invalidRuns) expect(() => decodeDiorNodeRunChange({ version: 1, kind: 'start', run: value })).toThrow()
     const malformedRoots = [

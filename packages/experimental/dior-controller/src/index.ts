@@ -102,7 +102,6 @@ interface NodeRunResultRun {
   readonly taskId?: string
   readonly attemptId?: string
   readonly leaderRunId?: string
-  readonly workflowRunId?: string
   readonly result?: { readonly digest: string; readonly size: number }
   readonly usage?: { readonly totalTokens?: number }
   readonly failure?: { readonly code: string; readonly message: string }
@@ -356,7 +355,6 @@ function dependencyHandoff(run: DiorControllerSnapshot, id: DiorNodeId, maxSumma
     artifacts: structuredClone(producer.outputArtifacts ?? []),
     ...latest?.nodeRunId === undefined ? {} : { nodeRunId: latest.nodeRunId },
     ...latest?.leaderRunId === undefined ? {} : { leaderRunId: latest.leaderRunId },
-    ...latest?.workflowRunId === undefined ? {} : { workflowRunId: latest.workflowRunId },
   }
 }
 
@@ -1200,7 +1198,7 @@ export class DiorControllerService extends TypertRemoteService {
       const memoryEventSeq = this.latestMemorySeq(agent)
       const memoryContent = recall.content.slice(0, this.config.maxMemoryContextLength)
       const handoff = nodeOf(current, input.nodeId).handoff
-      const handoffText = handoff === undefined ? '' : `\n\nDior predecessor handoff (${handoff.sourceNodeId}):\n${handoff.summary}\nTrace: ${[handoff.nodeRunId, handoff.leaderRunId, handoff.workflowRunId].filter(value => value !== undefined).join(' / ')}`
+      const handoffText = handoff === undefined ? '' : `\n\nDior predecessor handoff (${handoff.sourceNodeId}):\n${handoff.summary}\nTrace: ${[handoff.nodeRunId, handoff.leaderRunId].filter(value => value !== undefined).join(' / ')}`
       const changesText = requestedChanges === undefined
         ? ''
         : `\n\nDior requested changes for ${input.nodeId}:\n${requestedChanges}`
@@ -1275,18 +1273,11 @@ export class DiorControllerService extends TypertRemoteService {
           'DIOR_CONTROLLER_EXECUTION_FAILED',
         )
       }
-      // REWINDING_KINDS is the same set dior-node-runner exports as VERDICT_NODE_KINDS
-      // (`audit` plus the contracts' REVIEW_NODE_KINDS): a node kind that judges someone
-      // else's work rather than performing new work. Reused here rather than importing
-      // the node-runner package's constant, which exists only to avoid that package
-      // depending on this one for the identical value.
-      const decision = resolveDecision(result.value, this.config.maxSummaryLength, REWINDING_KINDS.includes(node.kind))
+      const decision = resolveDecision(result.value, this.config.maxSummaryLength)
       const outputArtifacts = nodeArtifacts(result.run, input.nodeId, this.config.maxArtifactManifest)
       current = this.updateLatestAttempt(current, input.nodeId, {
         ...result.run.leaderRunId === undefined ? {} : { leaderRunId: result.run.leaderRunId },
-        ...result.run.workflowRunId === undefined ? {} : { workflowRunId: result.run.workflowRunId },
         decision: decision.decision,
-        decisionSource: decision.decisionSource,
         summary: decision.summary,
         outputArtifacts,
       }, {

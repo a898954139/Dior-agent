@@ -25,15 +25,13 @@ kind: "package-reference"
 
 服务掛載於 `ctx.diorController`。每個 mutation 都要求 exact live Agent 與 durable root Session compare-and-set revision。Controller 不 merge、不修改 core task graph，也不會 implicit retry。
 
-在 dispatch **mutating** node 的 attempt 之前，controller 會以該 run 的 repository、作為 base ref 的 target branch，以及新 attempt 的 ordinal 呼叫 `ctx.diorWorktreeManager.create`，並把得到的 `{ path, branch }` 記錄在該 attempt 上。因此每個 attempt 都在自己的隔離 worktree 與自己的 task branch 上工作；retry 會在下一個 ordinal 取得全新的 worktree，而不會沿用前一次可能已弄髒的樹（AC-011、tech-spec §2f）。Non-mutating node 為唯讀，不會取得 worktree。建立失敗或被拒絕時，run 會以 `verification-failure` block 且不 dispatch 任何工作，因此在無法隔離時 run 絕不會改動 primary checkout。該 worktree path 也會以 `worktreePath` 傳給 node runner，因此該 attempt 的 leader 與它啟動的每個 child 都在這棵隔離的樹裡執行，而非 ambient workspace。
+在 dispatch **mutating** node 的 attempt 之前，controller 會以該 run 的 repository、作為 base ref 的 target branch，以及新 attempt 的 ordinal 呼叫 `ctx.diorWorktreeManager.create`，並把得到的 `{ path, branch }` 記錄在該 attempt 上。因此每個 attempt 都在自己的隔離 worktree 與自己的 task branch 上工作；retry 會在下一個 ordinal 取得全新的 worktree，而不會沿用前一次可能已弄髒的樹（AC-011、tech-spec §2f）。Non-mutating node 為唯讀，不會取得 worktree。建立失敗或被拒絕時，run 會以 `verification-failure` block 且不 dispatch 任何工作，因此在無法隔離時 run 絕不會改動 primary checkout。該 worktree path 也會以 `worktreePath` 傳給 node runner，因此該 attempt 的 leader——以及任何它委派的 sub-agent——都在這棵隔離的樹裡執行，而非 ambient workspace。
 
 被 reject 的 attempt 其 worktree 刻意**不**刪除：attempt chain 是 append-only，而該樹正是這次 attempt 做了什麼的 durable evidence。移除某個 worktree 是 operator 透過 manager 自己的 `cleanup` 進行的動作，本 package 從不呼叫它。
 
 控制介面包括 `view`、`updateNodeProfile`、`configureVerification`、`startNode`、`retryNode`、`approveNode`、`requestChanges`、`blockNode`、`cancelNode` 與 CAS-based `reconcile`。只有 core run ready，且 exact Team task 仍為 current、pending、ready 時才能啟動 node。Readiness 只有一個 authority：Team board 的 `ready` flag，其語意正是「所有 blocker 皆已 completed」；`startNode` 會在信任該 flag 前，先確認 board 仍與 GraphSpec edges 一致。啟動會 claim task、取得 bounded 且具 source attribution 的 memory recall，將該 untrusted text 放入 node objective，再交給 `ctx.diorNodeRunner` 執行一次 bounded attempt。
 
-只有嚴格的 `{ decision: 'pass' | 'changes_requested' | 'blocked', summary: string }` result 可以推進 node；有效且非空的 summary 會截斷到 configured retention bound。回傳的 `decision` 不會被盲目信任：它是由身為中間層、而非事實本身的 leader workflow 產生的——事實是判斷該工作的 child 實際陳述的 verdict，而 leader prompt 要求每個負責判斷的 child 都必須以該 verdict 結尾。這個 guard 會先檢查 summary 的最後一個非空行；當它符合 `decision: pass | changes_requested | blocked`（容許 verdict 字詞前後有輕度 markdown 強調與結尾標點，且不分大小寫）且與 workflow 回傳的 `decision` 不一致時，該陳述的 verdict 會覆蓋它。只有當最後一行沒有陳述任何 verdict 時，第一個非空行才有機會生效，因此一個以 `decision: …` 開頭、而非以此結尾的真實 audit 回覆仍會被捕捉到，同時也不會讓一個意外出現在開頭的行覆蓋掉最後一行陳述的 verdict。attempt 會以 `decisionSource` 記錄哪一個勝出（`result` 表示兩者一致，或兩行都沒有陳述 verdict；`summary` 表示陳述的 verdict 覆蓋了它）。
-
-**verdict-kind** node（`audit` 或某個 review kind，負責判斷別人的工作而非執行新工作）上的 `blocked` 還帶有一條更進一步、不對稱的規則：只有當 summary 本身確實陳述了某個 verdict 時才會被接受。曾經觀察到 leader 產生的 script 自行發明 `blocked`——丟棄了負責判斷的 child 的整份審查——原因是它自己的行比對邏輯在 child 的回覆中找不到任何 verdict 行，而不是把這個情況如實回報為它自身的 fault。若 summary 陳述的是一個真實、不同的 verdict（`changes_requested`），這不屬於這種情況——那是上面提到的正常覆蓋。因此，在 verdict-kind node 上，完全沒有陳述任何 verdict 的 `blocked` 永遠不會被解析為一個 decision——該 attempt 會以 `failureKind: 'provider'` settle 為 `failed`，走入與其他 leader／script fault 相同的自動重試路徑，而不是真正 block 這個 run。非 verdict-kind node 上的 `blocked` 不受此規則影響。
+只有嚴格的 `{ decision: 'pass' | 'changes_requested' | 'blocked', summary: string }` result 可以推進 node；有效且非空的 summary 會截斷到 configured retention bound。Leader 是一個直接作答的普通 agent，因此這個 `decision` 與 `summary` 就是它自己陳述的事實：`resolveDecision` 只驗證其嚴格 shape，不做任何重新解讀、覆蓋，或在 controller 端解析 verdict 行。若 leader 在 verdict-kind node 上完全沒有陳述 `decision:` verdict 行，這會在更早的一步、於 `ctx.diorNodeRunner` 內部就以 leader fault 失敗，並被 controller 既有的自動重試路徑接手（詳見 node-runner package 的 README）。
 
 完成的 node 會保留 bounded result digest/size，dependent node 會收到 predecessor summary、trace IDs 與 artifact refs 的 durable handoff。等待明確 approve 的 node 會停在 `awaiting_approval`；approve 後才以 CAS 完成其 Team task。Node 的 provider profile 只能在該 node 為 `pending` 時修改；running 或 completed 的 node 會以 typed conflict 拒絕。
 
@@ -57,7 +55,7 @@ View 另外帶有三組唯讀 projection，讓 client 無需再向其他 owner �
 
 `autoContinue` 讓 run 自行推進（AC-006、AC-019）。`continueRun` 以及每個會 settle 的公開操作——`startNode`、`retryNode`、`approveNode`、`requestChanges`、`configureVerification`——都在結束時啟動 graph 此刻判定為 ready 的每個 node：狀態為 `pending`，且所有 `dependsOn` 前置皆已 `completed`。`conditional` node 永遠不由此路徑啟動，因為它是否屬於這個 run 由 graph 決定，不由這個 loop 決定。每個 root 同時只有一個 loop，因此 loop 內部的 settle 不會再啟動第二個。loop 在第一個非 `running` 狀態停止，而那正是產品承諾的停止集合：blocker、budget 耗盡、需要回答的問題，或 Git 失敗。
 
-Node 的 dispatch 若因停止集合以外的原因拋出——leader 從未產生有效 workflow、workflow engine 錯誤、child 回傳 null、執行被中斷——這是 provider fault（settle 的 attempt 上記為 `failureKind: 'provider'`），而非產品的停止原因之一，因此 loop 會（透過人類使用的同一個 `retryNode` 路徑）自動重試該 node，而不是讓 run 停留在 `running` 卻無事可派。只要該 node 的 attempts 仍低於 `maxAttemptsPerNode` 就會持續重試；一旦耗盡，run 就會以 `budget-exhausted` blocked，與既有 budget 檢查對同一種耗盡所給的原因一致。`blocked`/`changes_requested` decision、明確 cancel，以及 run 已因其他原因被 block（例如某個 mutating attempt 無法被隔離）——這些永遠不會被自動重試：它們各自已記錄了自己的 durable 停止原因，並會保持原樣，如同人類手動操作的 run 會留下的狀態。durability fault 也不會被自動重試：當一個 node 自身的 settlement 無法被 durably 確認——append 本身 flush 失敗，因此完全不知道這次工作的真實結果——attempt 會記錄 `failureKind: 'durability'`，而 run 會立刻以 `durability-failure` block，不消耗任何 attempt；`reconcile()` 而非自動重試，才是這個 gap 的復原路徑。
+Node 的 dispatch 若因停止集合以外的原因拋出——leader 從未完成、verdict-kind node 缺少 verdict 行、執行被中斷——這是 provider fault（settle 的 attempt 上記為 `failureKind: 'provider'`），而非產品的停止原因之一，因此 loop 會（透過人類使用的同一個 `retryNode` 路徑）自動重試該 node，而不是讓 run 停留在 `running` 卻無事可派。只要該 node 的 attempts 仍低於 `maxAttemptsPerNode` 就會持續重試；一旦耗盡，run 就會以 `budget-exhausted` blocked，與既有 budget 檢查對同一種耗盡所給的原因一致。`blocked`/`changes_requested` decision、明確 cancel，以及 run 已因其他原因被 block（例如某個 mutating attempt 無法被隔離）——這些永遠不會被自動重試：它們各自已記錄了自己的 durable 停止原因，並會保持原樣，如同人類手動操作的 run 會留下的狀態。durability fault 也不會被自動重試：當一個 node 自身的 settlement 無法被 durably 確認——append 本身 flush 失敗，因此完全不知道這次工作的真實結果——attempt 會記錄 `failureKind: 'durability'`，而 run 會立刻以 `durability-failure` block，不消耗任何 attempt；`reconcile()` 而非自動重試，才是這個 gap 的復原路徑。
 
 關閉 `autoContinue` 時，同樣這些操作 settle 後即返回，由呼叫端自行推進下一個 node；deterministic 測試套件使用這個模式。
 
@@ -76,7 +74,7 @@ Node attempt 會收到一個 bounded objective，內含該 node 自身的 GraphS
 
 #### Token effect
 
-Controller 不擁有 model loop、token meter、KV cache、workflow scheduler 或 child-agent store；node execution、child accounting 仍由 node runner、Workflow Engine、Subagent、LLM 與 Session authorities 負責。Controller 只讀取回報的 token usage，用以執行 run 的 `maxTotalTokens` budget。
+Controller 不擁有 model loop、token meter、KV cache 或 child-agent store；node execution、child accounting 仍由 node runner、Subagent、LLM 與 Session authorities 負責。Controller 只讀取回報的 token usage，用以執行 run 的 `maxTotalTokens` budget。
 
 #### KV Cache effect
 
@@ -104,7 +102,7 @@ Candidate list/create/accept/reject 呼叫是 log-only Session mutation；它們
 - Controller state 是 durable，但 live Team/Goal facts 會在 mutation 時重新讀取並 CAS-check；外部 stale update 必須使用新的 view 重試。
 - Merge、repair 與 automatic node retry 刻意延後到未來明確 capability。
 - 本 package 不會移除已建立的 worktree，因此長時間執行的 run 會為每個 mutating attempt 累積一個目錄。回收它們是 operator 透過 `ctx.diorWorktreeManager.cleanup` 進行的動作。
-- Worktree 隔離現已涵蓋執行本身：controller 會把 mutating attempt 的 worktree 以 node run 的 `worktreePath` 傳出，node runner 則在該目錄啟動 leader 與每個 workflow child。此約束是 child process 的 working directory，而非 kernel 強制的邊界，因此取得 worktree 之外絕對路徑的 tool 仍可觸及該處；限制它的仍是 deployment 自身的 provider permissions。
+- Worktree 隔離現已涵蓋執行本身：controller 會把 mutating attempt 的 worktree 以 node run 的 `worktreePath` 傳出，node runner 則在該目錄啟動 leader。此約束是 child process 的 working directory，而非 kernel 強制的邊界，因此取得 worktree 之外絕對路徑的 tool 仍可觸及該處；限制它的仍是 deployment 自身的 provider permissions。
 - Budget 計量以 live service instance 為範圍：`maxWallClockMs` 與 `maxTotalTokens` 會在 plugin reload 時重新起算，因此它們限制的是單一 process 對某個 run 的視角，而非其完整的 durable 歷史。
 - Browser Remote surface 由 `./remote` 產生；它排除 Host-only `AbortSignal`，並回傳已 sanitize 的 business-error envelope。
 

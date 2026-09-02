@@ -11,7 +11,7 @@ Private experimental Dior-agent packages turn one root Session into a bounded fi
 | `ctx.diorOrchestration` | [`packages/experimental/dior-agent`](../../packages/experimental/dior-agent/README.md) | One root-scoped run snapshot, provider profile snapshots, Goal reference, and five linear Team task references |
 | `ctx.diorController` | [`packages/experimental/dior-controller`](../../packages/experimental/dior-controller/README.md) | Exact-revision phase controls, current phase attempts, handoffs, Host evidence, and Goal completion coordination |
 | `ctx.diorMemory` | [`packages/experimental/dior-memory`](../../packages/experimental/dior-memory/README.md) | Bounded recall from fixed trusted memory files and explicitly accepted learning candidates |
-| `ctx.diorNodeRunner` | [`packages/experimental/dior-node-runner`](../../packages/experimental/dior-node-runner/README.md) | One already-authorized phase attempt through a bounded leader and workflow run |
+| `ctx.diorNodeRunner` | [`packages/experimental/dior-node-runner`](../../packages/experimental/dior-node-runner/README.md) | One already-authorized phase attempt through a bounded leader turn |
 | `ctx.diorWorkflowCatalog` | [`packages/experimental/dior-workflow-catalog`](../../packages/experimental/dior-workflow-catalog/README.md) | The six reusable workflow definitions, deterministic objective selection, and bounded `custom` composition into a validated GraphSpec |
 | `ctx.diorWorktreeVerifier` | [`packages/experimental/dior-worktree-verifier`](../../packages/experimental/dior-worktree-verifier/README.md) | Read-only Git worktree, artifact, and Host evidence for an explicit HostVerify request |
 
@@ -21,7 +21,7 @@ The core service provisions recoverable state only: it creates one Goal and five
 
 The controller is the mutation surface after provisioning. Every write uses an exact live Agent plus a root-Session compare-and-set revision. It claims and releases Team tasks, asks memory for source-attributed untrusted context, delegates one bounded attempt to the phase runner, records phase decisions, and completes the Goal only after all five Team tasks are complete and HostVerify has passed.
 
-The phase runner owns execution mechanics for one phase attempt, not policy. It records bounded input metadata, starts a low-effort workflow-generating leader through the existing Subagent service, accepts raw strict JSON or one prose-free `json` fence, and starts the Workflow Engine with the phase-selected provider, model, and reasoning effort as child defaults. Team status, retries, approval, and phase readiness remain controller responsibilities.
+The phase runner owns execution mechanics for one phase attempt, not policy. It records bounded input metadata and starts one leader through the existing Subagent service on the phase-selected provider, model, and reasoning effort; the leader answers directly, delegating to its own CLI's native sub-agents as it sees fit, and its final text is the node result. Team status, retries, approval, and phase readiness remain controller responsibilities.
 
 Memory and Host verification are side capabilities. Memory recall is explicit untrusted model context and never authorization, task state, or evidence. Host verification reads one supplied local worktree and artifact manifest without creating, switching, merging, repairing, or deleting a checkout; worktree, artifact, and Host outcomes remain independently visible.
 

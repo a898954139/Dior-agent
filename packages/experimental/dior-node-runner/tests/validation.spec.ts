@@ -1,15 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
-  boundWorkflowResult,
-  boundedJsonSnapshot,
-  digestJson,
-  digestText,
-  FORBIDDEN_AGENT_OPTIONS,
   isMutatingKind,
   leaderText,
   NODE_CONTRACTS,
   nodeKinds,
-  parseDshWorkflow,
+  nodeValue,
   resolveConfig,
   resolveDispatchProvider,
   resolveProviderDispatch,
@@ -113,11 +108,6 @@ describe('Dior node-run boundaries', () => {
     expect(resolved.objective).toBe('objective')
     expect(resolved.bounds.maxTotalAgents).toBe(64)
     expect(resolved.profile).not.toBe(request.profile)
-    const digest = digestText('é')
-    expect(typeof digest.digest).toBe('string')
-    expect(digest.digest.startsWith('sha256:')).toBe(true)
-    expect(digest.size).toBe(2)
-    expect(digestJson({ a: 1 }).size).toBe(7)
   })
 
   it('rejects invalid inputs, profiles, artifacts, bounds, and unknown keys before effects', () => {
@@ -158,93 +148,15 @@ describe('Dior node-run boundaries', () => {
     expect(() => resolveRequest({ ...request, profile: { ...profile, model: 'x'.repeat(config.maxTextLength + 1) } }, config)).toThrow()
     expect(() => resolveConfig({ unknown: 1 } as never)).toThrow()
     expect(() => resolveConfig({ maxTotalAgents: Number.MAX_SAFE_INTEGER })).toThrow()
-    for (const key of ['maxObjectiveLength', 'maxTextLength', 'maxArtifactRefs', 'maxArtifactIdLength', 'maxArtifactDigestLength', 'maxFailureMessageLength', 'maxLeaderOutputBytes', 'maxWorkflowScriptBytes', 'maxWorkflowArgsBytes', 'maxWorkflowResultBytes', 'maxWorkflowItems', 'maxTotalAgents', 'disposalTimeoutMs'] as const) {
+    for (const key of ['maxObjectiveLength', 'maxTextLength', 'maxArtifactRefs', 'maxArtifactIdLength', 'maxArtifactDigestLength', 'maxFailureMessageLength', 'maxLeaderOutputBytes', 'maxTotalAgents', 'disposalTimeoutMs'] as const) {
       expect(() => resolveConfig({ [key]: 0 })).toThrow()
     }
   })
 
-  it('accepts exact or singly fenced workflow JSON and rejects prose, unknown keys, and limits', () => {
-    const config = resolveConfig({})
-    const bounds = resolveRequest(request, config).bounds
-    const valid = JSON.stringify({ meta: { name: 'flow', description: 'run it' }, script: 'return args', args: { ok: true } })
-    expect(parseDshWorkflow(valid, bounds, config)).toEqual({
-      meta: { name: 'flow', description: 'run it' }, script: 'return args', args: { ok: true },
-    })
-    expect(parseDshWorkflow(`\`\`\`json\n${valid}\n\`\`\``, bounds, config))
-      .toEqual(parseDshWorkflow(valid, bounds, config))
-    expect(() => parseDshWorkflow(JSON.stringify({ meta: { name: 'flow', description: 'run it' }, script: 'éé', args: null }), {
-      ...bounds,
-      maxWorkflowScriptBytes: 3,
-    }, config)).toThrow()
-    for (const text of [
-      `before\n\`\`\`json\n${valid}\n\`\`\``,
-      `${valid} trailing`,
-      JSON.stringify({ meta: { name: 'flow', description: 'run it' }, script: 'return args', args: {}, extra: true }),
-      '{not-json}',
-    ]) expect(() => parseDshWorkflow(text, bounds, config)).toThrow()
-    expect(() => parseDshWorkflow('1', bounds, config)).toThrow()
-    expect(() => parseDshWorkflow(JSON.stringify({ meta: { name: 'flow', description: 'run it' }, script: 'x', args: 'x'.repeat(200_000) }), bounds, config)).toThrow()
+  it('bounds leader output text by its configured byte limit', () => {
+    expect(leaderText([{ type: 'text', text: 'hello' }], 100)).toBe('hello')
     expect(() => leaderText([{ type: 'reasoning', text: 'only reasoning' }], 100)).toThrow()
-    expect(() => boundWorkflowResult({ x: 'x'.repeat(200_000) }, bounds)).toThrow()
-    const cyclic: { self?: unknown } = {}
-    cyclic.self = cyclic
-    expect(() => boundedJsonSnapshot(cyclic, 100, 10, 'cycle')).toThrow()
-    expect(boundedJsonSnapshot(null, 10, 2, 'null')).toBeNull()
-    expect(boundedJsonSnapshot('text', 10, 2, 'text')).toBe('text')
-    expect(boundedJsonSnapshot(true, 10, 2, 'bool')).toBe(true)
-    expect(boundedJsonSnapshot(1, 10, 2, 'number')).toBe(1)
-    for (const value of [Number.NaN, Number.POSITIVE_INFINITY, undefined, () => 1, Symbol('x')]) {
-      expect(() => boundedJsonSnapshot(value, 100, 10, 'invalid')).toThrow()
-    }
-    expect(boundedJsonSnapshot([1, { x: 2 }], 100, 4, 'array')).toEqual([1, { x: 2 }])
-    expect(() => boundedJsonSnapshot([{}], 100, 1, 'items')).toThrow()
-    expect(() => boundedJsonSnapshot({ text: 'x'.repeat(100) }, 10, 10, 'bytes')).toThrow()
-    expect(() => boundedJsonSnapshot(new Date(), 100, 10, 'date')).toThrow()
-    const nullPrototype = Object.create(null) as { value?: number }
-    nullPrototype.value = 1
-    expect(boundedJsonSnapshot(nullPrototype, 100, 10, 'null-prototype')).toEqual({ value: 1 })
-    const symbols = { value: 1, [Symbol('key')]: 2 }
-    expect(() => boundedJsonSnapshot(symbols, 100, 10, 'symbol')).toThrow()
-  })
-
-  it('rejects a script naming a route option and accepts one that only reads the inherited route', () => {
-    const config = resolveConfig({})
-    const bounds = resolveRequest(request, config).bounds
-    const workflow = (script: string): string => JSON.stringify({
-      meta: { name: 'flow', description: 'run it' }, script, args: null,
-    })
-    const rejected = [
-      "await agent('x', { provider: 'other' })",
-      "await agent('x', { model: 'other' })",
-      "await agent('x', { reasoningEffort: 'low' })",
-      "await agent('x', { 'provider': 'other' })",
-      'await agent(\'x\', { "model": \'other\' })',
-      "const o = {}; o.provider = 'other'; await agent('x', o)",
-      "const o = { label: 'l',\n  provider: 'other' }; await agent('x', o)",
-    ]
-    for (const script of rejected) {
-      expect(() => parseDshWorkflow(workflow(script), bounds, config)).toThrow(/provider|model|reasoningEffort/u)
-    }
-    for (const script of rejected) {
-      const error = (() => {
-        try {
-          parseDshWorkflow(workflow(script), bounds, config)
-          return undefined
-        } catch (cause: unknown) { return cause as { code?: string } }
-      })()
-      expect(error?.code).toBe('DIOR_PHASE_ROUTE_OVERRIDE')
-    }
-    const accepted = [
-      "await agent('x', { label: 'plan' })",
-      "// provider: 'other'\nawait agent('x', { label: 'l' })",
-      "/* model: 'other' */ await agent('x', { label: 'l' })",
-      "await agent('describe the provider selection', { label: 'l' })",
-      "const providers = await agent('x'); return { providers }",
-    ]
-    for (const script of accepted) {
-      expect(parseDshWorkflow(workflow(script), bounds, config).script).toBe(script)
-    }
-    expect(FORBIDDEN_AGENT_OPTIONS).toEqual(['provider', 'model', 'reasoningEffort'])
+    expect(() => leaderText([{ type: 'text', text: 'xxxxxxxxxx' }], 1)).toThrow()
   })
 
   it('gives every node kind a contract and derives its worktree duty', () => {
@@ -260,49 +172,27 @@ describe('Dior node-run boundaries', () => {
     }
   })
 
-  it('covers workflow meta phases, optional fields, and exact item/script boundaries', () => {
-    const config = resolveConfig({ maxTextLength: 20 })
-    const bounds = resolveRequest({ ...request, bounds: {
-      maxLeaderOutputBytes: 10_000,
-      maxWorkflowScriptBytes: 3,
-      maxWorkflowArgsBytes: 100,
-      maxWorkflowItems: 10,
-      maxTotalAgents: 1,
-    } }, config).bounds
-    const valid = JSON.stringify({
-      meta: {
-        name: 'flow', description: 'run', whenToUse: 'now',
-        phases: [{ title: 'A', detail: 'd', provider: 'p', model: 'm' }],
-      },
-      script: 'x', args: null,
+  it('derives the node result decision from the leader\'s own last-line verdict', () => {
+    expect(nodeValue('Everything checks out.\ndecision: pass', 'review')).toEqual({
+      decision: 'pass', summary: 'Everything checks out.\ndecision: pass',
     })
-    expect(parseDshWorkflow(valid, bounds, config).meta.phases?.[0]?.title).toBe('A')
-    const malformed: unknown[] = [
-      { meta: { name: 'f', description: 'd', extra: true }, script: 'x', args: null },
-      { meta: null, script: 'x', args: null },
-      { meta: { name: 'f', description: 'd', phases: {} }, script: 'x', args: null },
-      { meta: { name: 'f', description: 'd', phases: [{ title: 'a', extra: true }] }, script: 'x', args: null },
-      { meta: { name: 'f', description: 'd', phases: [{ title: '' }] }, script: 'x', args: null },
-      { meta: { name: 'f', description: 'd' }, script: 'xxxx', args: null },
-      { meta: { name: 'f', description: 'd' }, script: 'x', args: new Array(11).fill({}) },
-    ]
-    for (const value of malformed) expect(() => parseDshWorkflow(JSON.stringify(value), bounds, config)).toThrow()
-    expect(() => parseDshWorkflow(JSON.stringify({ meta: { name: '', description: 'd' }, script: 'x', args: null }), bounds, config)).toThrow()
-    expect(() => parseDshWorkflow(JSON.stringify({ meta: { name: 'f', description: 'd' }, script: '', args: null }), bounds, config)).toThrow()
-    expect(() => parseDshWorkflow(JSON.stringify({ meta: { name: 'x'.repeat(config.maxTextLength + 1), description: 'd' }, script: 'x', args: null }), bounds, config)).toThrow()
-    expect(() => parseDshWorkflow(JSON.stringify({ meta: { name: 'f', description: '' }, script: 'x', args: null }), bounds, config)).toThrow()
-    expect(() => parseDshWorkflow(JSON.stringify({ meta: { name: 'f', description: 'd', whenToUse: 1 }, script: 'x', args: null }), bounds, config)).toThrow()
-    expect(() => parseDshWorkflow(JSON.stringify({ meta: { name: 'f', description: 'd', phases: [null] }, script: 'x', args: null }), bounds, config)).toThrow()
-    expect(() => parseDshWorkflow(JSON.stringify({ meta: { name: 'f', description: 'd', phases: [{ title: 'a', detail: 1 }] }, script: 'x', args: null }), bounds, config)).toThrow()
-    expect(() => parseDshWorkflow(JSON.stringify({ meta: { name: 'f', description: 'd', phases: [{ title: 'a', provider: 1 }] }, script: 'x', args: null }), bounds, config)).toThrow()
-    expect(() => parseDshWorkflow(JSON.stringify({ meta: { name: 'f', description: 'd', phases: [{ title: 'a', model: 1 }] }, script: 'x', args: null }), bounds, config)).toThrow()
-    expect(() => parseDshWorkflow(JSON.stringify({ meta: { name: 'f', description: 'd', phases: new Array(11).fill({ title: 'a' }) }, script: 'x', args: null }), bounds, config)).toThrow()
-    expect(() => parseDshWorkflow(JSON.stringify({ meta: { name: 'f', description: 'd' }, script: 'x', args: undefined }), bounds, config)).toThrow()
-    expect(() => parseDshWorkflow(JSON.stringify({ meta: { name: 'f', description: 'd' }, script: 'x', args: null }), { ...bounds, maxLeaderOutputBytes: 1 }, config)).toThrow()
-    expect(() => parseDshWorkflow(JSON.stringify({ meta: { name: 'f', description: 'd' }, script: 'x', args: 'x'.repeat(10) }), { ...bounds, maxWorkflowArgsBytes: 1 }, config)).toThrow()
-    expect(() => leaderText([{ type: 'text', text: 'xxxxxxxxxx' }], 1)).toThrow()
-    for (const phase of [{ title: 'a' }, { title: 'a', detail: 'd' }, { title: 'a', provider: 'p' }, { title: 'a', model: 'm' }]) {
-      expect(parseDshWorkflow(JSON.stringify({ meta: { name: 'f', description: 'd', phases: [phase] }, script: 'x', args: null }), { ...bounds, maxWorkflowItems: 20 }, config).meta.phases).toHaveLength(1)
-    }
+    expect(nodeValue('Found a real defect.\n\ndecision: changes_requested', 'audit')).toEqual({
+      decision: 'changes_requested', summary: 'Found a real defect.\n\ndecision: changes_requested',
+    })
+    expect(nodeValue('Cannot judge this at all.\ndecision: blocked', 'security_review')).toEqual({
+      decision: 'blocked', summary: 'Cannot judge this at all.\ndecision: blocked',
+    })
+    // A verdict-kind node whose leader gave no verdict line is this node's own
+    // fault, not a verdict on the work under review: it fails as a leader fault.
+    expect(() => nodeValue('No verdict line here.', 'review')).toThrow()
+    expect(() => nodeValue('No verdict line here.', 'host_verify')).toThrow()
+    // A non-verdict-kind node performs new work rather than judging it, so a
+    // missing verdict line simply means pass.
+    expect(nodeValue('Implemented the change.', 'execute')).toEqual({
+      decision: 'pass', summary: 'Implemented the change.',
+    })
+    expect(nodeValue('Gathered the requested evidence.', 'research')).toEqual({
+      decision: 'pass', summary: 'Gathered the requested evidence.',
+    })
   })
 })

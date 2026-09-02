@@ -317,73 +317,16 @@ export function resolveBlockRequest(value: unknown, config: ResolvedConfig): Dio
 }
 
 /**
- * Matches a `decision: pass|changes_requested|blocked` line stating a child's
- * own verdict, tolerating light markdown emphasis around `decision:` and the
- * verdict word (`**decision: blocked**`, `_decision: pass_`) and trailing
- * punctuation/emphasis/whitespace after the verdict word — never a partial
- * word match (`blockedxyz`, `passing` do not match).
- */
-const DECISION_LINE = /^[*_\s]*decision:\s*[*_\s]*(pass|changes_requested|blocked)[*_.!\s]*$/iu
-
-/**
- * Find the child's own stated verdict in a summary: the LAST non-empty line
- * first (the leader prompt tells a judging child to END its reply with the
- * verdict line, so a `decision:`-shaped line earlier in the text is not it),
- * falling back to the FIRST non-empty line only when the last carries no
- * verdict — real audit replies have opened with `decision: …` rather than
- * ending with it, and honoring that shape only absent a conflicting last line
- * keeps that case caught without letting a stray first line override a stated
- * last line.
- * @param trimmedSummary - already-trimmed, non-empty summary text.
- * @returns the stated verdict, or undefined when neither line states one.
- */
-function statedVerdict(trimmedSummary: string): DiorNodeDecision | undefined {
-  // trimmedSummary is non-empty, so split always yields at least one non-empty
-  // line: lastLine/firstLine are never undefined here.
-  const lines = trimmedSummary.split('\n').map(line => line.trim()).filter(line => line.length > 0)
-  const lastLine = lines.at(-1) as string
-  const firstLine = lines[0] as string
-  const statedOnLast = DECISION_LINE.exec(lastLine)?.[1]?.toLowerCase()
-  const statedOnFirst = DECISION_LINE.exec(firstLine)?.[1]?.toLowerCase()
-  return (statedOnLast ?? statedOnFirst) as DiorNodeDecision | undefined
-}
-
-/**
- * Validate one node result decision from a runner.
+ * Validate one node result decision from a leader.
  *
- * The leader-generated workflow is plumbing that carries a judging child's
- * stated verdict forward; the child's own verdict is the fact. For `pass` and
- * `changes_requested`, when the summary's stated verdict (see
- * {@link statedVerdict}) disagrees with the workflow's returned `decision`,
- * the stated verdict wins and `decisionSource` records that the workflow
- * mis-mapped it — the deterministic guard against a leader-generated script
- * that reports a different decision than the child it quotes actually gave.
- *
- * `blocked` on a **verdict-kind** node (`verdictKind: true` — `audit` and the
- * review kinds) gets one additional, asymmetric rule on top of the override
- * above: it is rejected outright when the summary states NO verdict at all
- * (`stated === undefined`) — a leader-generated script has been observed
- * inventing `blocked` on its own — discarding the judging child's entire
- * review — when its own line-matching logic failed to find any verdict line
- * in the child's reply, rather than surfacing that as the provider fault it
- * is. A summary that states a real, different verdict (`changes_requested`)
- * is not this case: it is the ordinary override above, trusting the child's
- * actual verdict over a `blocked` the workflow returned. `blocked` with no
- * stated verdict at all is therefore never resolved as a decision: this
- * function throws `DIOR_CONTROLLER_EXECUTION_FAILED`, which the caller's
- * existing catch-block settles as a `failed` attempt with `failureKind:
- * 'provider'`, retried by `autoRetryFailedNode` like any other leader/script
- * fault (§ leader-verdict-mapping-and-continuation-stall). `blocked` on a
- * non-verdict-kind node (`verdictKind: false`) is unaffected by this rule and
- * resolves exactly as `pass`/`changes_requested` do.
+ * The leader is an ordinary agent answering directly, so its `decision` and
+ * `summary` are its own stated facts — nothing here overrides or re-derives
+ * either field; only their strict shape is validated.
  * @param value - unknown node result value.
  * @param maxSummaryLength - maximum retained summary characters.
- * @param verdictKind - true when the executing node is a verdict-kind node
- * (`audit` or a review kind), which judges someone else's work rather than
- * performing new work.
- * @returns normalized decision, bounded summary, and which one was authoritative.
+ * @returns normalized decision and bounded summary.
  */
-export function resolveDecision(value: unknown, maxSummaryLength: number, verdictKind: boolean): { decision: DiorNodeDecision; summary: string; decisionSource: 'result' | 'summary' } {
+export function resolveDecision(value: unknown, maxSummaryLength: number): { decision: DiorNodeDecision; summary: string } {
   if (!isRecord(value)) throw new DiorControllerError('node result must be an object', 'DIOR_CONTROLLER_EXECUTION_FAILED')
   strictKeys(value, ['decision', 'summary'], 'node result')
   const decision = value['decision']
@@ -393,15 +336,7 @@ export function resolveDecision(value: unknown, maxSummaryLength: number, verdic
     throw new DiorControllerError('node result.summary must be non-empty text', 'DIOR_CONTROLLER_EXECUTION_FAILED')
   }
   const trimmedSummary = rawSummary.trim()
-  const stated = statedVerdict(trimmedSummary)
-  // The asymmetric gate applies only when the summary states no verdict at
-  // all: a summary that states a real, different verdict (changes_requested)
-  // is the existing override case just below, not an invented blocked.
-  if (verdictKind && decision === 'blocked' && stated === undefined) {
-    throw new DiorControllerError('verdict node returned blocked without a child verdict line', 'DIOR_CONTROLLER_EXECUTION_FAILED')
-  }
-  const resolved = stated !== undefined && stated !== decision ? stated : decision
-  return { decision: resolved, summary: trimmedSummary.slice(0, maxSummaryLength), decisionSource: resolved === decision ? 'result' : 'summary' }
+  return { decision, summary: trimmedSummary.slice(0, maxSummaryLength) }
 }
 
 /**

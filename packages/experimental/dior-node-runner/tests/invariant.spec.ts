@@ -23,10 +23,6 @@ describe('Dior node-runner invariant companion', () => {
     const session = ctx.sessions.create(SessionId('phase-invariant'))
     const bounds = {
       maxLeaderOutputBytes: 1,
-      maxWorkflowScriptBytes: 1,
-      maxWorkflowArgsBytes: 1,
-      maxWorkflowResultBytes: 1,
-      maxWorkflowItems: 1,
       maxTotalAgents: 1,
     }
     const run = {

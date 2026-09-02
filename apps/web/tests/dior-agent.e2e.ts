@@ -252,7 +252,6 @@ async function seedCompletedNode(scaffold: WebScaffold, agent: Agent, nodeId: Di
     rejectionFeedback: null,
     nodeRunId: `seed-node-run-${nodeId}`,
     leaderRunId: `seed-leader-${nodeId}`,
-    workflowRunId: `seed-workflow-${nodeId}`,
   }
   await appendController(scaffold, agent, nextNode(current, nodeId, {
     status: 'running',

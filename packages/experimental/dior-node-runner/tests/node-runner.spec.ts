@@ -5,8 +5,6 @@ import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { SubagentRun, SubagentStartRequest } from '@deepseek-ai/dsh-subagent'
 import type { DiorProviderProfileSnapshot } from '@deepseek-ai/dsh-experimental-dior-agent/types'
-import WorkflowEngine from '@deepseek-ai/dsh-workflow'
-import type { WorkflowRun, WorkflowStartRequest } from '@deepseek-ai/dsh-workflow'
 import PhaseRunner, { DiorNodeRunnerService } from '../src/index.ts'
 import type { Config, DiorNodeRunRequest } from '../src/types.ts'
 
@@ -43,7 +41,7 @@ class Subagents extends Service {
     let settle!: (value: NonNullable<LeaderPlan['result']>) => void
     const result = new Promise<NonNullable<LeaderPlan['result']>>((resolve) => { settle = resolve })
     const settled = plan.result ?? {
-      output: [{ type: 'text' as const, text: JSON.stringify({ meta: { name: 'phase', description: 'phase' }, script: 'return args', args: { ok: true } }) }],
+      output: [{ type: 'text' as const, text: 'Work performed as requested.\ndecision: pass' }],
       stopReason: 'completed' as const,
     }
     if (plan.hold !== true) settle(settled)
@@ -56,34 +54,6 @@ class Subagents extends Service {
       id: SessionId(`leader-${this.starts.length}`),
       localAgent: undefined,
       result,
-      dispose,
-    }
-  }
-}
-
-class Workflows extends WorkflowEngine {
-  readonly starts: WorkflowStartRequest[] = []
-  plans: { readonly result?: { readonly value: unknown; readonly stopReason: 'completed' | 'cancelled' | 'error'; readonly agentsStarted: number }; readonly hold?: boolean }[] = []
-  readonly disposals: ReturnType<typeof vi.fn>[] = []
-  rejectDispose = false
-
-  start(request: WorkflowStartRequest): WorkflowRun {
-    this.starts.push(request)
-    const plan = this.plans.shift() ?? {}
-    let settle!: (value: NonNullable<typeof plan.result>) => void
-    const result = new Promise<NonNullable<typeof plan.result>>((resolve) => { settle = resolve })
-    const settled = plan.result ?? { value: { done: true }, stopReason: 'completed' as const, agentsStarted: 0 }
-    if (plan.hold !== true) settle(settled)
-    const dispose = vi.fn(async () => {
-      settle({ value: null, stopReason: 'cancelled', agentsStarted: 0 })
-      if (this.rejectDispose) throw new Error('workflow dispose failed')
-    })
-    this.disposals.push(dispose)
-    return {
-      id: `workflow-${this.starts.length}` as never,
-      meta: request.meta,
-      result,
-      cancel: () => { settle({ value: null, stopReason: 'cancelled', agentsStarted: 0 }) },
       dispose,
     }
   }
@@ -110,7 +80,6 @@ interface Harness {
   readonly agent: Agent
   readonly session: Session
   readonly subagents: Subagents
-  readonly workflows: Workflows
   readonly phaseFiber: Awaited<ReturnType<Context['plugin']>>
 }
 
@@ -120,7 +89,6 @@ async function harness(withProjection = false, config: Config = {}): Promise<Har
   ctx.on('session/flush', () => undefined)
   await ctx.plugin(Agents)
   await ctx.plugin(Subagents)
-  await ctx.plugin(Workflows)
   if (withProjection) await ctx.plugin(SessionProjectionRegistry)
   const phaseFiber = await ctx.plugin(PhaseRunner, config)
   const session = ctx.sessions.create(SessionId(`phase-runner-${Math.random()}`))
@@ -131,7 +99,6 @@ async function harness(withProjection = false, config: Config = {}): Promise<Har
     agent,
     session,
     subagents: ctx.get('subagents') as unknown as Subagents,
-    workflows: ctx.get('workflowEngine') as unknown as Workflows,
     phaseFiber,
   }
 }
@@ -151,13 +118,13 @@ describe('@deepseek-ai/dsh-experimental-dior-node-runner', () => {
     expect(test.session.events).toHaveLength(0)
   })
 
-  it('routes profile provider/model/reasoning to the leader and workflow, then records bounded lifecycle events', async () => {
+  it('routes profile provider/model/reasoning to the leader, then records bounded lifecycle events with the leader text as the node result', async () => {
     const test = await harness()
     contexts.push(test.ctx)
     const handle = await test.ctx.diorNodeRunner.start(test.agent, request)
     const result = await handle.result
     expect(result.run.status).toBe('completed')
-    expect(result.value).toEqual({ done: true })
+    expect(result.value).toEqual({ decision: 'pass', summary: 'Work performed as requested.\ndecision: pass' })
     expect(test.subagents.starts[0]?.name).toBe('claude-code')
     expect(test.subagents.starts[0]?.request.agentOptions).toEqual({ model: 'model-a', reasoningEffort: 'high' })
     const leaderPrompt = test.subagents.starts[0]?.request.prompt[0]
@@ -165,21 +132,14 @@ describe('@deepseek-ai/dsh-experimental-dior-node-runner', () => {
     if (leaderPrompt?.type !== 'text') throw new Error('expected text leader prompt')
     expect(leaderPrompt.text).toContain('Current node contract: Inspect the repository and produce an implementation plan. Do not edit files.')
     expect(leaderPrompt.text).toContain("must perform only this plan node's duties")
-    expect(leaderPrompt.text).toContain('Do not use tools or inspect the filesystem')
-    expect(leaderPrompt.text).toContain('const child = await agent(')
-    expect(leaderPrompt.text).toContain("return { decision: 'pass', summary:")
-    expect(leaderPrompt.text).toContain('make it self-contained within 1800 characters')
-    expect(leaderPrompt.text).toContain('Never set provider, model, or reasoningEffort on agent()')
-    expect(leaderPrompt.text).toContain('however the option is written')
-    expect(leaderPrompt.text).toContain('may start several children and synthesize their outputs')
-    expect(test.workflows.starts[0]).toMatchObject({
-      subagentProvider: 'claude-code',
-      subagentModel: 'model-a',
-      subagentReasoningEffort: 'high',
-      parent: test.agent,
-      maxTotalAgents: request.bounds?.maxTotalAgents ?? 64,
-      childRouteLocked: true,
-    })
+    expect(leaderPrompt.text).toContain('Do the work yourself.')
+    expect(leaderPrompt.text).toContain('delegate independent sub-tasks to your own sub-agents')
+    expect(leaderPrompt.text).toContain('keep every sub-agent on your own model')
+    expect(leaderPrompt.text).toContain('Finish with your conclusion as plain text.')
+    expect(leaderPrompt.text).toContain('self-contained within 1800 characters')
+    expect(leaderPrompt.text).not.toContain('agent(')
+    expect(leaderPrompt.text).not.toContain('1800 characters, start one more child')
+    expect(leaderPrompt.text).not.toContain('{ meta, script, args }')
     expect(test.session.events.filter(event => event.type === 'dior/node-run')).toHaveLength(2)
     const end = test.session.events.at(-1)
     if (end?.type !== 'dior/node-run') throw new Error('expected node-run end event')
@@ -188,17 +148,12 @@ describe('@deepseek-ai/dsh-experimental-dior-node-runner', () => {
     expect(typeof objective.digest).toBe('string')
     expect(typeof objective.size).toBe('number')
     expect(objective).not.toHaveProperty('value')
+    expect(end.data.run.leaderText).toBe('Work performed as requested.\ndecision: pass')
     await handle.dispose()
     expect(test.subagents.disposals[0]).toHaveBeenCalledOnce()
-    expect(test.workflows.disposals[0]).toHaveBeenCalledOnce()
   })
 
-  it('instructs a verdict-kind node to throw rather than invent a decision with no verdict line', async () => {
-    // The exact live defect (session dior-run-951244ce, build-review node): a leader-generated
-    // script demanded an exact last-line match and, finding none in the child's real review
-    // text, discarded the whole review as an invented { decision: 'blocked', summary: <its own
-    // sentence> } — never returning the child's actual text as the summary. The prompt must
-    // rule out both failure modes: inventing any verdict, and replacing the child's own text.
+  it('states the verdict-line requirement on a verdict-kind node', async () => {
     const test = await harness()
     contexts.push(test.ctx)
     const handle = await test.ctx.diorNodeRunner.start(test.agent, { ...request, nodeId: 'node-review' as never, kind: 'review' })
@@ -206,17 +161,12 @@ describe('@deepseek-ai/dsh-experimental-dior-node-runner', () => {
     const leaderPrompt = test.subagents.starts[0]?.request.prompt[0]
     if (leaderPrompt?.type !== 'text') throw new Error('expected text leader prompt')
     expect(leaderPrompt.text).toContain('This is a verdict-kind node')
-    expect(leaderPrompt.text).toContain('must END its reply with exactly one line `decision: pass`, `decision: changes_requested`, or `decision: blocked`')
-    expect(leaderPrompt.text).toContain('returned summary must be the judging child\'s full reply text unchanged')
-    expect(leaderPrompt.text).toContain('never a sentence the workflow writes itself describing what the child said')
-    expect(leaderPrompt.text).toContain('Never invent a verdict when the child\'s reply carries no `decision:` line or an unparseable one')
-    expect(leaderPrompt.text).toContain('Throw an Error in that case')
-    expect(leaderPrompt.text).toContain("if (verdict === undefined) throw new Error('no verdict line')")
-    expect(leaderPrompt.text).toContain('return { decision: verdict, summary: child }')
+    expect(leaderPrompt.text).toContain('the LAST line of your answer must be exactly `decision: pass`, `decision: changes_requested`, or `decision: blocked`')
+    expect(leaderPrompt.text).toContain('`blocked` means you cannot judge at all; a rejection is `changes_requested`')
     await handle.dispose()
   })
 
-  it('dispatches a kind to the duty-specific registered provider for both the leader and the workflow', async () => {
+  it('dispatches a kind to the duty-specific registered provider for the leader', async () => {
     const providerDispatch: Config['providerDispatch'] = [
       { kind: 'codex', duty: 'read-only', provider: 'dior-codex-audit' },
       { kind: 'codex', duty: 'write', provider: 'dior-codex' },
@@ -228,7 +178,6 @@ describe('@deepseek-ai/dsh-experimental-dior-node-runner', () => {
       ...request, kind: 'audit', profile: codexProfile,
     })).result
     expect(audit.subagents.starts[0]?.name).toBe('dior-codex-audit')
-    expect(audit.workflows.starts[0]?.subagentProvider).toBe('dior-codex-audit')
 
     const execute = await harness(false, { providerDispatch })
     contexts.push(execute.ctx)
@@ -236,7 +185,6 @@ describe('@deepseek-ai/dsh-experimental-dior-node-runner', () => {
       ...request, kind: 'execute', profile: codexProfile,
     })).result
     expect(execute.subagents.starts[0]?.name).toBe('dior-codex')
-    expect(execute.workflows.starts[0]?.subagentProvider).toBe('dior-codex')
   })
 
   it('fails a node whose (kind, duty) pair the configured map does not name, before any provider start', async () => {
@@ -249,17 +197,15 @@ describe('@deepseek-ai/dsh-experimental-dior-node-runner', () => {
     })).result
     expect(result.run.status).toBe('failed')
     expect(test.subagents.starts).toHaveLength(0)
-    expect(test.workflows.starts).toHaveLength(0)
   })
 
-  it('confines the leader and the workflow children to the attempt worktree when one is supplied', async () => {
+  it('confines the leader to the attempt worktree when one is supplied', async () => {
     const test = await harness()
     contexts.push(test.ctx)
     await (await test.ctx.diorNodeRunner.start(test.agent, {
       ...request, kind: 'execute', worktreePath: '/tmp/dior-attempt-worktree',
     })).result
     expect(test.subagents.starts[0]?.request.cwd).toBe('/tmp/dior-attempt-worktree')
-    expect(test.workflows.starts[0]?.subagentCwd).toBe('/tmp/dior-attempt-worktree')
   })
 
   it('leaves a node with no worktree in the ambient workspace', async () => {
@@ -267,33 +213,6 @@ describe('@deepseek-ai/dsh-experimental-dior-node-runner', () => {
     contexts.push(test.ctx)
     await (await test.ctx.diorNodeRunner.start(test.agent, request)).result
     expect(test.subagents.starts[0]?.request).not.toHaveProperty('cwd')
-    expect(test.workflows.starts[0]).not.toHaveProperty('subagentCwd')
-  })
-
-  it('rejects a script naming provider, model, or reasoningEffort and starts no workflow', async () => {
-    for (const option of ['provider', 'model', 'reasoningEffort']) {
-      const test = await harness()
-      contexts.push(test.ctx)
-      test.subagents.plans = [{
-        result: {
-          output: [{
-            type: 'text',
-            text: JSON.stringify({
-              meta: { name: 'override', description: 'switch a child route' },
-              script: `const child = await agent('do work', { label: 'x', ${option}: 'other' }); return { decision: 'pass', summary: child }`,
-              args: {},
-            }),
-          }],
-          stopReason: 'completed',
-        },
-      }]
-      const handle = await test.ctx.diorNodeRunner.start(test.agent, { ...request, attemptId: `override-${option}` })
-      const result = await handle.result
-      expect(result.run.status).toBe('failed')
-      expect(result.run.failure?.code).toBe('route-override')
-      expect(test.workflows.starts).toHaveLength(0)
-      await handle.dispose()
-    }
   })
 
   it('runs a node kind absent from the former five-phase vocabulary through the full leader path', async () => {
@@ -313,7 +232,6 @@ describe('@deepseek-ai/dsh-experimental-dior-node-runner', () => {
     if (leaderPrompt?.type !== 'text') throw new Error('expected text leader prompt')
     expect(leaderPrompt.text).toContain('Current node contract: Gather and summarize the evidence the objective asks for.')
     expect(leaderPrompt.text).toContain('Node instructions: Cover the three candidate libraries.')
-    expect(test.workflows.starts).toHaveLength(1)
     await handle.dispose()
   })
 
@@ -327,7 +245,6 @@ describe('@deepseek-ai/dsh-experimental-dior-node-runner', () => {
     })
     await handle.result
     expect(test.subagents.starts[0]?.request.agentOptions).toEqual({ model: 'model-a', reasoningEffort: 'low' })
-    expect(test.workflows.starts[0]?.subagentReasoningEffort).toBe('low')
     await handle.dispose()
   })
 
@@ -344,7 +261,7 @@ describe('@deepseek-ai/dsh-experimental-dior-node-runner', () => {
     await handle.dispose()
   })
 
-  it('rejects a non-completed leader without starting WorkflowEngine', async () => {
+  it('rejects a non-completed leader', async () => {
     const test = await harness()
     contexts.push(test.ctx)
     test.subagents.plans = [{ result: { output: [{ type: 'text', text: 'failed' }], stopReason: 'error' } }]
@@ -352,18 +269,32 @@ describe('@deepseek-ai/dsh-experimental-dior-node-runner', () => {
     const result = await handle.result
     expect(result.run.status).toBe('failed')
     expect(result.run.failure?.code).toBe('leader-failed')
-    expect(test.workflows.starts).toHaveLength(0)
     await handle.dispose()
   })
 
-  it('maps workflow failure and cancellation races to terminal non-success', async () => {
+  it('fails a verdict-kind node whose leader gave no verdict line, but passes a non-verdict kind the same way', async () => {
     const test = await harness()
     contexts.push(test.ctx)
-    test.workflows.plans = [{ result: { value: null, stopReason: 'error', agentsStarted: 1 } }]
-    const failed = await test.ctx.diorNodeRunner.start(test.agent, request)
-    await expect(failed.result).resolves.toMatchObject({ run: { status: 'failed', failure: { code: 'workflow-failed' } } })
-    await failed.dispose()
+    test.subagents.plans = [{ result: { output: [{ type: 'text', text: 'No verdict line here.' }], stopReason: 'completed' } }]
+    const verdictKind = await test.ctx.diorNodeRunner.start(test.agent, { ...request, kind: 'review', attemptId: 'no-verdict' })
+    const verdictResult = await verdictKind.result
+    expect(verdictResult.run.status).toBe('failed')
+    expect(verdictResult.run.failure?.code).toBe('leader-failed')
+    await verdictKind.dispose()
 
+    const nonVerdict = await harness()
+    contexts.push(nonVerdict.ctx)
+    nonVerdict.subagents.plans = [{ result: { output: [{ type: 'text', text: 'No verdict line here.' }], stopReason: 'completed' } }]
+    const nonVerdictHandle = await nonVerdict.ctx.diorNodeRunner.start(nonVerdict.agent, { ...request, kind: 'plan', attemptId: 'no-verdict-ok' })
+    const nonVerdictResult = await nonVerdictHandle.result
+    expect(nonVerdictResult.run.status).toBe('completed')
+    expect(nonVerdictResult.value).toEqual({ decision: 'pass', summary: 'No verdict line here.' })
+    await nonVerdictHandle.dispose()
+  })
+
+  it('maps cancellation races and false/failed flushes to terminal non-success', async () => {
+    const test = await harness()
+    contexts.push(test.ctx)
     const controller = new AbortController()
     test.subagents.plans = [{ hold: true }]
     const cancelled = await test.ctx.diorNodeRunner.start(test.agent, { ...request, attemptId: 'cancelled', signal: controller.signal })
@@ -400,15 +331,10 @@ describe('@deepseek-ai/dsh-experimental-dior-node-runner', () => {
     expect(() => new DiorNodeRunnerService(new Context(), { unknown: 1 } as never)).toThrow()
   })
 
-  it('maps leader output/schema, workflow result bounds, and false/failed flushes to failure', async () => {
+  it('maps oversized leader output and false/failed flushes to failure', async () => {
     const test = await harness()
     contexts.push(test.ctx)
-    test.subagents.plans = [{ result: { output: [{ type: 'text', text: '```json {} ```' }], stopReason: 'completed' } }]
-    const malformed = await test.ctx.diorNodeRunner.start(test.agent, { ...request, attemptId: 'malformed' })
-    await expect(malformed.result).resolves.toMatchObject({ run: { status: 'failed', failure: { code: 'output-invalid' } } })
-    await malformed.dispose()
-
-    test.workflows.plans = [{ result: { value: { huge: 'x'.repeat(200_000) }, stopReason: 'completed', agentsStarted: 0 } }]
+    test.subagents.plans = [{ result: { output: [{ type: 'text', text: `${'x'.repeat(70_000)}\ndecision: pass` }], stopReason: 'completed' } }]
     const oversized = await test.ctx.diorNodeRunner.start(test.agent, { ...request, attemptId: 'oversized' })
     await expect(oversized.result).resolves.toMatchObject({ run: { status: 'failed', failure: { code: 'output-invalid' } } })
     await oversized.dispose()
@@ -477,24 +403,6 @@ describe('@deepseek-ai/dsh-experimental-dior-node-runner', () => {
     await leaderHeld.dispose()
     await expect(leaderHeld.result).resolves.toMatchObject({ run: { status: 'cancelled' } })
 
-    const workflowCancellation = await harness()
-    contexts.push(workflowCancellation.ctx)
-    workflowCancellation.workflows.plans = [{ hold: true }]
-    const heldWorkflow = await workflowCancellation.ctx.diorNodeRunner.start(workflowCancellation.agent, request)
-    for (let index = 0; index < 5 && workflowCancellation.workflows.starts.length === 0; index += 1) await Promise.resolve()
-    heldWorkflow.cancel('operator stop')
-    await expect(heldWorkflow.result).resolves.toMatchObject({ run: { status: 'cancelled' } })
-    await heldWorkflow.dispose()
-    expect(workflowCancellation.workflows.disposals[0]).toHaveBeenCalledOnce()
-
-    const directWorkflowDispose = await harness()
-    contexts.push(directWorkflowDispose.ctx)
-    directWorkflowDispose.workflows.plans = [{ hold: true }]
-    const workflowHeld = await directWorkflowDispose.ctx.diorNodeRunner.start(directWorkflowDispose.agent, request)
-    for (let index = 0; index < 5 && directWorkflowDispose.workflows.starts.length === 0; index += 1) await Promise.resolve()
-    await workflowHeld.dispose()
-    await expect(workflowHeld.result).resolves.toMatchObject({ run: { status: 'cancelled' } })
-
     const prelaunch = await harness()
     contexts.push(prelaunch.ctx)
     const flush = vi.spyOn(prelaunch.ctx.sessions, 'flush')
@@ -510,18 +418,18 @@ describe('@deepseek-ai/dsh-experimental-dior-node-runner', () => {
 
     const cleanup = await harness()
     contexts.push(cleanup.ctx)
-    cleanup.workflows.rejectDispose = true
+    cleanup.subagents.rejectDispose = true
     const cleanupRun = await cleanup.ctx.diorNodeRunner.start(cleanup.agent, request)
-    await expect(cleanupRun.result).resolves.toMatchObject({ run: { status: 'failed', failure: { code: 'workflow-failed' } } })
+    await expect(cleanupRun.result).resolves.toMatchObject({ run: { status: 'failed', failure: { code: 'leader-failed' } } })
     await cleanupRun.dispose()
 
     const failedFlush = await harness()
     contexts.push(failedFlush.ctx)
-    failedFlush.workflows.plans = [{ result: { value: null, stopReason: 'error', agentsStarted: 0 } }]
+    failedFlush.subagents.plans = [{ result: { output: [{ type: 'text', text: 'failed' }], stopReason: 'error' } }]
     const failedFlushSpy = vi.spyOn(failedFlush.ctx.sessions, 'flush')
     failedFlushSpy.mockResolvedValueOnce(true).mockResolvedValue(false)
     const failedFlushRun = await failedFlush.ctx.diorNodeRunner.start(failedFlush.agent, request)
-    await expect(failedFlushRun.result).resolves.toMatchObject({ run: { status: 'failed', failure: { code: 'workflow-failed' } } })
+    await expect(failedFlushRun.result).resolves.toMatchObject({ run: { status: 'failed', failure: { code: 'leader-failed' } } })
     await failedFlushRun.dispose()
 
     const disposed = await harness()

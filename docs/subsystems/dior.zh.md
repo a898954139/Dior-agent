@@ -11,7 +11,7 @@
 | `ctx.diorOrchestration` | [`packages/experimental/dior-agent`](../../packages/experimental/dior-agent/README.zh.md) | 一个 root-scoped run snapshot、provider profile snapshot、Goal reference，以及五个线性 Team task reference |
 | `ctx.diorController` | [`packages/experimental/dior-controller`](../../packages/experimental/dior-controller/README.zh.md) | exact-revision phase control、当前 phase attempt、handoff、Host evidence 与 Goal completion 协调 |
 | `ctx.diorMemory` | [`packages/experimental/dior-memory`](../../packages/experimental/dior-memory/README.zh.md) | 从固定 trusted memory file 进行 bounded recall，以及需要显式接受的 learning candidate |
-| `ctx.diorNodeRunner` | [`packages/experimental/dior-node-runner`](../../packages/experimental/dior-node-runner/README.zh.md) | 通过有界 leader 与 workflow run 执行一个已经授权的 phase attempt |
+| `ctx.diorNodeRunner` | [`packages/experimental/dior-node-runner`](../../packages/experimental/dior-node-runner/README.zh.md) | 通过一次有界 leader turn 执行一个已经授权的 phase attempt |
 | `ctx.diorWorkflowCatalog` | [`packages/experimental/dior-workflow-catalog`](../../packages/experimental/dior-workflow-catalog/README.zh.md) | 六个可复用的 workflow definition、确定性 objective 选择，以及有界的 `custom` 组合到已校验的 GraphSpec |
 | `ctx.diorWorktreeVerifier` | [`packages/experimental/dior-worktree-verifier`](../../packages/experimental/dior-worktree-verifier/README.zh.md) | 针对显式 HostVerify request 的只读 Git worktree、artifact 与 Host evidence |
 
@@ -21,7 +21,7 @@ core service 只 provision 可恢复状态：它创建一个 Goal 和五个有�
 
 controller 是 provisioning 之后的 mutation surface。每次写入都使用 exact live Agent 和 root-Session compare-and-set revision。它会 claim 与 release Team task，向 memory 请求带来源归因的 untrusted context，把一个有界 attempt 委托给 phase runner，记录 phase decision，并且只有在五个 Team task 都完成且 HostVerify 通过后才完成 Goal。
 
-phase runner 负责一个 phase attempt 的 execution mechanics，而不是 policy。它记录有界输入 metadata，通过现有 Subagent service 启动 low-effort workflow-generating leader，接受 raw strict JSON 或单一且不含 prose 的 `json` fence，并使用 phase-selected provider、model 与 reasoning effort 作为 child default 启动 Workflow Engine。Team status、retry、approval 与 phase readiness 都仍由 controller 负责。
+phase runner 负责一个 phase attempt 的 execution mechanics，而不是 policy。它记录有界输入 metadata，并通过现有 Subagent service 以 phase-selected provider、model 与 reasoning effort 启动一个 leader；该 leader 直接作答，视需要委派给自己 CLI 原生的 sub-agent，其 final text 即为该 node 的结果。Team status、retry、approval 与 phase readiness 都仍由 controller 负责。
 
 Memory 与 Host verification 是旁路能力。Memory recall 是显式 untrusted model context，绝不是 authorization、task state 或 evidence。Host verification 会读取一个调用方提供的 local worktree 与 artifact manifest，不创建、切换、合并、修复或删除 checkout；worktree、artifact 与 Host outcome 会保持独立可见。
 

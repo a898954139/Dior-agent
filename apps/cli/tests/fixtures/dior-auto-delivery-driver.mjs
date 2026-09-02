@@ -92,7 +92,6 @@ class StubNodeRunner extends Service {
       taskId: String(request.taskId),
       attemptId,
       leaderRunId: `leader-${nodeId}`,
-      workflowRunId: `workflow-${nodeId}`,
       usage: { totalTokens: 128 },
       ...result === undefined ? {} : { result },
     }

@@ -4,6 +4,8 @@ Status: implemented
 
 [English](2026-09-02-leader-verdict-mapping-and-continuation-stall.md) | 中文
 
+已被 [Dior node leader 改為原生委派](../architecture/2026-09-03-dior-node-leader-delegates-natively.zh.md) 取代：本筆記的守則所針對的 leader-generated workflow script 已不存在。
+
 ## 問題
 
 三次真實的 `autoContinue` run 揭露了 leader→workflow→controller 路徑上的兩個獨立缺陷。

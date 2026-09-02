@@ -7,8 +7,6 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import SessionStore from '@deepseek-ai/dsh-session'
-import WorkflowEngine from '@deepseek-ai/dsh-workflow'
-import type { WorkflowRun, WorkflowStartRequest } from '@deepseek-ai/dsh-workflow'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SubagentRun, SubagentStartRequest } from '@deepseek-ai/dsh-subagent'
 import PhaseRunner from '../src/index.ts'
@@ -33,12 +31,6 @@ class LoaderSubagents extends Service {
   }
 }
 
-class LoaderWorkflow extends WorkflowEngine {
-  start(_request: WorkflowStartRequest): WorkflowRun {
-    throw new Error('not called')
-  }
-}
-
 let root: string | undefined
 let context: Context | undefined
 
@@ -57,7 +49,6 @@ describe('Dior phase runner through a real Loader composition', () => {
       "- name: '@deepseek-ai/dsh-session'",
       "- name: '@test/phase-agents'",
       "- name: '@test/phase-subagents'",
-      "- name: '@test/phase-workflow'",
       "- name: '@deepseek-ai/dsh-experimental-dior-node-runner'",
       '',
     ].join('\n'))
@@ -73,7 +64,6 @@ describe('Dior phase runner through a real Loader composition', () => {
           ['@deepseek-ai/dsh-session', SessionStore],
           ['@test/phase-agents', LoaderAgents],
           ['@test/phase-subagents', LoaderSubagents],
-          ['@test/phase-workflow', LoaderWorkflow],
           ['@deepseek-ai/dsh-experimental-dior-node-runner', PhaseRunner],
         ])
         const module = modules.get(specifier)

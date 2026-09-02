@@ -352,7 +352,6 @@ describe('Dior controller fold', () => {
       status: 'completed',
       nodeRunId: 'run-1',
       leaderRunId: 'leader-1',
-      workflowRunId: 'workflow-1',
       decision: 'pass',
       summary: 'execute summary',
       outputArtifacts: [{ id: 'artifact', digest: 'digest', size: 1 }],
@@ -389,7 +388,6 @@ describe('Dior controller fold', () => {
               artifacts: [{ id: 'artifact', digest: 'digest', size: 1 }],
               nodeRunId: 'run-1',
               leaderRunId: 'leader-1',
-              workflowRunId: 'workflow-1',
             },
           }
           : node),
@@ -469,10 +467,6 @@ describe('Dior controller fold', () => {
     expect(() => decode({ ...run, nodes: run.nodes.slice(0, 2) })).toThrow()
     // An attempt's own decision is a closed union.
     expect(() => decode(next(run, { attempts: [attempt('plan', 1, { decision: 'not-a-decision' as never })] }))).toThrow()
-    // decisionSource is a closed union and requires a decision to source.
-    expect(() => decode(next(run, { attempts: [attempt('plan', 1, { decision: 'pass', decisionSource: 'not-a-source' as never })] }))).toThrow()
-    expect(() => decode(next(run, { attempts: [attempt('plan', 1, { decisionSource: 'result' as never })] }))).toThrow()
-    expect(decodeDiorControllerChange({ version: 1, run: next(run, { attempts: [attempt('plan', 1, { decision: 'pass', decisionSource: 'summary' })] }) }).run.nodes[0]?.attempts[0]?.decisionSource).toBe('summary')
     // failureKind is a closed union and requires status failed.
     expect(() => decode(next(run, { attempts: [attempt('plan', 1, { status: 'failed', failureKind: 'not-a-kind' as never })] }))).toThrow()
     expect(() => decode(next(run, { attempts: [attempt('plan', 1, { status: 'running', failureKind: 'provider' })] }))).toThrow()

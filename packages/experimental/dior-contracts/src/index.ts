@@ -26,6 +26,9 @@ export {
 
 export { parsePhaseProfile } from './phase-profile.ts'
 
+export { DECISION_LINE, lastLineDecision } from './decision-line.ts'
+export type { DiorNodeDecision } from './decision-line.ts'
+
 export {
   hex64Digest,
   isRecord,

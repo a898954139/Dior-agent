@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/bug-fix/2026-09-02-leader-verdict-mapping-and-continuation-stall.md
-2026-09-02-leader-verdict-mapping-and-continuation-stall.md: fbdee59dee8fa7f68aa1d7412808d32fa6510f89
-2026-09-02-leader-verdict-mapping-and-continuation-stall.zh.md: a6da83b7d5c953367ff83bea7ff91d912621bdb3
+2026-09-02-leader-verdict-mapping-and-continuation-stall.md: 08c9305dd29a924ddf5a953c22733bc50736adbb
+2026-09-02-leader-verdict-mapping-and-continuation-stall.zh.md: b276a5e7a18287691c7a58ef5f74bd5f75d8ef82

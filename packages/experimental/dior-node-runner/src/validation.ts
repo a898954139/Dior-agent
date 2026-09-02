@@ -3,13 +3,12 @@
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
-import type { WorkflowMeta, WorkflowPhase } from '@deepseek-ai/dsh-workflow'
-import { DiorNodeId } from '@deepseek-ai/dsh-experimental-dior-contracts'
-import type { DiorContractProvider, DiorNodeKind } from '@deepseek-ai/dsh-experimental-dior-contracts'
+import { DiorNodeId, lastLineDecision } from '@deepseek-ai/dsh-experimental-dior-contracts'
+import type { DiorContractProvider, DiorNodeDecision, DiorNodeKind } from '@deepseek-ai/dsh-experimental-dior-contracts'
 import { DiorNodeRunError } from './error.ts'
-import { nodeKinds } from './contracts.ts'
+import { nodeKinds, VERDICT_NODE_KINDS } from './contracts.ts'
 import type { DiorNodeDuty } from './contracts.ts'
-import { boundedJsonSnapshot, digestJson, utf8Size } from './json.ts'
+import { utf8Size } from './json.ts'
 import type {
   Config,
   DiorInputArtifactRef,
@@ -27,10 +26,6 @@ export const DEFAULT_LIMITS = {
   maxArtifactDigestLength: 256,
   maxFailureMessageLength: 512,
   maxLeaderOutputBytes: 65_536,
-  maxWorkflowScriptBytes: 131_072,
-  maxWorkflowArgsBytes: 131_072,
-  maxWorkflowResultBytes: 131_072,
-  maxWorkflowItems: 256,
   maxTotalAgents: 64,
   disposalTimeoutMs: 5_000,
 } as const
@@ -44,10 +39,6 @@ const HARD_LIMITS = {
   maxArtifactDigestLength: 256,
   maxFailureMessageLength: 512,
   maxLeaderOutputBytes: 1_048_576,
-  maxWorkflowScriptBytes: 1_048_576,
-  maxWorkflowArgsBytes: 1_048_576,
-  maxWorkflowResultBytes: 1_048_576,
-  maxWorkflowItems: 4_096,
   maxTotalAgents: 1_000,
   disposalTimeoutMs: 60_000,
 } as const
@@ -209,18 +200,6 @@ function boundedText(value: unknown, name: string, maxLength: number, code: 'DIO
   return normalized
 }
 
-/** Normalize a workflow script while enforcing the exact UTF-8 byte boundary. */
-function boundedUtf8Text(value: unknown, name: string, maxBytes: number): string {
-  if (typeof value !== 'string' || value.trim().length === 0) {
-    throw new DiorNodeRunError(`${name} must be a non-empty string`, 'DIOR_PHASE_OUTPUT_INVALID')
-  }
-  const normalized = value.trim()
-  if (utf8Size(normalized) > maxBytes) {
-    throw new DiorNodeRunError(`${name} exceeds its configured byte limit`, 'DIOR_PHASE_OUTPUT_INVALID')
-  }
-  return normalized
-}
-
 /** Reject unknown keys from one strict object boundary. */
 function strictKeys(value: Record<string, unknown>, allowed: readonly string[], label: string): void {
   if (Object.keys(value).some(key => !allowed.includes(key))) {
@@ -281,10 +260,6 @@ export function resolveBounds(value: unknown, config: ResolvedConfig): DiorResol
   const record = value
   if (record !== undefined) strictKeys(record, [
     'maxLeaderOutputBytes',
-    'maxWorkflowScriptBytes',
-    'maxWorkflowArgsBytes',
-    'maxWorkflowResultBytes',
-    'maxWorkflowItems',
     'maxTotalAgents',
   ], 'Dior node run bounds')
   const resolve = (key: keyof DiorResolvedNodeRunBounds): number => positiveLimit(
@@ -294,10 +269,6 @@ export function resolveBounds(value: unknown, config: ResolvedConfig): DiorResol
   )
   return {
     maxLeaderOutputBytes: resolve('maxLeaderOutputBytes'),
-    maxWorkflowScriptBytes: resolve('maxWorkflowScriptBytes'),
-    maxWorkflowArgsBytes: resolve('maxWorkflowArgsBytes'),
-    maxWorkflowResultBytes: resolve('maxWorkflowResultBytes'),
-    maxWorkflowItems: resolve('maxWorkflowItems'),
     maxTotalAgents: resolve('maxTotalAgents'),
   }
 }
@@ -421,131 +392,29 @@ export function leaderText(output: readonly ContentBlock[], maxBytes: number): s
   return text
 }
 
-/** Strict workflow data accepted from the leader. */
-export interface DshWorkflow {
-  readonly meta: WorkflowMeta
-  readonly script: string
-  readonly args: unknown
-}
-
 /**
- * Route options the generated script may never set. `agent()` accepts them
- * (`SUPPORTED_AGENT_OPTIONS` in dsh-workflow-worker-thread), so a script that
- * sets one could give a child a different provider, model, or effort than the
- * node's profile. Every child inherits the node's single route instead.
- */
-export const FORBIDDEN_AGENT_OPTIONS: readonly string[] = ['provider', 'model', 'reasoningEffort']
-
-/**
- * Reject a script whose source text names a route option in `agent()` option
- * position, so an obviously non-conforming leader output fails before a worker
- * is spawned.
+ * Derive the node's result decision and summary from the leader's own final
+ * text: the leader answers directly, so its text IS the summary, and its
+ * decision comes from the last non-empty line matching the shared
+ * `decision:` verdict-line rule.
  *
- * This is a fast-path courtesy, NOT the route guarantee. The script runs
- * verbatim inside the worker's vm, where a key built at runtime — a computed
- * `{[expr]: …}`, a unicode escape, a spread — carries no matching source text
- * and passes this check. The guarantee is the `childRouteLocked` start request
- * the run is published with: the worker rejects a route option in the RESOLVED
- * `agent()` options object however its key was written.
- * @param script - generated workflow body.
+ * A verdict-kind node (its result judges someone else's work) requires that
+ * line: a missing or unparseable one is this node's own fault, never a
+ * verdict on the work under review, so it fails as a leader fault the
+ * controller retries rather than resolving a guessed decision. A
+ * non-verdict-kind node performs new work rather than judging it, so a
+ * missing line simply means `pass`.
+ * @param text - the leader's final answer text.
+ * @param kind - the executing node kind, deciding whether a verdict line is required.
+ * @returns the node result value the controller consumes.
  */
-function assertNoRouteOverride(script: string): void {
-  const stripped = script
-    .replace(/\/\*[\s\S]*?\*\//gu, ' ')
-    .replace(/\/\/[^\n]*/gu, ' ')
-  for (const option of FORBIDDEN_AGENT_OPTIONS) {
-    const named = new RegExp(`(?:^|[^\\p{ID_Continue}$])(?:${option}|['"\`]${option}['"\`])\\s*[:=]`, 'u')
-    if (named.test(stripped)) {
-      throw new DiorNodeRunError(
-        `Dior workflow script sets the ${option} option; every child inherits the node profile`,
-        'DIOR_PHASE_ROUTE_OVERRIDE',
-      )
-    }
+export function nodeValue(text: string, kind: DiorNodeKind): { readonly decision: DiorNodeDecision; readonly summary: string } {
+  const stated = lastLineDecision(text)
+  if (stated !== undefined) return { decision: stated, summary: text }
+  if (VERDICT_NODE_KINDS.includes(kind)) {
+    throw new DiorNodeRunError('Dior leader gave no verdict line on a verdict-kind node', 'DIOR_PHASE_LEADER_FAILED')
   }
-}
-
-/** Validate a workflow meta phase object without evaluating model text. */
-function workflowPhase(value: unknown, index: number, config: ResolvedConfig): WorkflowPhase {
-  if (!isRecord(value)) throw new DiorNodeRunError(`workflow meta phases[${index}] must be a record`, 'DIOR_PHASE_OUTPUT_INVALID')
-  const allowed = ['detail', 'model', 'provider', 'title']
-  if (Object.keys(value).some(key => !allowed.includes(key))) throw new DiorNodeRunError('workflow meta contains an unknown phase field', 'DIOR_PHASE_OUTPUT_INVALID')
-  return {
-    title: boundedText(value['title'], `workflow meta phases[${index}].title`, config.maxTextLength, 'DIOR_PHASE_OUTPUT_INVALID'),
-    ...value['detail'] === undefined ? {} : { detail: boundedText(value['detail'], `workflow meta phases[${index}].detail`, config.maxTextLength, 'DIOR_PHASE_OUTPUT_INVALID') },
-    ...value['provider'] === undefined ? {} : { provider: boundedText(value['provider'], `workflow meta phases[${index}].provider`, config.maxTextLength, 'DIOR_PHASE_OUTPUT_INVALID') },
-    ...value['model'] === undefined ? {} : { model: boundedText(value['model'], `workflow meta phases[${index}].model`, config.maxTextLength, 'DIOR_PHASE_OUTPUT_INVALID') },
-  }
-}
-
-/**
- * Parse one leader final text as a strict, bounded DSH workflow request.
- * @param text - leader-produced text.
- * @param bounds - per-run workflow bounds.
- * @param config - resolved node-runner limits.
- * @returns normalized workflow start payload.
- */
-export function parseDshWorkflow(text: string, bounds: DiorResolvedNodeRunBounds, config: ResolvedConfig): DshWorkflow {
-  if (utf8Size(text) > bounds.maxLeaderOutputBytes) throw new DiorNodeRunError('Dior leader output exceeds its configured byte limit', 'DIOR_PHASE_OUTPUT_INVALID')
-  const fenced = /^```(?:json)?\r?\n([\s\S]+)\r?\n```$/u.exec(text)
-  const jsonText = fenced?.[1] ?? text
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(jsonText) as unknown
-  } catch {
-    throw new DiorNodeRunError('Dior leader output is not valid JSON', 'DIOR_PHASE_OUTPUT_INVALID')
-  }
-  let detached: unknown
-  try {
-    detached = boundedJsonSnapshot(parsed, bounds.maxLeaderOutputBytes, bounds.maxWorkflowItems, 'leader workflow')
-  } catch {
-    throw new DiorNodeRunError('Dior leader workflow JSON is cyclic, oversized, or not plain JSON', 'DIOR_PHASE_OUTPUT_INVALID')
-  }
-  if (!isRecord(detached)) throw new DiorNodeRunError('Dior leader workflow must be an object', 'DIOR_PHASE_OUTPUT_INVALID')
-  const rootKeys = Object.keys(detached).sort()
-  if (rootKeys.join(',') !== 'args,meta,script') throw new DiorNodeRunError('Dior leader workflow must contain exactly meta, script, and args', 'DIOR_PHASE_OUTPUT_INVALID')
-  const rawMeta = detached['meta']
-  if (!isRecord(rawMeta)) throw new DiorNodeRunError('Dior workflow meta must be an object', 'DIOR_PHASE_OUTPUT_INVALID')
-  if (Object.keys(rawMeta).some(key => !['description', 'name', 'phases', 'whenToUse'].includes(key))) {
-    throw new DiorNodeRunError('Dior workflow meta contains an unknown field', 'DIOR_PHASE_OUTPUT_INVALID')
-  }
-  const phasesValue = rawMeta['phases']
-  const phases = phasesValue === undefined
-    ? undefined
-    : Array.isArray(phasesValue)
-      ? phasesValue.map((phase, index) => workflowPhase(phase, index, config))
-      : (() => { throw new DiorNodeRunError('Dior workflow meta phases must be an array', 'DIOR_PHASE_OUTPUT_INVALID') })()
-  /* v8 ignore next -- the complete JSON item bound rejects before this defensive per-field check. */
-  if (phases !== undefined && phases.length > bounds.maxWorkflowItems) throw new DiorNodeRunError('Dior workflow phases exceed the item limit', 'DIOR_PHASE_OUTPUT_INVALID')
-  const meta: WorkflowMeta = {
-    name: boundedText(rawMeta['name'], 'workflow meta.name', config.maxTextLength, 'DIOR_PHASE_OUTPUT_INVALID'),
-    description: boundedText(rawMeta['description'], 'workflow meta.description', config.maxTextLength, 'DIOR_PHASE_OUTPUT_INVALID'),
-    ...rawMeta['whenToUse'] === undefined ? {} : { whenToUse: boundedText(rawMeta['whenToUse'], 'workflow meta.whenToUse', config.maxTextLength, 'DIOR_PHASE_OUTPUT_INVALID') },
-    ...phases === undefined ? {} : { phases },
-  }
-  const script = boundedUtf8Text(detached['script'], 'workflow script', bounds.maxWorkflowScriptBytes)
-  assertNoRouteOverride(script)
-  let args: unknown
-  try {
-    args = boundedJsonSnapshot(detached['args'], bounds.maxWorkflowArgsBytes, bounds.maxWorkflowItems, 'workflow args')
-    void digestJson(args)
-  } catch {
-    throw new DiorNodeRunError('Dior workflow args are cyclic, oversized, or not plain JSON', 'DIOR_PHASE_OUTPUT_INVALID')
-  }
-  return { meta, script, args }
-}
-
-/**
- * Bound one workflow result at the host boundary and detach caller aliases.
- * @param value - unknown workflow result.
- * @param bounds - per-run workflow result bounds.
- * @returns detached bounded workflow result.
- */
-export function boundWorkflowResult(value: unknown, bounds: DiorResolvedNodeRunBounds): unknown {
-  try {
-    return boundedJsonSnapshot(value, bounds.maxWorkflowResultBytes, bounds.maxWorkflowItems, 'workflow result')
-  } catch {
-    throw new DiorNodeRunError('Dior workflow result is cyclic, oversized, or not plain JSON', 'DIOR_PHASE_OUTPUT_INVALID')
-  }
+  return { decision: 'pass', summary: text }
 }
 
 /**
@@ -555,29 +424,21 @@ export function boundWorkflowResult(value: unknown, bounds: DiorResolvedNodeRunB
  * @param maxLength - maximum retained failure message characters.
  * @returns durable failure facts.
  */
-export function failureFor(error: unknown, fallback: 'leader' | 'workflow' | 'output' | 'route-override' | 'durability' | 'cancelled', maxLength: number): { readonly code: string; readonly message: string } {
+export function failureFor(error: unknown, fallback: 'leader' | 'output' | 'durability' | 'cancelled', maxLength: number): { readonly code: string; readonly message: string } {
   const code = fallback === 'leader'
     ? 'leader-failed'
-    : fallback === 'workflow'
-      ? 'workflow-failed'
-      : fallback === 'output'
-        ? 'output-invalid'
-        : fallback === 'route-override'
-          ? 'route-override'
-          : fallback === 'durability'
-            ? 'durability-unavailable'
-            : 'cancelled'
+    : fallback === 'output'
+      ? 'output-invalid'
+      : fallback === 'durability'
+        ? 'durability-unavailable'
+        : 'cancelled'
   const message = fallback === 'cancelled'
     ? 'Dior node run was cancelled'
     : fallback === 'durability'
       ? 'Dior node Session durability is unavailable'
       : fallback === 'leader'
-        ? 'Dior leader did not produce a valid workflow'
-        : fallback === 'workflow'
-          ? 'Dior workflow did not complete successfully'
-          : fallback === 'route-override'
-            ? 'Dior workflow script set a per-child provider, model, or reasoning effort'
-            : 'Dior node output was invalid or exceeded its limits'
+        ? 'Dior leader did not complete'
+        : 'Dior node output was invalid or exceeded its limits'
   void error
   return { code, message: message.slice(0, maxLength) }
 }

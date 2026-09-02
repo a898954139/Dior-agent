@@ -5346,12 +5346,6 @@ importers:
       '@deepseek-ai/dsh-typert-protocol':
         specifier: workspace:^
         version: link:../../typert/protocol
-      '@deepseek-ai/dsh-workflow':
-        specifier: workspace:^
-        version: link:../../workflow/workflow
-      '@deepseek-ai/dsh-workflow-worker-thread':
-        specifier: workspace:^
-        version: link:../../workflow/workflow-worker-thread
 
   packages/experimental/dior-workflow-catalog:
     devDependencies:

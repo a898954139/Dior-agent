@@ -3,15 +3,11 @@
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { TeamTaskId } from '@deepseek-ai/dsh-experimental-agent-team'
-import type { WorkflowMeta } from '@deepseek-ai/dsh-workflow'
 import { DiorNodeId } from '@deepseek-ai/dsh-experimental-dior-contracts'
 import type { DiorNodeKind } from '@deepseek-ai/dsh-experimental-dior-contracts'
 import { nodeKinds } from './contracts.ts'
 import { DiorNodeRunId } from './runtime.ts'
-import { boundedJsonSnapshot } from './json.ts'
 import type {
-  DiorNodeLeaderOutputArgs,
-  DiorNodeLeaderOutputSnapshot,
   DiorNodeRunChange,
   DiorNodeRunProjection,
   DiorNodeRunSnapshot,
@@ -41,9 +37,6 @@ function digest(value: unknown, label: string): { readonly digest: string; reado
   return { digest: text(record['digest'], `${label}.digest`, 256), size: positive(record['size'], `${label}.size`, 1_073_741_824) }
 }
 
-/** Byte ceiling a persisted `leaderOutput.script`/JSON payload cannot exceed, matching the run's own hard limit. */
-const MAX_LEADER_OUTPUT_FIELD_BYTES = 1_048_576
-
 function utf8Bytes(value: string): number {
   return Buffer.byteLength(value, 'utf8')
 }
@@ -51,50 +44,6 @@ function utf8Bytes(value: string): number {
 function boundedUtf8(value: unknown, label: string, maxBytes: number): string {
   if (typeof value !== 'string' || value.length === 0 || utf8Bytes(value) > maxBytes) throw new Error(`${label} is invalid`)
   return value
-}
-
-function leaderOutputMeta(value: unknown): WorkflowMeta {
-  const record = strictRecord(value, ['description', 'name', 'phases', 'whenToUse'], 'run.leaderOutput.meta')
-  const name = text(record['name'], 'run.leaderOutput.meta.name', 256)
-  const description = text(record['description'], 'run.leaderOutput.meta.description', 256)
-  const whenToUse = record['whenToUse']
-  const phasesValue = record['phases']
-  const phases = phasesValue === undefined ? undefined : (() => {
-    if (!Array.isArray(phasesValue) || phasesValue.length > 4_096) throw new Error('run.leaderOutput.meta.phases is invalid')
-    return phasesValue.map((phase, index) => {
-      const phaseRecord = strictRecord(phase, ['detail', 'model', 'provider', 'title'], `run.leaderOutput.meta.phases[${index}]`)
-      return {
-        title: text(phaseRecord['title'], `run.leaderOutput.meta.phases[${index}].title`, 256),
-        ...phaseRecord['detail'] === undefined ? {} : { detail: text(phaseRecord['detail'], `run.leaderOutput.meta.phases[${index}].detail`, 256) },
-        ...phaseRecord['provider'] === undefined ? {} : { provider: text(phaseRecord['provider'], `run.leaderOutput.meta.phases[${index}].provider`, 256) },
-        ...phaseRecord['model'] === undefined ? {} : { model: text(phaseRecord['model'], `run.leaderOutput.meta.phases[${index}].model`, 256) },
-      }
-    })
-  })()
-  return {
-    name,
-    description,
-    ...whenToUse === undefined ? {} : { whenToUse: text(whenToUse, 'run.leaderOutput.meta.whenToUse', 256) },
-    ...phases === undefined ? {} : { phases },
-  }
-}
-
-function leaderOutput(value: unknown): DiorNodeLeaderOutputSnapshot {
-  const record = strictRecord(value, ['args', 'digest', 'meta', 'script', 'size'], 'run.leaderOutput')
-  const script = boundedUtf8(record['script'], 'run.leaderOutput.script', MAX_LEADER_OUTPUT_FIELD_BYTES)
-  let args: DiorNodeLeaderOutputArgs
-  try {
-    args = boundedJsonSnapshot(record['args'], MAX_LEADER_OUTPUT_FIELD_BYTES, 4_096, 'run.leaderOutput.args') as DiorNodeLeaderOutputArgs
-  } catch {
-    throw new Error('run.leaderOutput.args is invalid')
-  }
-  return {
-    meta: leaderOutputMeta(record['meta']),
-    script,
-    args,
-    digest: text(record['digest'], 'run.leaderOutput.digest', 256),
-    size: positive(record['size'], 'run.leaderOutput.size', 1_073_741_824),
-  }
 }
 
 function artifact(value: unknown, index: number): { readonly id: string; readonly digest: string; readonly size: number } {
@@ -122,8 +71,8 @@ function profile(value: unknown): DiorNodeRunSnapshot['profile'] {
 
 function snapshot(value: unknown): DiorNodeRunSnapshot {
   const record = strictRecord(value, [
-    'artifactRefs', 'attemptId', 'bounds', 'failure', 'id', 'kind', 'leaderOutput', 'leaderRunId', 'nodeId', 'objective', 'objectiveText',
-    'profile', 'result', 'revision', 'rootSessionId', 'status', 'stopReason', 'taskId', 'workflowRunId',
+    'artifactRefs', 'attemptId', 'bounds', 'failure', 'id', 'kind', 'leaderRunId', 'leaderText', 'nodeId', 'objective', 'objectiveText',
+    'profile', 'result', 'revision', 'rootSessionId', 'status', 'stopReason', 'taskId',
   ], 'run')
   const kind = record['kind']
   if (typeof kind !== 'string' || !nodeKinds().includes(kind as DiorNodeKind)) throw new Error('run.kind is invalid')
@@ -132,10 +81,8 @@ function snapshot(value: unknown): DiorNodeRunSnapshot {
   const rawArtifacts = record['artifactRefs']
   if (!Array.isArray(rawArtifacts) || rawArtifacts.length > 64) throw new Error('run.artifactRefs is invalid')
   const leaderRunId = record['leaderRunId']
-  const workflowRunId = record['workflowRunId']
   const stopReason = record['stopReason']
   if (leaderRunId !== undefined) text(leaderRunId, 'run.leaderRunId', 256)
-  if (workflowRunId !== undefined) text(workflowRunId, 'run.workflowRunId', 256)
   if (stopReason !== undefined) text(stopReason, 'run.stopReason', 64)
   const rawFailure = record['failure']
   let failure: DiorNodeRunSnapshot['failure']
@@ -144,8 +91,10 @@ function snapshot(value: unknown): DiorNodeRunSnapshot {
     failure = { code: text(failureRecord['code'], 'run.failure.code', 64), message: text(failureRecord['message'], 'run.failure.message', 512) }
   }
   const result = record['result'] === undefined ? undefined : digest(record['result'], 'run.result')
-  const rawLeaderOutput = record['leaderOutput']
-  const parsedLeaderOutput = rawLeaderOutput === undefined ? undefined : leaderOutput(rawLeaderOutput)
+  const bounds = strictRecord(record['bounds'], ['maxLeaderOutputBytes', 'maxTotalAgents'], 'run.bounds')
+  const maxLeaderOutputBytes = positive(bounds['maxLeaderOutputBytes'], 'run.bounds.maxLeaderOutputBytes', 1_048_576)
+  const rawLeaderText = record['leaderText']
+  const leaderTextValue = rawLeaderText === undefined ? undefined : boundedUtf8(rawLeaderText, 'run.leaderText', maxLeaderOutputBytes)
   return {
     id: DiorNodeRunId(text(record['id'], 'run.id', 256)),
     revision: positive(record['revision'], 'run.revision'),
@@ -155,25 +104,17 @@ function snapshot(value: unknown): DiorNodeRunSnapshot {
     taskId: TeamTaskId(text(record['taskId'], 'run.taskId', 256)),
     attemptId: text(record['attemptId'], 'run.attemptId', 256),
     profile: profile(record['profile']),
-    bounds: (() => {
-      const bounds = strictRecord(record['bounds'], ['maxLeaderOutputBytes', 'maxWorkflowArgsBytes', 'maxWorkflowItems', 'maxWorkflowResultBytes', 'maxWorkflowScriptBytes', 'maxTotalAgents'], 'run.bounds')
-      return {
-        maxLeaderOutputBytes: positive(bounds['maxLeaderOutputBytes'], 'run.bounds.maxLeaderOutputBytes', 1_048_576),
-        maxWorkflowScriptBytes: positive(bounds['maxWorkflowScriptBytes'], 'run.bounds.maxWorkflowScriptBytes', 1_048_576),
-        maxWorkflowArgsBytes: positive(bounds['maxWorkflowArgsBytes'], 'run.bounds.maxWorkflowArgsBytes', 1_048_576),
-        maxWorkflowResultBytes: positive(bounds['maxWorkflowResultBytes'], 'run.bounds.maxWorkflowResultBytes', 1_048_576),
-        maxWorkflowItems: positive(bounds['maxWorkflowItems'], 'run.bounds.maxWorkflowItems', 4_096),
-        maxTotalAgents: positive(bounds['maxTotalAgents'], 'run.bounds.maxTotalAgents', 1_000),
-      }
-    })(),
+    bounds: {
+      maxLeaderOutputBytes,
+      maxTotalAgents: positive(bounds['maxTotalAgents'], 'run.bounds.maxTotalAgents', 1_000),
+    },
     objectiveText: text(record['objectiveText'], 'run.objectiveText', 16_384),
     objective: digest(record['objective'], 'run.objective'),
     artifactRefs: rawArtifacts.map((item, index) => artifact(item, index)),
     status,
     ...leaderRunId === undefined ? {} : { leaderRunId: SessionId(leaderRunId as string) },
-    ...workflowRunId === undefined ? {} : { workflowRunId: workflowRunId as string },
     ...stopReason === undefined ? {} : { stopReason: stopReason as string },
-    ...parsedLeaderOutput === undefined ? {} : { leaderOutput: parsedLeaderOutput },
+    ...leaderTextValue === undefined ? {} : { leaderText: leaderTextValue },
     ...result === undefined ? {} : { result },
     ...failure === undefined ? {} : { failure },
   }

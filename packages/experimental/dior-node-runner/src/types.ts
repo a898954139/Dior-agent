@@ -3,7 +3,6 @@
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TeamTaskId } from '@deepseek-ai/dsh-experimental-agent-team'
-import type { WorkflowMeta } from '@deepseek-ai/dsh-workflow'
 import type { DiorContractProvider, DiorNodeId, DiorNodeKind } from '@deepseek-ai/dsh-experimental-dior-contracts'
 import type { DiorNodeDuty } from './contracts.ts'
 import type { DiorProviderProfileSnapshot as CoreDiorProviderProfileSnapshot } from '@deepseek-ai/dsh-experimental-dior-agent/types'
@@ -27,20 +26,12 @@ export interface DiorInputArtifactRef {
 /** Byte/item/agent limits for one node execution. */
 export interface DiorNodeRunBounds {
   readonly maxLeaderOutputBytes?: number
-  readonly maxWorkflowScriptBytes?: number
-  readonly maxWorkflowArgsBytes?: number
-  readonly maxWorkflowResultBytes?: number
-  readonly maxWorkflowItems?: number
   readonly maxTotalAgents?: number
 }
 
 /** Fully resolved bounds retained in a node-run snapshot. */
 export interface DiorResolvedNodeRunBounds {
   readonly maxLeaderOutputBytes: number
-  readonly maxWorkflowScriptBytes: number
-  readonly maxWorkflowArgsBytes: number
-  readonly maxWorkflowResultBytes: number
-  readonly maxWorkflowItems: number
   readonly maxTotalAgents: number
 }
 
@@ -60,11 +51,11 @@ export interface DiorNodeRunRequest {
   readonly artifactRefs?: readonly DiorInputArtifactRef[]
   readonly bounds?: DiorNodeRunBounds
   /**
-   * Absolute working directory the leader and every workflow child of this
-   * attempt run in. A caller that isolates a mutating node passes the attempt's
-   * own worktree so the children edit only that checkout; omitting it leaves
-   * the children in the root session's ambient workspace, which is the
-   * read-only stance for a non-mutating node.
+   * Absolute working directory the leader of this attempt runs in. A caller
+   * that isolates a mutating node passes the attempt's own worktree so the
+   * leader (and any sub-agent it delegates to) edits only that checkout;
+   * omitting it leaves the leader in the root session's ambient workspace,
+   * which is the read-only stance for a non-mutating node.
    */
   readonly worktreePath?: string
   readonly signal?: AbortSignal
@@ -81,31 +72,6 @@ export interface DiorNodeRunFailure {
 
 /** A hash/size pair for a value intentionally omitted from durable content. */
 export interface DiorNodeValueDigest {
-  readonly digest: string
-  readonly size: number
-}
-
-/**
- * Plain JSON value, constrained (not bare `unknown`) so this durable, Remote-exposed
- * field satisfies the Typert Remote boundary's JSON-only requirement.
- */
-export type DiorNodeLeaderOutputArgs =
-  | null
-  | boolean
-  | number
-  | string
-  | readonly DiorNodeLeaderOutputArgs[]
-  | { readonly [key: string]: DiorNodeLeaderOutputArgs }
-
-/**
- * The leader's parsed workflow request, retained verbatim because it is what
- * the workflow engine ran, plus a digest of the same value for a stable
- * pinned reference.
- */
-export interface DiorNodeLeaderOutputSnapshot {
-  readonly meta: WorkflowMeta
-  readonly script: string
-  readonly args: DiorNodeLeaderOutputArgs
   readonly digest: string
   readonly size: number
 }
@@ -131,16 +97,15 @@ export interface DiorNodeRunSnapshot {
   readonly artifactRefs: readonly DiorNodeArtifactSnapshot[]
   readonly status: 'running' | 'completed' | 'failed' | 'cancelled'
   readonly leaderRunId?: SessionId
-  readonly workflowRunId?: string
   readonly stopReason?: string
   /**
-   * The leader's parsed `{ meta, script, args }` workflow request: the exact
-   * workflow that ran. Present once the leader's output has parsed as a
-   * strict workflow; absent when the leader itself failed or returned no
-   * output. Bounded by the run's `maxWorkflowScriptBytes`/`maxWorkflowArgsBytes`.
-   * This is intentionally durable for replay: model-visible ⟺ logged.
+   * The leader's exact final answer text: what the node result is derived
+   * from. Present once the leader has completed; absent when the leader
+   * itself failed or returned no output. Bounded by the run's
+   * `maxLeaderOutputBytes`. This is intentionally durable for replay:
+   * model-visible ⟺ logged.
    */
-  readonly leaderOutput?: DiorNodeLeaderOutputSnapshot
+  readonly leaderText?: string
   readonly result?: DiorNodeValueDigest
   readonly failure?: DiorNodeRunFailure
 }
@@ -203,15 +168,7 @@ export interface Config {
   readonly maxFailureMessageLength?: number
   /** Maximum UTF-8 bytes accepted from the node leader. */
   readonly maxLeaderOutputBytes?: number
-  /** Maximum UTF-8 bytes accepted in the generated Workflow script. */
-  readonly maxWorkflowScriptBytes?: number
-  /** Maximum UTF-8 bytes accepted in serialized Workflow arguments. */
-  readonly maxWorkflowArgsBytes?: number
-  /** Maximum UTF-8 bytes accepted in the terminal Workflow result. */
-  readonly maxWorkflowResultBytes?: number
-  /** Maximum array or object entries accepted in bounded Workflow values. */
-  readonly maxWorkflowItems?: number
-  /** Maximum subagents admitted by one node Workflow. */
+  /** Retained bound on the run snapshot; not enforced against the leader's own native delegation. */
   readonly maxTotalAgents?: number
   /** Maximum milliseconds allowed for service-owned disposal. */
   readonly disposalTimeoutMs?: number
@@ -244,12 +201,9 @@ declare module '@deepseek-ai/dsh-session/types' {
      * terminal transition. The payload carries the node identity, kind, Team
      * task, attempt id, provider profile snapshot, resolved bounds, the exact
      * objective text used in the leader prompt, and digest/size metadata for
-     * the objective and result; workflow scripts, arguments, and result values
-     * are never copied into the log, except the terminal transition's
-     * `leaderOutput`, which retains the exact parsed `{ meta, script, args }`
-     * workflow request the leader produced — the workflow that actually ran —
-     * bounded by the run's own script/args byte limits, when the leader's
-     * output parsed successfully.
+     * the objective and result; the terminal transition additionally carries
+     * `leaderText`, the leader's exact final answer text, bounded by the run's
+     * own `maxLeaderOutputBytes`, present whenever the leader completed.
      */
     'dior/node-run': DiorNodeRunChange
   }

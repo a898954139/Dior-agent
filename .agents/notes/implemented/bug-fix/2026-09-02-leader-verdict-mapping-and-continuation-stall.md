@@ -4,6 +4,8 @@ Status: implemented
 
 English | [中文](2026-09-02-leader-verdict-mapping-and-continuation-stall.zh.md)
 
+Superseded by [Dior node leader delegates natively](../architecture/2026-09-03-dior-node-leader-delegates-natively.md): the leader-generated workflow script this note's guards were written against no longer exists.
+
 ## Problem
 
 Three live `autoContinue` runs surfaced two independent defects in the leader→workflow→controller path.

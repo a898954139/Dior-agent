@@ -32,7 +32,6 @@ export interface DiorControllerHandoff {
   readonly artifacts: readonly DiorControllerArtifactRef[]
   readonly nodeRunId?: string
   readonly leaderRunId?: string
-  readonly workflowRunId?: string
 }
 
 /** Client-safe projection of one reviewed learning candidate. */
@@ -249,15 +248,7 @@ export interface DiorControllerAttemptWorktree {
 export interface DiorControllerAttempt extends Attempt {
   readonly nodeRunId?: string
   readonly leaderRunId?: string
-  readonly workflowRunId?: string
   readonly decision?: DiorNodeDecision
-  /**
-   * Which value {@link decision} came from: `result` when the workflow's
-   * returned decision and the judging child's own `decision:` summary line
-   * agreed (or the summary carried no such line); `summary` when they
-   * disagreed and the child's stated verdict overrode the workflow's.
-   */
-  readonly decisionSource?: 'result' | 'summary'
   readonly summary?: string
   /**
    * Present only when {@link Attempt.status} is `failed`. `provider` is a

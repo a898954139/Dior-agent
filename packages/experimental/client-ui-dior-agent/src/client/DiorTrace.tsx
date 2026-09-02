@@ -53,7 +53,6 @@ interface TraceRecord {
   readonly taskId: string
   readonly nodeRunId?: string
   readonly leaderRunId?: string
-  readonly workflowRunId?: string
 }
 
 function traceRecords(
@@ -71,7 +70,6 @@ function traceRecords(
       taskId: String(run.taskId),
       nodeRunId: String(run.id),
       ...run.leaderRunId === undefined ? {} : { leaderRunId: String(run.leaderRunId) },
-      ...run.workflowRunId === undefined ? {} : { workflowRunId: run.workflowRunId },
     }))
     const attempt = node.attempts.at(-1)
     return [{
@@ -81,12 +79,11 @@ function traceRecords(
       ...node.currentAttemptId === undefined ? {} : { attemptId: String(node.currentAttemptId) },
       ...attempt?.nodeRunId === undefined ? {} : { nodeRunId: attempt.nodeRunId },
       ...attempt?.leaderRunId === undefined ? {} : { leaderRunId: attempt.leaderRunId },
-      ...attempt?.workflowRunId === undefined ? {} : { workflowRunId: attempt.workflowRunId },
     }]
   })
 }
 
-/** Render each node's Task → nodeRun → leader → workflow relationship. */
+/** Render each node's Task → nodeRun → leader relationship. */
 export function DiorTrace({ nodes, titles, nodeRuns, ...props }: DiorTraceProps): ReactNode {
   const records = traceRecords(nodes, titles, nodeRuns)
   return (
@@ -115,11 +112,6 @@ export function DiorTrace({ nodes, titles, nodeRuns, ...props }: DiorTraceProps)
                   <span className={css.segment}>
                     <span className={css.label}>{props.t('trace.leader')}</span>
                     {leaderValue(record.leaderRunId, props)}
-                  </span>
-                  <span className={css.separator} aria-hidden="true">{props.t('trace.chainSeparator')}</span>
-                  <span className={css.segment}>
-                    <span className={css.label}>{props.t('trace.workflow')}</span>
-                    <span className={css.value}>{valueOrFallback(record.workflowRunId, props.t)}</span>
                   </span>
                 </div>
                 <div className={css.metrics}>

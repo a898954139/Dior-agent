@@ -125,7 +125,6 @@ interface DriverReport {
       readonly status: string
       readonly decision: string | null
       readonly leaderRunId: string | null
-      readonly workflowRunId: string | null
       readonly worktree: { readonly path: string; readonly branch: string } | null
     }[]
   }[]
@@ -389,11 +388,10 @@ describe.skipIf(!LIVE_DISPATCH)('real Dior-agent Claude/Codex live-dispatch', ()
     expect(modelNodes.length).toBeGreaterThanOrEqual(4)
     for (const node of modelNodes) {
       for (const attempt of node.attempts) {
-        // A transient attempt that failed before its leader ran has no run ids
-        // to record; every attempt a model actually settled carries both.
+        // A transient attempt that failed before its leader ran has no run id
+        // to record; every attempt a model actually settled carries one.
         if (attempt.status !== 'completed' && attempt.status !== 'rejected') continue
         expect(attempt.leaderRunId, `${node.id} attempt ${attempt.ordinal} recorded no leader run id`).toBeTruthy()
-        expect(attempt.workflowRunId, `${node.id} attempt ${attempt.ordinal} recorded no workflow run id`).toBeTruthy()
       }
     }
 

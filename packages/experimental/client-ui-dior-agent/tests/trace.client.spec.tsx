@@ -11,14 +11,13 @@ afterEach(cleanup)
 const titles = new Map<DiorNodeId, string>([['execute' as never, 'Apply the fix']])
 
 describe('DiorTrace', () => {
-  it('renders the Task → nodeRun → leader → workflow chain from the projection', () => {
+  it('renders the Task → nodeRun → leader chain from the projection', () => {
     const runs = [{
       id: 'run-1',
       nodeId: 'execute',
       taskId: 'task-execute',
       attemptId: 'attempt-1',
       leaderRunId: 'leader-1',
-      workflowRunId: 'workflow-1',
     }] as unknown as readonly DiorNodeRunSnapshot[]
     render(
       <DiorTrace
@@ -33,7 +32,7 @@ describe('DiorTrace', () => {
     expect(screen.getByText('Apply the fix · attempt-1')).toBeTruthy()
     expect(screen.getByText('task-execute')).toBeTruthy()
     expect(screen.getByText('run-1')).toBeTruthy()
-    expect(screen.getByText('workflow-1')).toBeTruthy()
+    expect(screen.getByText('leader-1')).toBeTruthy()
   })
 
   it('falls back to the node\'s latest attempt when no projection run exists', () => {
@@ -54,7 +53,7 @@ describe('DiorTrace', () => {
     expect(screen.getByText('run-9')).toBeTruthy()
   })
 
-  it('omits a projection run\'s absent leader and workflow ids', () => {
+  it('omits a projection run\'s absent leader id', () => {
     const runs = [{
       id: 'run-1',
       nodeId: 'execute',
@@ -71,27 +70,10 @@ describe('DiorTrace', () => {
         t={t}
       />,
     )
-    expect(screen.getAllByText('未記錄')).toHaveLength(2)
+    expect(screen.getAllByText('未記錄')).toHaveLength(1)
   })
 
-  it('renders an attempt\'s recorded workflow id', () => {
-    const current = node({
-      id: 'execute' as never,
-      currentAttemptId: 'attempt-4' as never,
-      attempts: [attempt({
-        id: 'attempt-4' as never,
-        nodeId: 'execute' as never,
-        nodeRunId: 'run-4',
-        leaderRunId: 'leader-4',
-        workflowRunId: 'workflow-4',
-      })],
-    })
-    render(<DiorTrace nodes={[current]} titles={titles} openSession={vi.fn()} hasSession={() => false} t={t} />)
-    expect(screen.getByText('workflow-4')).toBeTruthy()
-    expect(screen.queryByText('未記錄')).toBeNull()
-  })
-
-  it('omits an attempt\'s absent workflow id while keeping its recorded run id', () => {
+  it('omits an attempt\'s absent leader id while keeping its recorded run id', () => {
     const current = node({
       id: 'execute' as never,
       currentAttemptId: 'attempt-3' as never,
@@ -99,7 +81,7 @@ describe('DiorTrace', () => {
     })
     render(<DiorTrace nodes={[current]} titles={titles} openSession={vi.fn()} hasSession={() => false} t={t} />)
     expect(screen.getByText('run-3')).toBeTruthy()
-    expect(screen.getAllByText('未記錄')).toHaveLength(2)
+    expect(screen.getAllByText('未記錄')).toHaveLength(1)
   })
 
   it('renders an unrecorded id rather than an empty cell', () => {
