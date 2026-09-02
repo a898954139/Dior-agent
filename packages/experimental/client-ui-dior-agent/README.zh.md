@@ -26,7 +26,7 @@ kind: "package-reference"
 
 在穩定 DSH Web 組合及 Dior controller Host profile 之後，透過 opt-in Dior-agent Web profile 掛載本套件。它掛載產生的 controller Remote，註冊一個 `conversation.view` 項目，並隨 Cordis fiber 一起移除兩項註冊。
 
-面板在工作階段標籤頁掛載或使用者按下重新整理時載入完整 controller view。顯示的執行版本會作為每次節點控制或設定寫入的 `expectedRevision`。成功變更後重新載入完整權威視圖；當更新的重新整理或工作階段選擇獲勝時，陳舊回應會被忽略。
+面板在工作階段標籤頁掛載、使用者按下重新整理，或 root 工作階段的 `diorController` Session 投影回報版本超越目前繪製的版本時，載入完整 controller view——讀取 root 投影而非目前分頁自身的投影，讓子代理（節點）分頁的面板也能保持即時，因為 controller 與 node-run 事件只會附加到 root 工作階段的日誌。顯示的執行版本會作為每次節點控制或設定寫入的 `expectedRevision`。成功變更後重新載入完整權威視圖；當更新的重新整理或工作階段選擇獲勝時，陳舊回應會被忽略。
 
 -----
 
@@ -61,7 +61,7 @@ kind: "package-reference"
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- 面板在標籤頁掛載、明確重新整理及變更後重新整理；目前不訂閱即時 controller 事件流。
+- 面板在標籤頁掛載、明確重新整理、變更後，以及 `diorController` 投影推送超越目前繪製版本的版本時重新整理；重新整理仍是唯一由使用者手動觸發的重新載入方式。
 - **無法取得任何 token 或工具呼叫數字。** controller view 只帶有作為預算的 `maxTotalTokens`，它與 `DiorNodeRunSnapshot` 都沒有記錄已消耗的 token 或工具呼叫次數，因此追蹤對兩者都繪製 `metric.unavailable`。要顯示真實數字，必須先由 runner 逐次嘗試記錄。
 - **無法取得 commit 標題，這是刻意的。** `view.gitEvidence` 帶有工作樹、commit sha、已推送的 ref 與 PR URL，但 `dior/git` 從不把 commit 訊息文字寫入 log，因此無法重建標題，面板也不繪製標題欄位。
 - **憑證不帶命令輸出。** `view.receipts` 投影每個 gate 的種類、判定、產生它的嘗試，以及有界的失敗代碼；命令輸出、diff 內容與路徑一律刻意不投影（AC-016）。

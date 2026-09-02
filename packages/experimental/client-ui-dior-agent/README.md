@@ -26,7 +26,7 @@ This private experimental package adds a session-scoped Dior-agent tab to the DS
 
 Mount the package in the opt-in Dior-agent Web profile after the stable DSH Web composition and the Dior controller Host profile. The package mounts the generated controller Remote, registers one `conversation.view` entry, and removes both registrations with its Cordis fiber.
 
-The board loads the complete controller view whenever the session tab mounts or the user presses Refresh. The displayed run revision is sent as `expectedRevision` for every node control or settings write. A successful mutation reloads the complete authoritative view; stale responses are ignored when a newer refresh or session selection wins.
+The board loads the complete controller view whenever the session tab mounts, the user presses Refresh, or the root session's `diorController` Session projection reports a revision past the one currently rendered — reading the root projection rather than the current tab's own keeps a subagent (node) tab's board live too, since controller and node-run events append only to the root session's log. The displayed run revision is sent as `expectedRevision` for every node control or settings write. A successful mutation reloads the complete authoritative view; stale responses are ignored when a newer refresh or session selection wins.
 
 -----
 
@@ -61,7 +61,7 @@ None. Controller state, Team task facts, workflow records, and verification resu
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- The board refreshes on tab mount, explicit Refresh, and mutations; it does not subscribe to a live controller event stream.
+- The board refreshes on tab mount, explicit Refresh, mutations, and a pushed `diorController` projection revision past the rendered one; Refresh remains the only reload a user can trigger by hand.
 - **No token or tool-call figure is reachable.** The controller view carries `maxTotalTokens` as a budget, and neither it nor `DiorNodeRunSnapshot` records consumed tokens or tool-call counts. The trace therefore renders `metric.unavailable` for both. Surfacing real figures needs the runner to record them per attempt first.
 - **A commit subject is not reachable, by design.** `view.gitEvidence` carries the worktree, commit sha, pushed ref, and PR URL, but `dior/git` never copies commit message prose into the log, so no subject is reconstructable and the panel renders none.
 - **Receipts carry no command output.** `view.receipts` projects each gate's kind, verdict, producing attempt, and bounded failure codes; command output, diff content, and paths are deliberately never projected (AC-016).

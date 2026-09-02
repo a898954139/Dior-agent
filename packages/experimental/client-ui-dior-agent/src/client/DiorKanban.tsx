@@ -1,11 +1,11 @@
 /** Session-scoped Dior-agent board, graph, controls, trace, and settings view. */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
   Button, IconRefreshOutline14, StateDot, type StateDotState,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { ProjectionsFace, SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { DiorNodeId, DiorNodeKind } from '@deepseek-ai/dsh-experimental-dior-contracts'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
@@ -14,6 +14,7 @@ import type {
   DiorBlockNodeRemoteRequest,
   DiorConfigureVerificationRequest,
   DiorControllerNodeSnapshot,
+  DiorControllerProjection,
   DiorControllerReceipt,
   DiorControllerRemoteResult,
   DiorControllerMemoryCandidate,
@@ -21,6 +22,7 @@ import type {
   DiorControllerMemoryCandidateInput,
   DiorControllerView,
   DiorNodeControlRemoteRequest,
+  DiorNodeRunProjection,
   DiorUpdateNodeProfileRequest,
 } from './controller-contract.ts'
 import { buildNodeCards, groupNodeCards, DIOR_LANES, type DiorLaneId, type DiorNodeCard } from './graph.ts'
@@ -37,6 +39,20 @@ const NODE_POLL_MS = 250
 
 /** Controller operations bound to one Session by the registration adapter. */
 export interface DiorKanbanInjected {
+  /**
+   * Resolves the ROOT session's current projection face. `dior/control` and
+   * node-run events append only to the root session's log, so a subagent-tab
+   * component reads live `diorController`/`diorNodeRuns` pushes through this
+   * rather than `useProjection`, which is bound to whichever session the tab
+   * currently is. A resolver, not a resolved value, because the registration
+   * adapter's `inject()` output is cached per Session binding for its whole
+   * lifetime (`packages/client/ui-renderer/src/client/scoped-slots.tsx`):
+   * calling this fresh every render is what lets a tab whose root binding was
+   * not yet loaded at mount time pick it up once it arrives. Returns undefined
+   * while the root Session binding is not yet loaded client-side; the
+   * component falls back to `useProjection` in that case (identical on a root tab).
+   */
+  readonly rootProjections?: (() => ProjectionsFace | undefined) | undefined
   readonly load: () => Promise<DiorControllerRemoteResult<DiorControllerView | undefined>>
   readonly updateNodeProfile: (request: DiorUpdateNodeProfileRequest) => Promise<DiorControllerRemoteResult<DiorControllerView>>
   readonly configureVerification: (request: DiorConfigureVerificationRequest) => Promise<DiorControllerRemoteResult<DiorControllerView>>
@@ -380,9 +396,45 @@ function Board({
   )
 }
 
+/** No-op face for `useSyncExternalStore` while no root binding is resolved yet. */
+const NO_ROOT_FACE_SNAPSHOT: unknown = undefined
+function subscribeNever(): () => void {
+  return () => {}
+}
+function getNoRootFaceSnapshot(): unknown {
+  return NO_ROOT_FACE_SNAPSHOT
+}
+
+/**
+ * Read one Session projection key from the ROOT session, falling back to the
+ * current tab's `useProjection` only while `rootProjections` resolves to
+ * undefined this render (see `DiorKanbanInjected.rootProjections` for why).
+ * One unconditional `useSyncExternalStore` call keeps hook order stable
+ * regardless of whether a root face is resolved this render.
+ * @param rootProjections - resolves the root session's projection face, when the host supplies it.
+ * @param useProjection - the current tab's standard projection hook, when the host supplies one.
+ * @param key - projection key to read.
+ * @returns the projection value, or undefined while neither source has it.
+ */
+function useRootOrTabProjection(
+  rootProjections: DiorKanbanProps['rootProjections'],
+  useProjection: DiorKanbanProps['useProjection'] | undefined,
+  key: string,
+): unknown {
+  const rootFace = rootProjections?.()
+  const face = rootFace?.faceOf(key)
+  const rootValue = useSyncExternalStore<unknown>(
+    fn => face?.subscribe(fn) ?? subscribeNever(),
+    () => face?.getSnapshot() ?? getNoRootFaceSnapshot(),
+  )
+  const readTab: (key: string) => unknown = typeof useProjection === 'function' ? useProjection : () => undefined
+  const tabValue: unknown = readTab(key)
+  return rootFace !== undefined ? rootValue : tabValue
+}
+
 /** Render and refresh the authoritative controller view for one Session. */
 export function DiorKanban({
-  sessionId, useSessions, useProjection, load, updateNodeProfile, configureVerification,
+  sessionId, useSessions, useProjection, rootProjections, load, updateNodeProfile, configureVerification,
   startNode, retryNode, approveNode, requestChanges, blockNode, cancelNode, openSession, t,
   loadCandidates, createMemoryCandidate, acceptMemoryCandidate, rejectMemoryCandidate,
   sessionExists,
@@ -404,9 +456,10 @@ export function DiorKanban({
   sessionRef.current = sessionId
   viewRef.current = view
 
-  const nodeRunsProjection = typeof useProjection === 'function'
-    ? useProjection('diorNodeRuns')
-    : undefined
+  const nodeRunsProjection = useRootOrTabProjection(rootProjections, useProjection, 'diorNodeRuns') as
+    DiorNodeRunProjection | undefined
+  const controllerProjection = useRootOrTabProjection(rootProjections, useProjection, 'diorController') as
+    DiorControllerProjection | undefined
   const sessions = useSessions((state: SessionListState) => state)
   const availableSessions = useMemo(() => new Set(Object.keys(sessions.byId)), [sessions.byId])
 
@@ -471,6 +524,16 @@ export function DiorKanban({
     void refresh()
     void refreshCandidates()
   }, [refresh, refreshCandidates, sessionId])
+
+  const pushedRevision = controllerProjection?.run?.revision
+  useEffect(() => {
+    if (typeof pushedRevision !== 'number' || pendingRef.current) return
+    // viewRef.current === null means either no session load has landed yet (the
+    // mount effect above already owns that first load) or the controller has no
+    // run at all (nothing to compare the pushed revision against) — skip both.
+    if (viewRef.current === null || pushedRevision <= viewRef.current.revision) return
+    void refresh()
+  }, [pushedRevision, refresh])
 
   const waitForNodePoll = useCallback((): Promise<void> => new Promise((resolve) => {
     setTimeout(resolve, NODE_POLL_MS)

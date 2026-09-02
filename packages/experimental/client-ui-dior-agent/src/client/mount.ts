@@ -86,6 +86,11 @@ function registerUi(ctx: ClientContext): void {
     inject: (sessionId: SessionId): DiorKanbanInjected => {
       const root = () => rootSessionId(ctx, sessionId)
       return {
+        // See DiorKanbanInjected.rootProjections for why this targets root().
+        // A resolver, not a resolved value: `inject()` here runs once per
+        // binding and its result is cached, so a snapshot taken now would
+        // freeze `undefined` forever if the root binding has not loaded yet.
+        rootProjections: () => sessionsFace(ctx).binding(root())?.session.projections,
         load: async () => normalizeView(await remote.view(root())),
         updateNodeProfile: async request => normalize(await remote.updateNodeProfile(root(), request)),
         configureVerification: async request => normalize(await remote.configureVerification(root(), request)),

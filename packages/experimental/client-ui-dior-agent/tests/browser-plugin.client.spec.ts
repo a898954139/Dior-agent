@@ -55,10 +55,15 @@ describe('Dior-agent browser plugin', () => {
         rejectMemoryCandidate: remoteCall,
       },
     }
+    const rootProjectionsFace = { faceOf: vi.fn() }
     const sessions = {
       list: { getSnapshot: () => ({ byId: { [SESSION]: {} } }) },
       subagentAddress: (id: never) => id === SESSION ? { parentSessionId: 'root-session' as never } : undefined,
-      binding: (id: never) => id === ('bound-session' as never) ? {} : undefined,
+      binding: (id: never) => id === ('bound-session' as never)
+        ? {}
+        : id === ('root-session' as never)
+          ? { session: { projections: rootProjectionsFace } }
+          : undefined,
       open: vi.fn(),
     }
     ctx.provide('locale', locale)
@@ -74,6 +79,11 @@ describe('Dior-agent browser plugin', () => {
     const actions = (entry.inject as unknown as (sessionId: never) => DiorKanbanInjected)(SESSION)
     await expect(actions.load()).resolves.toEqual({ ok: true, value: undefined })
     expect(remote.diorController.view).toHaveBeenCalledWith('root-session')
+    expect(actions.rootProjections?.()).toBe(rootProjectionsFace)
+    // Its own root ('unbound') has no binding yet client-side — the resolver reports
+    // undefined (not yet loaded) rather than throwing, exactly the race this fix closes.
+    const unboundActions = (entry.inject as unknown as (sessionId: never) => DiorKanbanInjected)('unbound' as never)
+    expect(unboundActions.rootProjections?.()).toBeUndefined()
     expect(actions.sessionExists?.(SESSION)).toBe(true)
     expect(actions.sessionExists?.('bound-session')).toBe(true)
     expect(actions.sessionExists?.('unknown')).toBe(false)

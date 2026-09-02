@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useSyncExternalStore } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { DiorKanban } from '../src/client/DiorKanban.tsx'
@@ -264,5 +265,147 @@ describe('Dior board', () => {
     }))
     render(<DiorKanban {...props(linearView(), { load })} />)
     expect(await screen.findByRole('alert')).toBeTruthy()
+  })
+
+  it('reloads without a click when the pushed controller projection revision advances', async () => {
+    const current = linearView()
+    const advanced = { ...current, revision: 5 }
+    const load = vi.fn()
+      .mockResolvedValueOnce({ ok: true as const, value: current })
+      .mockResolvedValue({ ok: true as const, value: advanced })
+    let pushedRevision = current.revision
+    const useProjection = ((key: string) => key === 'diorController'
+      ? { rootSessionId: current.rootSessionId, run: { revision: pushedRevision } }
+      : undefined) as never
+    const { rerender } = render(<DiorKanban {...props(current, { load, useProjection })} />)
+    expect(await screen.findByText('執行版本 4')).toBeTruthy()
+    expect(load).toHaveBeenCalledTimes(1)
+    pushedRevision = 5
+    rerender(<DiorKanban {...props(current, { load, useProjection })} />)
+    await waitFor(() => { expect(load).toHaveBeenCalledTimes(2) })
+    expect(await screen.findByText('執行版本 5')).toBeTruthy()
+  })
+
+  it('does not reload when the pushed controller projection revision does not advance', async () => {
+    const current = linearView()
+    const load = vi.fn(async () => ({ ok: true as const, value: current }))
+    const useProjection = ((key: string) => key === 'diorController'
+      ? { rootSessionId: current.rootSessionId, run: { revision: current.revision } }
+      : undefined) as never
+    const { rerender } = render(<DiorKanban {...props(current, { load, useProjection })} />)
+    expect(await screen.findByText('執行版本 4')).toBeTruthy()
+    expect(load).toHaveBeenCalledTimes(1)
+    rerender(<DiorKanban {...props(current, { load, useProjection })} />)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(load).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets an in-flight node operation own the reload while its revision push arrives', async () => {
+    const current = linearView()
+    // The poll loop's own refresh() calls hang here for the assertion window, so any
+    // load() call observed during that window can only have come from the projection effect.
+    const stalledLoad = Promise.withResolvers<{ readonly ok: true; readonly value: typeof current }>()
+    const load = vi.fn()
+      .mockResolvedValueOnce({ ok: true as const, value: current })
+      .mockImplementation(async () => stalledLoad.promise)
+    const started = Promise.withResolvers<{ readonly ok: true; readonly value: typeof current }>()
+    const startNode = vi.fn(() => started.promise)
+    let pushedRevision = current.revision
+    const useProjection = ((key: string) => key === 'diorController'
+      ? { rootSessionId: current.rootSessionId, run: { revision: pushedRevision } }
+      : undefined) as never
+    const { rerender } = render(<DiorKanban {...props(current, { load, startNode, useProjection })} />)
+    await screen.findByText('執行 run-1')
+    fireEvent.click(screen.getByRole('button', { name: '開始' }))
+    await waitFor(() => { expect(load).toHaveBeenCalledTimes(2) }) // mount load + the poll loop's first refresh
+    const loadCallsBeforePush = load.mock.calls.length
+    pushedRevision = 5
+    rerender(<DiorKanban {...props(current, { load, startNode, useProjection })} />)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(load).toHaveBeenCalledTimes(loadCallsBeforePush)
+    stalledLoad.resolve({ ok: true, value: current })
+    started.resolve({ ok: true, value: current })
+  })
+
+  it('reloads from the root session projection face on a subagent (node) tab', async () => {
+    // dior/control events append only to the ROOT session's log, so a subagent-tab
+    // binding's own `diorController` projection never carries a run — this asserts
+    // rootProjections is what drives the reload, not a same-key useProjection fallback.
+    const current = linearView()
+    const advanced = { ...current, revision: 5 }
+    const load = vi.fn()
+      .mockResolvedValueOnce({ ok: true as const, value: current })
+      .mockResolvedValue({ ok: true as const, value: advanced })
+    // The subagent tab's own current-session projection never carries a run.
+    const useProjection = ((key: string) => key === 'diorController'
+      ? { rootSessionId: current.rootSessionId, run: null }
+      : undefined) as never
+    const subscribers = new Set<() => void>()
+    // useSyncExternalStore requires a stable getSnapshot() reference until the store
+    // actually changes; a fresh object per call trips React's "cache the snapshot" check.
+    let snapshot = { rootSessionId: current.rootSessionId, run: { revision: current.revision } }
+    const diorControllerFace = {
+      getSnapshot: () => snapshot,
+      subscribe: (fn: () => void) => { subscribers.add(fn); return () => subscribers.delete(fn) },
+    }
+    const emptyFace = { getSnapshot: () => undefined, subscribe: () => () => {} }
+    const rootFace = { faceOf: (key: string) => key === 'diorController' ? diorControllerFace : emptyFace } as never
+    const rootProjections = () => rootFace
+    render(<DiorKanban {...props(current, { load, useProjection, rootProjections })} />)
+    expect(await screen.findByText('執行版本 4')).toBeTruthy()
+    expect(load).toHaveBeenCalledTimes(1)
+    snapshot = { rootSessionId: current.rootSessionId, run: { revision: 5 } }
+    for (const fn of subscribers) fn()
+    await waitFor(() => { expect(load).toHaveBeenCalledTimes(2) })
+    expect(await screen.findByText('執行版本 5')).toBeTruthy()
+  })
+
+  it('re-resolves rootProjections every render, picking up a root binding that arrives after mount', async () => {
+    // The registration adapter's inject() output is cached per Session binding for its
+    // whole lifetime (scoped-slots.tsx), so rootProjections must be called fresh each
+    // render rather than snapshotted once — otherwise a tab opened before the root
+    // binding loaded would fall back to useProjection forever, silently reviving the
+    // original stale-board bug on exactly that tab.
+    const current = linearView()
+    const advanced = { ...current, revision: 5 }
+    const load = vi.fn()
+      .mockResolvedValueOnce({ ok: true as const, value: current })
+      .mockResolvedValue({ ok: true as const, value: advanced })
+    const useProjection = ((key: string) => key === 'diorController'
+      ? { rootSessionId: current.rootSessionId, run: null }
+      : undefined) as never
+    const subscribers = new Set<() => void>()
+    const pushedSnapshot = { rootSessionId: current.rootSessionId, run: { revision: 5 } }
+    const diorControllerFace = {
+      getSnapshot: () => pushedSnapshot,
+      subscribe: (fn: () => void) => { subscribers.add(fn); return () => subscribers.delete(fn) },
+    }
+    const emptyFace = { getSnapshot: () => undefined, subscribe: () => () => {} }
+    const rootFace = { faceOf: (key: string) => key === 'diorController' ? diorControllerFace : emptyFace } as never
+    // The sessions store: a real subscribe/getSnapshot pair so a "list changed"
+    // notification forces DiorKanban to re-render (and so re-call rootProjections)
+    // exactly the way a real root-binding arrival would, through the same
+    // useSessions seat DiorKanban already reads on every render.
+    const sessionsSubscribers = new Set<() => void>()
+    let sessionsSnapshot = { ids: [], byId: {}, current: current.rootSessionId }
+    const useSessions = ((selector: (state: typeof sessionsSnapshot) => unknown) => {
+      const state = useSyncExternalStore(
+        (fn) => { sessionsSubscribers.add(fn); return () => sessionsSubscribers.delete(fn) },
+        () => sessionsSnapshot,
+      )
+      return selector(state)
+    }) as never
+    // rootProjections resolves to undefined until the root binding "arrives" (flipped
+    // by the sessions-list notification below), simulating the subagent-tab race.
+    let rootBindingLoaded = false
+    const rootProjections = () => rootBindingLoaded ? rootFace : undefined
+    render(<DiorKanban {...props(current, { load, useProjection, rootProjections, useSessions })} />)
+    expect(await screen.findByText('執行版本 4')).toBeTruthy()
+    expect(load).toHaveBeenCalledTimes(1)
+    rootBindingLoaded = true
+    sessionsSnapshot = { ids: [], byId: {}, current: current.rootSessionId }
+    for (const fn of sessionsSubscribers) fn()
+    await waitFor(() => { expect(load).toHaveBeenCalledTimes(2) })
+    expect(await screen.findByText('執行版本 5')).toBeTruthy()
   })
 })
