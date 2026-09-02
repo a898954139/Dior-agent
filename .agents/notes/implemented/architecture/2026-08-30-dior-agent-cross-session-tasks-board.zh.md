@@ -36,7 +36,7 @@ Status: implemented
 
 **為了以型別方式讀取 `dior/run` 而讓 `dsh-experimental-dior-agent` 成為真正的相依套件。** 已拒絕：這與 `dior/git` 既有、刻意的做法一致——本套件已經以結構化方式讀取外部套件的事件資料（`event.data as unknown`，手動窄化型別），而非對一個它不擁有事件形狀權限的套件建立硬相依。
 
-**觸及渲染器私有的每工作階段 store 實例快取，讓 `selectView` 也能更新已掛載的分頁。** 已拒絕：`packages/client/ui-renderer/src/client/registry.ts` 中的 `record.instances` 是 `SlotRegistry` 私有的，沒有任何公開機制能依 handle 與工作階段 id 從另一個套件查詢。純粹為了這一個呼叫者而在私有快取上開一個跨套件公開介面，違背了真正的架構邊界；`localStorage` 寫入法已涵蓋常見情況，剩餘缺口則被記錄為明確、刻意的限制。
+**觸及渲染器私有的每工作階段 store 實例快取，讓 `selectView` 也能更新已掛載的分頁。** 當時已拒絕：`packages/client/ui-renderer/src/client/registry.ts` 中的 `record.instances` 是 `SlotRegistry` 私有的，沒有任何公開機制能依 handle 與工作階段 id 從另一個套件查詢。純粹為了這一個呼叫者而在私有快取上開一個跨套件公開介面，違背了真正的架構邊界；`localStorage` 寫入法已涵蓋常見情況，剩餘缺口則被記錄為明確、刻意的限制。後來這個缺口開始阻擋一項真實的驗收標準（從 hero 執行 `/create-task` 卻落在錯誤的分頁）而被取代：`SlotRegistry` 為此新增了一個狹窄的公開方法 `resolveStoreInstance`——詳見 session-list-content-event-registration Agent Note。`selectView` 的「已知限制」文件註解與本套件對應的 README 條目均已移除；`selectView` 現在永遠能觸及已掛載的分頁。
 
 **改讓 `viewCheckpoint`／`cachedSnapshot` 自行遷移版本不符的 row 來修正過期缺口。** 已拒絕：兩者都是有文件記載的零 I/O 讀取，沒有日誌可供重新摺疊；教它們遷移等於讓一個「便宜、可能不完整」的讀取路徑，背負與 `restore`／`coldSnapshot` 相同的成本，違背了呼叫者一開始選擇便宜路徑的理由。`hasStaleRows` 讓便宜／昂貴路徑的區隔維持完整，並把決定權留給每個呼叫者。
 
