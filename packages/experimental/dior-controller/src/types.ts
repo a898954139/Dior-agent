@@ -286,10 +286,22 @@ export interface DiorControllerChange {
   readonly run: DiorControllerSnapshot
 }
 
-/** Root identity plus controller snapshot for projection-cache isolation. */
+/**
+ * Root identity plus controller snapshot for projection-cache isolation, plus
+ * the durable facts a cross-session card needs that live outside the
+ * controller's own `dior/control` stream: `objective` folds the root's
+ * `dior/run` events (dior-agent, read structurally — not a dependency of this
+ * package, mirrors the git-fact read below); `pullRequestUrl`/`commit` fold
+ * the git gateway's `dior/git` outcome events the same way `view()`'s
+ * `gitEvidence()` already reads them. Each stays `null` until its producing
+ * event has appended to the root session.
+ */
 export interface DiorControllerProjection {
   readonly rootSessionId: SessionId
   readonly run: DiorControllerSnapshot | null
+  readonly objective: string | null
+  readonly pullRequestUrl: string | null
+  readonly commit: string | null
 }
 
 /** Current owner facts joined by `view()`. */

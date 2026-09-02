@@ -45,6 +45,8 @@ Dispatch 由 node kind 決定。`host_verify` 透過 `ctx.diorWorktreeVerifier` 
 
 View 另外帶有三組唯讀 projection，讓 client 無需再向其他 owner 詢問即可渲染。`receipts` 對每個 gate kind 最多保留一份 bounded verification receipt——其 kind、`passed`、producing attempt 與 bounded failure codes，絕不含 command output；同一 gate 的較新 receipt 會取代較舊者。它們存放在 controller 自己的 snapshot 上，因為 git gateway 只把 receipt 回傳給 caller 而不寫入 log，沒有其他來源能讓它們可重建（AC-016）。`gitEvidence` 則相反：它在讀取時從 git gateway 自身位於同一 root Session 的 `dior/git` 與 `dior/worktree` events join 而來，因此 gateway 仍是唯一 writer，controller 不把其中任何內容複製進自己的 durable state。只有回報 `ok` 的 outcome record 才算事實；intent record 陳述的是「即將嘗試什麼」。每個成員在其事實出現前皆為 `null`；commit subject 永不投影，因為 `dior/git` 刻意不把 commit prose 寫入 log（AC-020）。
 
+瀏覽器可見的 `diorController` Session Controller projection（`DiorControllerProjection`，註冊於 `ctx.sessionProjections`）除了 durable controller snapshot 外，還帶有三項以結構化方式從同一 root Session 上其他套件事件摺疊而來的事實，因此用戶端讀取者——無論是該工作階段自身的看板還是跨工作階段摘要——都不需要為它們另發 Host RPC：`objective` 來自 root 自身的 `dior/run` 事件；`pullRequestUrl`／`commit` 來自 `dior/git` 結果事件，並遵循與上方 `gitEvidence` 相同的規則（只有回報 `ok` 的結果才算數，且 pull-request 網址會重新驗證為 `https://` scheme）。每個欄位在其產生事件抵達前皆為 `null`；每個值都受 controller 別處採用的相同 `maxSummaryLength` 所限制。
+
 整個 run 帶有 `runState`：`running`、`blocked` 或 `complete`。每次進入 `blocked` 都會記錄唯一的 `blockedReason`：`blocker`、`budget-exhausted`、`question`、`git-failure` 或 `verification-failure`。`maxAttemptsPerNode`、`maxWallClockMs` 與 `maxTotalTokens` 是經過驗證的 `Config` 欄位；超出任一項會讓 run 以 `budget-exhausted` 進入 blocked，而不是靜默重試。cancel 或 block 會 release 當前 task 並 drain holder。
 
 ### 自動執行與自動交付

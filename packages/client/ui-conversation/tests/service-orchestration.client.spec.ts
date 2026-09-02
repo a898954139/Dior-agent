@@ -10,6 +10,7 @@ import type { QueuedMessage } from '@deepseek-ai/dsh-api-session-controller/clie
 import { ComposerBlockRegistry } from '../src/client/input/blocks.ts'
 import { InputHub } from '../src/client/input/hub.ts'
 import { ConversationController, UnsupportedImageMediaTypeError } from '../src/client/service.ts'
+import { createConversationStore } from '../src/client/stores.ts'
 import { zh } from '../src/client/locales.ts'
 
 async function bench() {
@@ -25,15 +26,17 @@ async function bench() {
   // config.input is required (the apply shares its hub with the inject
   // factories); the bench passes its own instance explicitly.
   const hub = new InputHub(runtime.ctx, makeTranslate(zh, {}))
+  const conversationStore = createConversationStore()
   const fiber = runtime.ctx.plugin(ConversationController, {
     input: hub,
     blocks: new ComposerBlockRegistry(),
+    conversationStore,
   })
   await fiber.await()
   const root = runtime.ctx.get('conversation') as ConversationController
   const scoped = runtime.sessions.scope('s1')!.get('conversation') as ConversationController
   const shell = hub.shellFor(runtime.sessions.binding('s1')!)
-  return { runtime, fiber, root, scoped, hub, shell, prompt, updateQueue, cancel, loadOlder }
+  return { runtime, fiber, root, scoped, hub, shell, conversationStore, prompt, updateQueue, cancel, loadOlder }
 }
 
 describe('ConversationController', () => {
@@ -47,6 +50,24 @@ describe('ConversationController', () => {
     expect(b.updateQueue).toHaveBeenCalledWith('item-1', { kind: 'remove' })
     expect(b.cancel).toHaveBeenCalledOnce()
     expect(b.loadOlder).toHaveBeenCalledOnce()
+    await b.runtime.dispose()
+  })
+
+  it('selectView writes the scoped session\'s persisted view selection (Item 2)', async () => {
+    const b = await bench()
+    expect(b.conversationStore.create('s1').getSnapshot().view).toBeNull()
+    b.scoped.selectView('dior-agent')
+    expect(b.conversationStore.create('s1').getSnapshot().view).toBe('dior-agent')
+    // A fresh instance for the same scope key reads the same persisted value
+    // back (the mechanism `selectView`'s known limitation relies on: a
+    // not-yet-mounted session's renderer instance picks this up on create()).
+    expect(b.conversationStore.create('s1').getSnapshot().view).toBe('dior-agent')
+    await b.runtime.dispose()
+  })
+
+  it('selectView fails loudly from the root scope', async () => {
+    const b = await bench()
+    expect(() => { b.root.selectView('dior-agent') }).toThrow(/requires a session scope/)
     await b.runtime.dispose()
   })
 
@@ -147,6 +168,7 @@ describe('ConversationController', () => {
     await bare.plugin(ConversationController, {
       input: new InputHub(bare, makeTranslate(zh, {})),
       blocks: new ComposerBlockRegistry(),
+      conversationStore: createConversationStore(),
     }).await()
     const orphan = bare.get('conversation') as ConversationController
     await expect(orphan.send('x')).rejects.toThrow(/sessions service unavailable/)

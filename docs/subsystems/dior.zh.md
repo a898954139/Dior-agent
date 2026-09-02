@@ -33,6 +33,7 @@ Memory 与 Host verification 是旁路能力。Memory recall 是显式 untrusted
 | [`command-dior-agent`](../../packages/experimental/command-dior-agent/README.zh.md) | 用于 provisioning 的人工 `/create-task` command consumer |
 | [`dior-controller`](../../packages/experimental/dior-controller/README.zh.md) | Phase control plane 与 Remote surface |
 | [`client-ui-dior-agent`](../../packages/experimental/client-ui-dior-agent/README.zh.md) | Browser board、control、trace 与 Host evidence view |
+| [`client-ui-dior-tasks`](../../packages/experimental/client-ui-dior-tasks/README.zh.md) | 跨 session 的任務看板，純粹以用戶端方式從既有 Session 清單投影派生 |
 | [`dior-memory`](../../packages/experimental/dior-memory/README.zh.md) | Bounded memory recall 与 learning candidate lifecycle |
 | [`dior-node-runner`](../../packages/experimental/dior-node-runner/README.zh.md) | 已授权 phase attempt execution |
 | [`dior-workflow-catalog`](../../packages/experimental/dior-workflow-catalog/README.zh.md) | 六个 workflow definition、objective 选择与有界组合 |

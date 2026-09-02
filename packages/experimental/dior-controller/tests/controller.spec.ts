@@ -1983,13 +1983,23 @@ describe('@deepseek-ai/dsh-experimental-dior-controller', () => {
     expect(snapshot.values.diorController).toMatchObject({ rootSessionId: test.agent.id })
     // The projection schema rejects a non-record and a run whose root disagrees.
     const registry = test.ctx.sessionProjections as unknown as {
-      entries?: Map<string, { stateSchema: { parse(value: unknown): unknown } }>
+      registrations?: Map<string, { def: { stateSchema: { parse(value: unknown): unknown } } }>
     }
-    const entry = registry.entries?.get('diorController')
+    const entry = registry.registrations?.get('diorController')
     if (entry !== undefined) {
-      expect(() => entry.stateSchema.parse(null)).toThrow()
-      expect(() => entry.stateSchema.parse({ rootSessionId: 'a', run: { rootSessionId: 'b' } })).toThrow()
+      const { stateSchema } = entry.def
+      expect(() => stateSchema.parse(null)).toThrow()
+      expect(() => stateSchema.parse({ rootSessionId: 'a', run: { rootSessionId: 'b' } })).toThrow()
+      // The text fields the git/run readers write must round-trip as string or null.
+      const base = { rootSessionId: 'a', run: null, objective: null, pullRequestUrl: null, commit: null }
+      expect(stateSchema.parse(base)).toEqual(base)
+      expect(stateSchema.parse({ ...base, objective: 'x', pullRequestUrl: 'https://example.invalid', commit: 'deadbeef' }))
+        .toEqual({ ...base, objective: 'x', pullRequestUrl: 'https://example.invalid', commit: 'deadbeef' })
+      expect(() => stateSchema.parse({ ...base, objective: 1 })).toThrow()
+      expect(() => stateSchema.parse({ ...base, pullRequestUrl: 1 })).toThrow()
+      expect(() => stateSchema.parse({ ...base, commit: 1 })).toThrow()
     }
+    expect(entry).toBeDefined()
   })
 
   it('resets a completed sibling downstream of the producer on a rejection', async () => {

@@ -142,6 +142,24 @@ export class SessionProjectionCache extends Service {
   }
 
   /**
+   * Whether this session's stored record has a row whose `ver` disagrees with
+   * its unit's current `stateVersion` — the signal a caller of
+   * {@link cachedSnapshot} needs to know its zero-I/O view may be silently
+   * missing a value the session actually has (`viewCheckpoint` drops a
+   * mismatched row rather than migrating it). A cold caller should fall back
+   * to a real observation (a full log re-fold) when this is true, instead of
+   * serving the incomplete cached view as if it were complete.
+   * @param meta - the session's identity witness (live or stored header).
+   * @returns true when a version-mismatched row exists; false for no record,
+   *   an unrelated record, or a record with only current or absent rows.
+   */
+  hasStaleRows(meta: SessionHeader): boolean {
+    const record = this.recordFor(meta.id, identityOf(meta))
+    if (record === undefined) return false
+    return this.ctx.sessionProjections.hasStaleRows(record.rows)
+  }
+
+  /**
    * Hydrate projection cells for an already-prepared Session without another
    * persistence read. The cache seeds matching rows; the supplied exact log
    * advances every unit to the observation cut. No checkpoint is written

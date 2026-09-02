@@ -648,6 +648,7 @@ export class DiorControllerService extends TypertRemoteService {
       ])
     }, 'diorController.lifecycle()')
     ctx.inject(['sessionProjections'], (projectionCtx: Context & { sessionProjections: SessionProjectionRegistry }) => {
+      const nullableText = (value: unknown): value is string | null => value === null || typeof value === 'string'
       const schema = {
         parse: (value: unknown): DiorControllerProjection => {
           /* v8 ignore start -- the registry calls stateSchema.parse only when rehydrating a
@@ -656,6 +657,9 @@ export class DiorControllerService extends TypertRemoteService {
           if (!isRecordValue(value) || typeof value['rootSessionId'] !== 'string') throw new Error('invalid controller projection')
           const run = value['run']
           if (run !== null && (!isRecordValue(run) || run['rootSessionId'] !== value['rootSessionId'])) throw new Error('foreign controller projection')
+          if (!nullableText(value['objective']) || !nullableText(value['pullRequestUrl']) || !nullableText(value['commit'])) {
+            throw new Error('invalid controller projection text field')
+          }
           /* v8 ignore stop */
           return value as unknown as DiorControllerProjection
         },
@@ -663,10 +667,10 @@ export class DiorControllerService extends TypertRemoteService {
       projectionCtx.sessionProjections.register<'diorController', DiorControllerProjection>({
         key: 'diorController',
         stateSchema: schema as never,
-        init: header => ({ rootSessionId: header.id, run: null }),
-        apply: applyDiorControllerProjection,
+        init: header => ({ rootSessionId: header.id, run: null, objective: null, pullRequestUrl: null, commit: null }),
+        apply: (state, event) => applyDiorControllerProjection(state, event, this.config.maxSummaryLength),
         wire: { viewSchema: schema as never, view: state => state },
-        stateVersion: 1,
+        stateVersion: 2,
       })
     })
   }

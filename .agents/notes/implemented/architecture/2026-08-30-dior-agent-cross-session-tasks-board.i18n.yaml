@@ -1,0 +1,6 @@
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority;
+# after editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-08-30-dior-agent-cross-session-tasks-board.md
+2026-08-30-dior-agent-cross-session-tasks-board.md: 639ba1cef666939522279bcab1a2f8e645982c61
+2026-08-30-dior-agent-cross-session-tasks-board.zh.md: 44403fff0751863e5fadafec6ba4235d8b705a58

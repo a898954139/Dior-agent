@@ -29,6 +29,7 @@ kind: "package-group"
 | [`agent-team-web-profile`](agent-team-web-profile/README.zh.md) | Agent Teams 的显式源码 checkout Web 层 | — |
 | [`client-ui-agent-team`](client-ui-agent-team/README.zh.md) | Web Team roster、任务板与 teammate 导航 | — |
 | [`client-ui-dior-agent`](client-ui-dior-agent/README.zh.md) | Web 中按 Session 作用域显示 Dior-agent board、control、trace 与 Host evidence | — |
+| [`client-ui-dior-tasks`](client-ui-dior-tasks/README.zh.md) | Web 中跨 session 的 Dior-agent 任务看板 | — |
 | [`command-dior-agent`](command-dior-agent/README.zh.md) | 用于 provisioning 一个 Dior-agent run 的人工 `/create-task` 入口 | 消费 `ctx.diorOrchestration` |
 | [`dior-agent`](dior-agent/README.zh.md) | 基于 Goal 与 Agent Teams 的五阶段 Dior-agent run provisioning | `ctx.diorOrchestration` |
 | [`dior-agent-presets`](dior-agent-presets/README.zh.md) | Dior-agent phase agent 的静态 role-scoped preset tree | config tree，不使用 ctx key |

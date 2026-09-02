@@ -43,6 +43,8 @@ Session 对象还承载本地提交回显：`session.beginSubmission` 在调用�
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-api-session-controller)是所有受支持字段及其 JSDoc 的完整来源。
 
+一个冷会话的列表读取会经过廉价缓存视图之外的两条独立回退路径，各自不受 `coldBlankProbeMaxBytes` 约束的方式不同：`probeSmallCold`（受该字段约束）用一次完整观测来验证一个可能空白的小型工件；另一条大小不受限的独立重新折叠路径则在 `sessionProjectionCache.hasStaleRows` 报告某行版本不匹配（某个更早的投影缓存行被一次 `stateVersion` 提升甩在后面）时触发，读取该会话完整的持久化日志一次（`sessionPersistence.readFrom`）并把刷新后的检查点写回，因此一个会话的投影值不会仅仅因为某个投影单元的版本前进了而从列表中默默消失。
+
 -----
 
 <a id="model-experience"></a>

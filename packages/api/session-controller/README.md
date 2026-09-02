@@ -43,6 +43,8 @@ The Session object also carries local submission echoes: `session.beginSubmissio
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-api-session-controller) is the exhaustive source for accepted fields and their JSDoc.
 
+A cold session's listing goes through two independent fallbacks off the cheap cached view, each unbounded by `coldBlankProbeMaxBytes` in its own way: `probeSmallCold` (bounded by that field) verifies a possibly-blank small artifact with a full observation, while a separate, size-unbounded re-fold fires whenever `sessionProjectionCache.hasStaleRows` reports a version-mismatched row — a `stateVersion` bump left behind by an older projection cache row — reading the session's complete persisted log once (`sessionPersistence.readFrom`) and writing the refreshed checkpoint back, so a session's projection value never silently disappears from the listing merely because a projection unit's version moved on.
+
 -----
 
 <a id="model-experience"></a>

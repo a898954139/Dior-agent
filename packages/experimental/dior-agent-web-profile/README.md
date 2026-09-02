@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-This private Web layer mounts the Dior-agent node board, dependency DAG view, node controls, calling trace, and per-node settings. Add it after the base Web bundle, Host Agent Teams profile, and Host Dior-agent profile. It contains no scheduler or persistent state; the Client renders controller, Goal, Team, and Session-owned facts through the generated Remote boundary.
+This private Web layer mounts the Dior-agent node board, dependency DAG view, node controls, calling trace, per-node settings, and the cross-session Tasks board. Add it after the base Web bundle, Host Agent Teams profile, and Host Dior-agent profile. It contains no scheduler or persistent state; the Client renders controller, Goal, Team, and Session-owned facts through the generated Remote boundary.
 
 ## Table of Contents
 
@@ -33,7 +33,7 @@ pnpm dsh plugin --profile dior-agent add ./packages/experimental/agent-team-web-
 pnpm dsh plugin --profile dior-agent add ./packages/experimental/dior-agent-web-profile
 ```
 
-The inserted `ui-dior-agent` row mounts `@deepseek-ai/dsh-experimental-client-ui-dior-agent`.
+The inserted `ui-dior-agent` row mounts `@deepseek-ai/dsh-experimental-client-ui-dior-agent`. The inserted `ui-dior-tasks` row mounts `@deepseek-ai/dsh-experimental-client-ui-dior-tasks`, the sidebar-toggled central board listing every Dior-agent run across every session.
 
 Two replacements come with it. `workflow-worker-thread` is re-enabled: the base Web bundle disables the host workflow engine in favour of preset-owned copies, and Dior node execution needs that singleton. `dior-controller` is configured with `autoContinue: true`, which is what makes this the automatic surface — a run created from the browser advances through its whole graph and then commits, pushes, and opens its pull request without a person starting each node. The Host layer leaves that off so keyless deterministic suites can drive one node at a time. Removing this layer therefore removes both the Dior browser presentation and automatic execution.
 
@@ -46,7 +46,7 @@ Two replacements come with it. `workflow-worker-thread` is re-enabled: the base 
 
 #### What the model sees
 
-This static Web bundle adds no model prompt, request, or token usage. It mounts `@deepseek-ai/dsh-experimental-client-ui-dior-agent`, whose board and controls only call the Host controller's generated Remote; the model's own view of a Dior-agent run is composed entirely by the Host `dior-agent-profile` layer this bundle depends on.
+This static Web bundle adds no model prompt, request, or token usage. It mounts `@deepseek-ai/dsh-experimental-client-ui-dior-agent`, whose board and controls only call the Host controller's generated Remote, and `@deepseek-ai/dsh-experimental-client-ui-dior-tasks`, whose cross-session board derives entirely from existing Session Controller state; the model's own view of a Dior-agent run is composed entirely by the Host `dior-agent-profile` layer this bundle depends on.
 
 #### Token effect
 

@@ -33,6 +33,7 @@ Memory and Host verification are side capabilities. Memory recall is explicit un
 | [`command-dior-agent`](../../packages/experimental/command-dior-agent/README.md) | Human `/create-task` command consumer for provisioning |
 | [`dior-controller`](../../packages/experimental/dior-controller/README.md) | Phase control plane and Remote surface |
 | [`client-ui-dior-agent`](../../packages/experimental/client-ui-dior-agent/README.md) | Browser board, controls, trace, and Host evidence view |
+| [`client-ui-dior-tasks`](../../packages/experimental/client-ui-dior-tasks/README.md) | Cross-session Tasks board, derived purely client-side from existing Session list projections |
 | [`dior-memory`](../../packages/experimental/dior-memory/README.md) | Bounded memory recall and learning candidate lifecycle |
 | [`dior-node-runner`](../../packages/experimental/dior-node-runner/README.md) | Authorized phase attempt execution |
 | [`dior-workflow-catalog`](../../packages/experimental/dior-workflow-catalog/README.md) | The six workflow definitions, objective selection, and bounded composition |

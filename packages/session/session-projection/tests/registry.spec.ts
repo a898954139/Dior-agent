@@ -348,6 +348,25 @@ describe('SessionProjectionRegistry drive', () => {
     expect(ctx.sessionProjections.viewCheckpoint({})).toEqual({})
   })
 
+  it('hasStaleRows reports a version mismatch on a client-visible row but not an absent or current one', async () => {
+    const { ctx } = await harness()
+    ctx.sessionProjections.register(marksUnit())
+    ctx.sessionProjections.register(countUnit())
+    expect(ctx.sessionProjections.hasStaleRows({})).toBe(false)
+    expect(ctx.sessionProjections.hasStaleRows({
+      'test/marks': { ver: 1, seq: 4, val: { marks: ['stored'] } },
+    })).toBe(false)
+    expect(ctx.sessionProjections.hasStaleRows({
+      'test/marks': { ver: 2, seq: 4, val: { marks: ['stored'] } },
+    })).toBe(true)
+    // A host-only unit's mismatch (no `wire`) is invisible to a client-facing
+    // caller — this check tracks exactly what `viewCheckpoint` could have
+    // served, not every registered unit.
+    expect(ctx.sessionProjections.hasStaleRows({
+      'test/count': { ver: 99, seq: 4, val: 5 },
+    })).toBe(false)
+  })
+
   it('viewCheckpoint and restore exclude host-only state while retaining its checkpoint', async () => {
     const { ctx } = await harness()
     ctx.sessionProjections.register(marksUnit())

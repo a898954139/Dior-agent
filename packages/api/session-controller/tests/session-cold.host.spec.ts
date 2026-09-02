@@ -176,6 +176,146 @@ describe('sessions.list cold merge', () => {
     expect(inspect).not.toHaveBeenCalled()
   })
 
+  it('re-folds the complete log instead of silently dropping a version-stale cold row (Item 1)', async () => {
+    // A `stateVersion` bump left this session's persisted `diorController` row
+    // at `ver: 1` while the live unit is now `ver: 2`. The cheap cached view
+    // would drop it silently — `hasStaleRows` says so, and the baseline must
+    // re-fold the complete log rather than serve the session with the key
+    // simply missing (the reported symptom: old runs vanish from the board).
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    const meta = header('stale-projection', 100)
+    const events = [
+      { type: 'turn/start', seq: 0, time: 100, data: { turn: 1 } },
+      { type: 'test/dior-controller-stub', seq: 1, time: 100, data: { run: 'v2-value' } },
+    ] as SessionEvent[]
+    const readFrom = vi.fn(async (id: SessionId, fromSeq: number) => {
+      expect(id).toBe(meta.id)
+      expect(fromSeq).toBe(0)
+      return { meta, events }
+    })
+    providePersistence(ctx, {
+      list: () => Promise.resolve([meta]),
+      locate: () => ({ kind: 'jsonl', path: '/not-read' }),
+      readFrom,
+    })
+    const coldSnapshot = vi.fn(() => ({
+      asOfSeq: 1,
+      values: { sessionListMetadata: { blank: false, lastPromptAt: 100 } },
+    }))
+    ctx.provide('sessionProjectionCache', {
+      // The cheap view: stale for the caller's key, so the baseline cannot
+      // trust it as complete — but it still serves what it can (blank=true
+      // would misreport this session; this stub deliberately omits the key
+      // entirely, matching a real `ver` mismatch dropping it from the view).
+      cachedSnapshot: () => undefined,
+      hasStaleRows: () => true,
+      coldSnapshot,
+      hydratePrepared: (session: Session, _meta: SessionHeader, seedEvents: readonly SessionEvent[]) =>
+        ctx.sessionProjections.hydrate(session, {}, seedEvents, 0),
+    } as never)
+    const remote = createSessionTestRemote(ctx, { defaultModelSelection: () => ({ provider: 'p', model: 'm' }), cwd: '/tmp' })
+
+    const response = await remote.list(request({}))
+    expect(response.ok).toBe(true)
+    if (!response.ok) throw new Error('unreachable')
+    expect(coldSnapshot).toHaveBeenCalledExactlyOnceWith(meta, events)
+    expect(readFrom).toHaveBeenCalledOnce()
+    expect(response.value.items).toEqual([
+      expect.objectContaining({
+        sessionId: meta.id,
+        blank: false,
+        projections: { asOfSeq: 1, values: { sessionListMetadata: { blank: false, lastPromptAt: 100 } } },
+      }),
+    ])
+  })
+
+  it('degrades to no stale-row re-fold when the cache lacks hasStaleRows, instead of failing the whole list', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    const meta = header('cache-without-check', 100)
+    providePersistence(ctx, {
+      list: () => Promise.resolve([meta]),
+      locate: () => ({ kind: 'jsonl', path: '/not-read' }),
+    })
+    ctx.provide('sessionProjectionCache', {
+      cachedSnapshot: () => ({ asOfSeq: 0, values: { sessionListMetadata: { blank: false, lastPromptAt: 100 } } }),
+      // No hasStaleRows: an older cache build or a minimal test double.
+    } as never)
+    const remote = createSessionTestRemote(ctx, { defaultModelSelection: () => ({ provider: 'p', model: 'm' }), cwd: '/tmp' })
+
+    const response = await remote.list(request({}))
+    expect(response.ok).toBe(true)
+    if (!response.ok) throw new Error('unreachable')
+    expect(response.value.items).toEqual([
+      expect.objectContaining({
+        sessionId: meta.id,
+        blank: false,
+        projections: { asOfSeq: 0, values: { sessionListMetadata: { blank: false, lastPromptAt: 100 } } },
+      }),
+    ])
+  })
+
+  it('falls back to the cached view when a stale-row re-fold has no persistence to read from', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    const meta = header('stale-no-persistence', 100)
+    // No sessionPersistence provided at all: `list()` served purely from
+    // cachedSnapshot, but the row is stale — the re-fold has no log to read.
+    ctx.provide('sessionProjectionCache', {
+      cachedSnapshot: (m: { id: unknown }) => (m.id === meta.id
+        ? { asOfSeq: 0, values: { sessionListMetadata: { blank: false, lastPromptAt: 100 } } }
+        : undefined),
+      hasStaleRows: () => true,
+    } as never)
+    ctx.provide('sessionQuery', {
+      listSessions: () => Promise.resolve([{ header: meta, live: false, persisted: true }]),
+    } as never)
+    const remote = createSessionTestRemote(ctx, { defaultModelSelection: () => ({ provider: 'p', model: 'm' }), cwd: '/tmp' })
+
+    const response = await remote.list(request({}))
+    expect(response.ok).toBe(true)
+    if (!response.ok) throw new Error('unreachable')
+    expect(response.value.items).toEqual([
+      expect.objectContaining({
+        sessionId: meta.id,
+        blank: false,
+        projections: { asOfSeq: 0, values: { sessionListMetadata: { blank: false, lastPromptAt: 100 } } },
+      }),
+    ])
+  })
+
+  it('logs and falls back to the cached view when a stale-row re-fold read fails', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    const meta = header('stale-refold-fails', 100)
+    providePersistence(ctx, {
+      list: () => Promise.resolve([meta]),
+      locate: () => ({ kind: 'jsonl', path: '/not-read' }),
+      readFrom: () => { throw new Error('log read failed') },
+    })
+    ctx.provide('sessionProjectionCache', {
+      cachedSnapshot: (m: { id: unknown }) => (m.id === meta.id
+        ? { asOfSeq: 0, values: { sessionListMetadata: { blank: false, lastPromptAt: 100 } } }
+        : undefined),
+      hasStaleRows: () => true,
+    } as never)
+    const remote = createSessionTestRemote(ctx, { defaultModelSelection: () => ({ provider: 'p', model: 'm' }), cwd: '/tmp' })
+    const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {})
+
+    const response = await remote.list(request({}))
+    expect(response.ok).toBe(true)
+    if (!response.ok) throw new Error('unreachable')
+    expect(response.value.items).toEqual([
+      expect.objectContaining({
+        sessionId: meta.id,
+        blank: false,
+        projections: { asOfSeq: 0, values: { sessionListMetadata: { blank: false, lastPromptAt: 100 } } },
+      }),
+    ])
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('stale-row re-fold for "stale-refold-fails" failed'))
+  })
+
   it('prefers a live row attached during the query without folding its seed', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)

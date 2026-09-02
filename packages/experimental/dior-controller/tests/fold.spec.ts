@@ -3,7 +3,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { TeamTaskId } from '@deepseek-ai/dsh-experimental-agent-team'
 import type { GraphSpec } from '@deepseek-ai/dsh-experimental-dior-contracts'
-import type { DiorControllerAttempt, DiorControllerNodeSnapshot, DiorControllerSnapshot } from '../src/types.ts'
+import type { DiorControllerAttempt, DiorControllerNodeSnapshot, DiorControllerProjection, DiorControllerSnapshot } from '../src/types.ts'
 import {
   applyDiorControllerEvent,
   applyDiorControllerProjection,
@@ -64,6 +64,24 @@ function event(seq: number, run: DiorControllerSnapshot, root = run.rootSessionI
   return { seq, type: 'dior/control', data: { version: 1, run: { ...run, rootSessionId: root } } } as unknown as SessionEvent
 }
 
+const MAX_TEXT_LENGTH = 256
+
+/** Empty projection scoped to one root, with `run` overridable per test. */
+function emptyProjection(rootSessionId: SessionId, run: DiorControllerSnapshot | null = null): DiorControllerProjection {
+  return { rootSessionId, run, objective: null, pullRequestUrl: null, commit: null }
+}
+
+function runEvent(seq: number, rootSessionId: SessionId, objective: string): SessionEvent {
+  return { seq, type: 'dior/run', data: { version: 1, run: { rootSessionId, objective } } } as unknown as SessionEvent
+}
+
+function gitOutcomeEvent(
+  seq: number,
+  update: { readonly ok?: boolean; readonly commit?: string; readonly url?: string },
+): SessionEvent {
+  return { seq, type: 'dior/git', data: { phase: 'outcome', ok: true, ...update } } as unknown as SessionEvent
+}
+
 function next(run: DiorControllerSnapshot, update: Partial<DiorControllerNodeSnapshot>, nodeId = 'plan'): DiorControllerSnapshot {
   return { ...run, revision: run.revision + 1, nodes: run.nodes.map(item => item.id === nodeId ? { ...item, ...update } : item) }
 }
@@ -96,9 +114,13 @@ describe('Dior controller fold', () => {
     applyDiorControllerEvent(state, event(0, first))
     applyDiorControllerEvent(state, event(1, second, SessionId('other-root')))
     expect(state.run).toEqual(first)
-    const projection = applyDiorControllerProjection({ rootSessionId: SessionId('root-1'), run: first }, event(1, second, SessionId('other-root')))
+    const projection = applyDiorControllerProjection(
+      emptyProjection(SessionId('root-1'), first),
+      event(1, second, SessionId('other-root')),
+      MAX_TEXT_LENGTH,
+    )
     expect(projection.run).toEqual(first)
-    const progressed = applyDiorControllerProjection(projection, event(1, second))
+    const progressed = applyDiorControllerProjection(projection, event(1, second), MAX_TEXT_LENGTH)
     expect(progressed.run).toEqual(second)
   })
 
@@ -209,13 +231,13 @@ describe('Dior controller fold', () => {
   it('keeps a projection unchanged when a malformed progression arrives', () => {
     const run = base()
     const invalid = { ...run, revision: 2, nodes: run.nodes.map((node, index) => index === 0 ? { ...node, taskId: TeamTaskId('foreign-task') } : node) }
-    const projection = applyDiorControllerProjection({ rootSessionId: run.rootSessionId, run }, event(1, invalid))
+    const projection = applyDiorControllerProjection(emptyProjection(run.rootSessionId, run), event(1, invalid), MAX_TEXT_LENGTH)
     expect(projection.run).toEqual(run)
   })
 
   it('initializes a projection from a null run on the first controller event', () => {
     const run = base()
-    const projection = applyDiorControllerProjection({ rootSessionId: run.rootSessionId, run: null }, event(0, run))
+    const projection = applyDiorControllerProjection(emptyProjection(run.rootSessionId), event(0, run), MAX_TEXT_LENGTH)
     expect(projection.run).toEqual(run)
   })
 
@@ -224,8 +246,99 @@ describe('Dior controller fold', () => {
     applyDiorControllerEvent(state, { seq: 0, type: 'other/event', data: {} } as unknown as SessionEvent)
     expect(state.run).toBeUndefined()
     expect(foldDiorController(SessionId('root-1'), [])).toBeUndefined()
-    const projection = applyDiorControllerProjection({ rootSessionId: SessionId('root-1'), run: null }, { seq: 0, type: 'other/event', data: {} } as unknown as SessionEvent)
+    const projection = applyDiorControllerProjection(
+      emptyProjection(SessionId('root-1')),
+      { seq: 0, type: 'other/event', data: {} } as unknown as SessionEvent,
+      MAX_TEXT_LENGTH,
+    )
     expect(projection.run).toBeNull()
+  })
+
+  it('folds a root\'s objective from its dior/run event, latest wins, and ignores a foreign root', () => {
+    const root = SessionId('root-1')
+    const started = applyDiorControllerProjection(emptyProjection(root), runEvent(0, root, 'first objective'), MAX_TEXT_LENGTH)
+    expect(started.objective).toBe('first objective')
+    const revised = applyDiorControllerProjection(started, runEvent(1, root, 'revised objective'), MAX_TEXT_LENGTH)
+    expect(revised.objective).toBe('revised objective')
+    const foreign = applyDiorControllerProjection(revised, runEvent(2, SessionId('other-root'), 'foreign objective'), MAX_TEXT_LENGTH)
+    expect(foreign.objective).toBe('revised objective')
+    const bounded = applyDiorControllerProjection(emptyProjection(root), runEvent(0, root, 'x'.repeat(300)), 10)
+    expect(bounded.objective).toBe('x'.repeat(10))
+  })
+
+  it('folds the pull-request URL and commit from a dior/git outcome, ignoring intent-phase and failed records', () => {
+    const root = SessionId('root-1')
+    const afterIntent = applyDiorControllerProjection(
+      emptyProjection(root),
+      { seq: 0, type: 'dior/git', data: { phase: 'intent', ok: false, commit: 'deadbeef' } } as unknown as SessionEvent,
+      MAX_TEXT_LENGTH,
+    )
+    expect(afterIntent.commit).toBeNull()
+    const afterFailedOutcome = applyDiorControllerProjection(
+      afterIntent,
+      gitOutcomeEvent(1, { ok: false, commit: 'deadbeef' }),
+      MAX_TEXT_LENGTH,
+    )
+    expect(afterFailedOutcome.commit).toBeNull()
+    const withCommit = applyDiorControllerProjection(afterFailedOutcome, gitOutcomeEvent(2, { commit: 'cafef00d' }), MAX_TEXT_LENGTH)
+    expect(withCommit.commit).toBe('cafef00d')
+    expect(withCommit.pullRequestUrl).toBeNull()
+    const withPr = applyDiorControllerProjection(withCommit, gitOutcomeEvent(3, { url: 'https://example.invalid/pr/1' }), MAX_TEXT_LENGTH)
+    expect(withPr.pullRequestUrl).toBe('https://example.invalid/pr/1')
+    // A later push-only outcome (no commit field on this record) does not erase the retained commit.
+    const afterPush = applyDiorControllerProjection(withPr, gitOutcomeEvent(4, { url: undefined as never }), MAX_TEXT_LENGTH)
+    expect(afterPush.commit).toBe('cafef00d')
+    expect(afterPush.pullRequestUrl).toBe('https://example.invalid/pr/1')
+    // A non-https URL is rejected and the prior value is retained.
+    const insecure = applyDiorControllerProjection(withPr, gitOutcomeEvent(5, { url: 'javascript:alert(1)' }), MAX_TEXT_LENGTH)
+    expect(insecure.pullRequestUrl).toBe('https://example.invalid/pr/1')
+  })
+
+  it('leaves a foreign-package event with unrelated data untouched by the run/git readers', () => {
+    const root = SessionId('root-1')
+    const projection = applyDiorControllerProjection(
+      emptyProjection(root),
+      { seq: 0, type: 'other/event', data: { run: { rootSessionId: root, objective: 'not a dior/run event' } } } as unknown as SessionEvent,
+      MAX_TEXT_LENGTH,
+    )
+    expect(projection.objective).toBeNull()
+  })
+
+  it('never throws on a malformed dior/run or dior/git event.data, leaving the projection unchanged (review Item A)', () => {
+    const root = SessionId('root-1')
+    const malformedRunData = [
+      null,
+      'x',
+      42,
+      [],
+      { run: null },
+      { run: 'x' },
+      { run: { rootSessionId: root, objective: 42 } },
+      { run: { rootSessionId: root, objective: null } },
+      { run: { rootSessionId: 'other-root' } },
+    ]
+    for (const data of malformedRunData) {
+      const before = emptyProjection(root)
+      const malformed = { seq: 0, type: 'dior/run', data } as unknown as SessionEvent
+      expect(() => applyDiorControllerProjection(before, malformed, MAX_TEXT_LENGTH)).not.toThrow()
+      expect(applyDiorControllerProjection(before, malformed, MAX_TEXT_LENGTH)).toEqual(before)
+    }
+    const malformedGitData = [
+      null,
+      'x',
+      42,
+      [],
+      { phase: 'outcome', ok: true, commit: 42 },
+      { phase: 'outcome', ok: true, url: 42 },
+      { phase: null, ok: true, commit: 'cafef00d' },
+      { phase: 'outcome', ok: 'yes', commit: 'cafef00d' },
+    ]
+    for (const data of malformedGitData) {
+      const before = emptyProjection(root)
+      const malformed = { seq: 0, type: 'dior/git', data } as unknown as SessionEvent
+      expect(() => applyDiorControllerProjection(before, malformed, MAX_TEXT_LENGTH)).not.toThrow()
+      expect(applyDiorControllerProjection(before, malformed, MAX_TEXT_LENGTH)).toEqual(before)
+    }
   })
 
   it('requires the controller stream to begin at revision one', () => {
@@ -376,8 +489,9 @@ describe('Dior controller fold', () => {
   it('keeps a projection unchanged when its own run is already null and the event is foreign', () => {
     const run = base()
     const projection = applyDiorControllerProjection(
-      { rootSessionId: SessionId('root-1'), run: null },
+      emptyProjection(SessionId('root-1')),
       event(0, run, SessionId('other-root')),
+      MAX_TEXT_LENGTH,
     )
     expect(projection.run).toBeNull()
   })

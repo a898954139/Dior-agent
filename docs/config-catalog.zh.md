@@ -3758,6 +3758,7 @@ export interface Config {
 - `@deepseek-ai/dsh-deepseek-llm-api-extensions`（[`packages/llm/deepseek-llm-api-extensions/src/index.ts`](../packages/llm/deepseek-llm-api-extensions/src/index.ts)）
 - `@deepseek-ai/dsh-experimental-client-ui-agent-team`（[`packages/experimental/client-ui-agent-team/src/index.ts`](../packages/experimental/client-ui-agent-team/src/index.ts)）
 - `@deepseek-ai/dsh-experimental-client-ui-dior-agent`（[`packages/experimental/client-ui-dior-agent/src/index.ts`](../packages/experimental/client-ui-dior-agent/src/index.ts)）
+- `@deepseek-ai/dsh-experimental-client-ui-dior-tasks`（[`packages/experimental/client-ui-dior-tasks/src/index.ts`](../packages/experimental/client-ui-dior-tasks/src/index.ts)）
 - `@deepseek-ai/dsh-experimental-dior-workflow-catalog`（[`packages/experimental/dior-workflow-catalog/src/index.ts`](../packages/experimental/dior-workflow-catalog/src/index.ts)）
 - `@deepseek-ai/dsh-fs-e2b` — 需要 `e2b`（[`packages/e2b/fs-e2b/src/index.ts`](../packages/e2b/fs-e2b/src/index.ts)）
 - `@deepseek-ai/dsh-fs-observation-policy`（[`packages/fs/fs-observation-policy/src/index.ts`](../packages/fs/fs-observation-policy/src/index.ts)）

@@ -170,9 +170,17 @@ export class ApiSessionList {
     const projections = cached?.values.sessionListMetadata?.blank === false
       ? cached
       : await this.probeSmallCold(header, signal) ?? cached
+    // A `viewCheckpoint` version mismatch drops rows silently, not absently —
+    // a stale row means the session HAS a value the cheap view above could not
+    // serve, distinct from a key the session genuinely never produced. Never
+    // serve that gap as "no run here": re-fold the complete log once (the
+    // write-back inside `coldSnapshot` makes every later cold read cheap
+    // again) rather than let a version bump make old sessions vanish.
+    const refreshed = this.hasStaleRows(header) ? await this.refoldStaleCold(header, signal) : undefined
+    const resolved = refreshed ?? projections
     const raced = this.ctx.sessions.get(header.id)
     if (raced !== undefined) return this.summaryFor(raced)
-    const metadata = projections?.values.sessionListMetadata
+    const metadata = resolved?.values.sessionListMetadata
     return {
       sessionId: header.id,
       updatedAt: updatedAt(header, metadata),
@@ -180,7 +188,60 @@ export class ApiSessionList {
       // A large or inaccessible cache miss remains unknown and visible.
       blank: metadata?.blank ?? false,
       ...listFields(header),
-      ...(projections === undefined ? {} : { projections }),
+      ...(resolved === undefined ? {} : { projections: resolved }),
+    }
+  }
+
+  /**
+   * Whether the cache's persisted row for this session is version-stale
+   * (fail-soft: a `sessionProjectionCache` that does not implement this check
+   * — an older or minimal test double — is treated as "no stale row", the
+   * same as a genuinely current one).
+   * @param header - the stored session header (identity witness).
+   */
+  private hasStaleRows(header: SessionHeader): boolean {
+    try {
+      return this.ctx.get('sessionProjectionCache')?.hasStaleRows(header) === true
+    } catch {
+      // Swallows a missing/throwing hasStaleRows (an older cache build or a
+      // minimal test double lacking the method) — no stale-row re-fold is a
+      // safe degrade, since it only returns to the cheap cached/probed view
+      // `summarizeCold` already falls back to on this same signal.
+      return false
+    }
+  }
+
+  /**
+   * Re-fold one cold session's complete persisted log when its cache row is
+   * stale (see {@link summarizeCold}), unbounded by {@link coldBlankProbeMaxBytes}
+   * — this path fires only for the specific sessions a `stateVersion` bump
+   * left behind, and each one self-heals (the write-back inside
+   * `coldSnapshot` refreshes the row), so it is a one-time cost per session
+   * rather than a standing per-list expense.
+   * @param header - the stored session header (identity witness).
+   * @param signal - optional cancellation for the persistence read.
+   * @returns the refreshed projection hints, or `undefined` on any failure
+   *   (logged; the caller falls back to the possibly-incomplete cached view
+   *   rather than fail the whole list).
+   */
+  private async refoldStaleCold(
+    header: SessionHeader,
+    signal: AbortSignal | undefined,
+  ): Promise<SessionProjectionHints | undefined> {
+    const persistence = this.ctx.get('sessionPersistence')
+    const cache = this.ctx.get('sessionProjectionCache')
+    if (persistence === undefined || cache === undefined) return undefined
+    try {
+      const { meta, events } = await persistence.readFrom(header.id, 0, signal)
+      signal?.throwIfAborted()
+      const block = cache.coldSnapshot(meta, events)
+      return { asOfSeq: block.asOfSeq, values: block.values as SessionProjectionValues }
+    } catch (error: unknown) {
+      signal?.throwIfAborted()
+      this.ctx.logger.warn(
+        `api-session.list: stale-row re-fold for "${header.id}" failed; serving the cached view instead: ${String(error)}`,
+      )
+      return undefined
     }
   }
 

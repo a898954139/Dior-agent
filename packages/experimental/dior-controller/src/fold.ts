@@ -494,19 +494,134 @@ export function foldDiorController(rootSessionId: SessionId, events: readonly Se
   return state.run === undefined ? undefined : structuredClone(state.run)
 }
 
+/** Narrow an untrusted value to a plain, non-array object before any property read. */
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 /**
- * Apply one controller event to a browser-safe projection.
+ * Bound and trim one structurally-read text field, or leave the prior
+ * projection value untouched when the field is absent (latest-wins on
+ * presence, not overwritten by every unrelated event on the same root).
+ * @param value - untrusted field pulled from a foreign package's event data.
+ * @param previous - the projection's current value for this field.
+ * @param maxLength - the controller's own `maxSummaryLength` bound.
+ * @returns the bounded new value, or `previous` when the field was absent.
+ */
+function boundedOrPrevious(value: unknown, previous: string | null, maxLength: number): string | null {
+  if (typeof value !== 'string' || value.length === 0) return previous
+  return value.slice(0, maxLength)
+}
+
+/**
+ * Read the root's own objective from a `dior/run` event, structurally: the
+ * dior-agent package that owns this event is not a dependency of this one
+ * (same rule `readGitFact` below follows for the git gateway). Every read
+ * validates its own container before the next property access, so no shape
+ * of `event.data` — `null`, a primitive, an array, a record missing `run` —
+ * can throw; an untrusted or malformed value simply fails to match and
+ * `previous` carries forward.
+ * @param event - arbitrary persisted Session event.
+ * @param rootSessionId - projection's root; a foreign root is ignored.
+ * @param previous - the projection's current objective.
+ * @param maxLength - the controller's own `maxSummaryLength` bound.
+ * @returns the bounded objective, or `previous` when the event does not apply.
+ */
+function readObjective(
+  event: SessionEvent,
+  rootSessionId: SessionId,
+  previous: string | null,
+  maxLength: number,
+): string | null {
+  // Read structurally: dior-agent (the package that owns `dior/run`) is not a
+  // dependency of this one, so its event type is invisible to SessionEventMap
+  // here, exactly like `dior/git` below.
+  const foreign = event as unknown as { type: unknown; data: unknown }
+  if (foreign.type !== 'dior/run' || !isPlainRecord(foreign.data)) return previous
+  const run = foreign.data['run']
+  if (!isPlainRecord(run) || run['rootSessionId'] !== rootSessionId) return previous
+  return boundedOrPrevious(run['objective'], previous, maxLength)
+}
+
+/** Structurally-read `dior/git` outcome fact folded into the projection. */
+interface GitFact {
+  readonly pullRequestUrl: string | null
+  readonly commit: string | null
+}
+
+/**
+ * Read one `dior/git` event's outcome facts, structurally (mirrors `view()`'s
+ * `gitEvidence()` join rules: only an `outcome` record that reports `ok`
+ * counts, and a pull-request URL is revalidated for an `https://` scheme
+ * before the client ever renders it as a link `href`). Every read validates
+ * its own container first, the same defensive shape {@link readObjective}
+ * uses, so a malformed `event.data` cannot throw.
+ * @param event - arbitrary persisted Session event.
+ * @param previous - the projection's current git facts.
+ * @param maxLength - the controller's own `maxSummaryLength` bound.
+ * @returns the bounded git facts, or `previous` when the event does not apply.
+ */
+function readGitFact(event: SessionEvent, previous: GitFact, maxLength: number): GitFact {
+  // Read structurally: the git gateway is not a dependency of this package
+  // (same rule `readObjective` above follows for dior-agent).
+  const foreign = event as unknown as { type: unknown; data: unknown }
+  if (foreign.type !== 'dior/git' || !isPlainRecord(foreign.data)) return previous
+  const data = foreign.data
+  if (data['phase'] !== 'outcome' || data['ok'] !== true) return previous
+  const commit = boundedOrPrevious(data['commit'], previous.commit, maxLength)
+  const url = typeof data['url'] === 'string' && data['url'].startsWith('https://')
+    ? boundedOrPrevious(data['url'], previous.pullRequestUrl, maxLength)
+    : previous.pullRequestUrl
+  return { commit, pullRequestUrl: url }
+}
+
+/**
+ * Apply one controller, run, or git event to a browser-safe projection.
+ * `dior/control` progresses the controller snapshot under its own strict
+ * replay rules; `dior/run` and `dior/git` are read structurally (see
+ * {@link readObjective} and {@link readGitFact}) and can never invalidate the
+ * projection — an unrelated or malformed foreign event leaves the affected
+ * field untouched rather than discarding the whole state.
  * @param state - prior browser projection.
  * @param event - arbitrary persisted Session event.
- * @returns updated projection, or original state for invalid or foreign events.
+ * @param maxTextLength - bound applied to `objective`, `pullRequestUrl`, and `commit`.
+ * @returns updated projection, or original state for invalid or foreign `dior/control` events.
  */
-export function applyDiorControllerProjection(state: DiorControllerProjection, event: SessionEvent): DiorControllerProjection {
-  if (!isDiorControllerEvent(event)) return state
+export function applyDiorControllerProjection(
+  state: DiorControllerProjection,
+  event: SessionEvent,
+  maxTextLength: number,
+): DiorControllerProjection {
+  if (!isDiorControllerEvent(event)) {
+    // readObjective/readGitFact validate every container before each property
+    // read and cannot throw on a well-formed SessionEvent, but this still
+    // matches the sibling dior/control branch's own contract: any error here
+    // returns `previous` rather than surface — never let a malformed foreign
+    // event break projection restore for the whole session.
+    try {
+      const objective = readObjective(event, state.rootSessionId, state.objective, maxTextLength)
+      const git = readGitFact(event, { pullRequestUrl: state.pullRequestUrl, commit: state.commit }, maxTextLength)
+      if (objective === state.objective && git.pullRequestUrl === state.pullRequestUrl && git.commit === state.commit) return state
+      return { ...state, objective, pullRequestUrl: git.pullRequestUrl, commit: git.commit }
+    } catch {
+      /* v8 ignore next -- defensive: readObjective/readGitFact validate every
+       * container before each property read and cannot throw; kept so a future
+       * edit to either cannot silently drop this branch's own never-surface
+       * contract, matching the sibling dior/control branch's identical shape. */
+      return state
+    }
+  }
   try {
     const folded = emptyDiorControllerFoldState(state.rootSessionId)
     if (state.run !== null) folded.run = structuredClone(state.run)
     applyDiorControllerEvent(folded, event)
-    return { rootSessionId: state.rootSessionId, run: folded.run === undefined ? null : structuredClone(folded.run) }
+    return {
+      rootSessionId: state.rootSessionId,
+      run: folded.run === undefined ? null : structuredClone(folded.run),
+      objective: state.objective,
+      pullRequestUrl: state.pullRequestUrl,
+      commit: state.commit,
+    }
   } catch {
     return state
   }
