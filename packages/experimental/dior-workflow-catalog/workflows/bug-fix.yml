@@ -1,0 +1,32 @@
+summary: Reproduce a defect as a failing test, repair it, and prove the repair against the Host.
+nodes:
+  - id: diagnose
+    role: diagnose-defect
+    dependsOn: []
+  - id: reproduce
+    role: reproduce-defect
+    dependsOn:
+      - diagnose
+    mutating: true
+  - id: reproduction-review
+    role: review-reproduction
+    dependsOn:
+      - reproduce
+  - id: repair
+    role: repair-defect
+    dependsOn:
+      - reproduction-review
+    mutating: true
+  - id: repair-review
+    role: review-repair
+    dependsOn:
+      - repair
+  - id: security-review
+    role: security-review
+    dependsOn:
+      - repair-review
+    conditional: true
+  - id: host-verify
+    role: host-verify
+    dependsOn:
+      - repair-review

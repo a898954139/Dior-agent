@@ -132,7 +132,7 @@ describe('command-dior-agent real Loader composition', () => {
     expect(context.commands.list(receivingAgent)).toEqual([{
       name: 'create-task',
       description: 'Create a Dior-agent task',
-      input: { hint: '<objective> [--repository <path>] --target-branch <branch>' },
+      input: { hint: '<objective> [--repository <path>] --target-branch <branch> [--workflow <name>]' },
     }])
     const execution = await context.commands.execute(
       receivingAgent,

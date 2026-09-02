@@ -7,8 +7,7 @@
 
 import { parseGraphSpec } from '@deepseek-ai/dsh-experimental-dior-contracts'
 import type { GraphSpec, PhaseProfile } from '@deepseek-ai/dsh-experimental-dior-contracts/types'
-import { definitionFor } from './definitions.ts'
-import type { DiorWorkflowId } from './types.ts'
+import type { DiorWorkflowDefinition } from './types.ts'
 
 /**
  * Build the validated GraphSpec for one workflow definition.
@@ -18,18 +17,17 @@ import type { DiorWorkflowId } from './types.ts'
  * change the graph: nodes come from catalog data only. A substituted catalog
  * missing a role a node names is rejected by `parseGraphSpec`.
  *
- * @param id - the catalog workflow to materialize.
+ * @param definition - the catalog definition to materialize.
  * @param selectionReason - bounded text recording why this workflow was chosen.
  * @param profiles - optional profile catalog replacing the definition's own.
  * @returns the validated, detached GraphSpec.
  * @throws DiorContractError when the resulting spec fails any contract validator.
  */
 export function materializeWorkflow(
-  id: DiorWorkflowId,
+  definition: DiorWorkflowDefinition,
   selectionReason: string,
   profiles?: { readonly [profileId: string]: PhaseProfile },
 ): GraphSpec {
-  const definition = definitionFor(id)
   return parseGraphSpec({
     version: 1,
     workflowDefinitionId: definition.id,

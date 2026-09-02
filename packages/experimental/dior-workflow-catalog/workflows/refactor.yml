@@ -1,0 +1,32 @@
+summary: Pin existing behavior with tests, restructure the code, and prove the behavior did not move.
+nodes:
+  - id: survey
+    role: survey-code
+    dependsOn: []
+  - id: pin-behavior
+    role: pin-behavior
+    dependsOn:
+      - survey
+    mutating: true
+  - id: pin-review
+    role: review-behavior-pins
+    dependsOn:
+      - pin-behavior
+  - id: restructure
+    role: restructure-code
+    dependsOn:
+      - pin-review
+    mutating: true
+  - id: restructure-review
+    role: review-restructuring
+    dependsOn:
+      - restructure
+  - id: security-review
+    role: security-review
+    dependsOn:
+      - restructure-review
+    conditional: true
+  - id: host-verify
+    role: host-verify
+    dependsOn:
+      - restructure-review

@@ -15,6 +15,7 @@ kind: "package-reference"
 
 - [使用本包](#use-this-package)
 - [六个 definition](#the-six-definitions)
+- [基于文件的 workflow 与 role](#file-based-workflows-and-roles)
 - [选择 workflow](#selecting-a-workflow)
 - [组合 custom workflow](#composing-a-custom-workflow)
 - [源码地图](#source-map)
@@ -65,6 +66,44 @@ const spec = ctx.diorWorkflowCatalog.materialize(selection.id, selection.reason,
 
 -----
 
+<a id="file-based-workflows-and-roles"></a>
+## 基于文件的 workflow 与 role
+
+上面这六个 definition 并非 TypeScript 字面量：每一个都以 `workflows/<id>.yml` 的形式随本包发布，而每个 node 的 kind、profile、title 与 instructions 来自该 workflow 按名字引用的 `roles/<name>.md` 文件。这仿照了 OMC 的 `agents/*.md` role 文件加 workflow 配置，因此一个 Dior workflow 的编辑与撰写方式与之相同。
+
+一个 role 文件是带 YAML frontmatter 的 Markdown：
+
+```md
+---
+kind: plan              # one of the 8 DiorNodeKind values
+profile: reasoning      # reasoning | critique | implementation | host
+title: Plan the feature
+---
+The node's instructions, as Markdown body text.
+```
+
+一个 workflow 文件是 YAML，命名其 node，并为每个 node 指定提供其默认值的 role：
+
+```yaml
+summary: One-line summary shown as the definition's summary.
+nodes:
+  - id: plan
+    role: plan-feature
+    dependsOn: []
+  - id: build
+    role: build-feature
+    dependsOn: [plan]
+    mutating: true
+    profile: implementation   # optional: overrides the role's own profile
+    title: Build it now       # optional: overrides the role's own title
+```
+
+加载时，先读取 `$DSH_HOME/dior/workflows` 与 `$DSH_HOME/dior/roles`，再读取本包自带的 `workflows/`/`roles/` 目录——**按文件 stem 名 home 优先**，这与 `dsh-agent-presets` 的 shipped 优先顺序相反（原因见 [Agent Note](../../../.agents/notes/implemented/architecture/2026-09-03-dior-file-based-workflows-and-roles.zh.md)）。因此，一个名为 `bug-fix.yml` 的 home 文件会完全取代内置的 `bug-fix` definition；一个名字不同的 home 文件则会新增一个仅存在于 home 的 workflow。
+
+加载会 fail loud：无法读取的文件、无效的 YAML、未知或多余的 key、任何文件都未提供的 role 引用，或校验失败的完整 graph（未 review 的 mutation、有歧义的 rejection 路由）都会在 catalog 构造时抛出并指名该文件——绝不会被静默丢弃。仅存在于 home 的 workflow 无法通过 `/create-task` 的 objective selector 到达（AC-003 只覆盖六个内置 workflow）；请改用 `--workflow <name>` 启动它。
+
+-----
+
 <a id="selecting-a-workflow"></a>
 ## 选择 workflow
 
@@ -96,16 +135,20 @@ const spec = ctx.diorWorkflowCatalog.materialize(selection.id, selection.reason,
 | 文件 | 角色 |
 |---|---|
 | [`src/types.ts`](src/types.ts) | Definition、selection 与 composition 类型；不含运行时代码 |
-| [`src/definitions.ts`](src/definitions.ts) | 以纯数据形式给出的六个 definition，以及共享的 profile 角色名 |
+| [`src/definitions.ts`](src/definitions.ts) | 六个内置身份、共享的 profile 角色名，以及占位 profile |
+| [`src/files.ts`](src/files.ts) | 加载 `workflows/*.yml` + `roles/*.md`，home 优先，fail loud |
+| [`workflows/*.yml`](workflows/) | 六个随包发布的 workflow 文件 |
+| [`roles/*.md`](roles/) | workflow 文件引用的 33 个随包发布的 role 文件 |
 | [`src/selector.ts`](src/selector.ts) | 确定性 objective 分类及其记录的理由 |
 | [`src/materialize.ts`](src/materialize.ts) | 从 definition 加 selection reason 到已校验的 GraphSpec |
 | [`src/composer.ts`](src/composer.ts) | 有界的 `custom` 组合及其拒绝规则 |
 | [`src/index.ts`](src/index.ts) | `ctx.diorWorkflowCatalog` seam 及其 local provider |
 | [`src/invariant.ts`](src/invariant.ts) | Package invariant companion |
+| [`tests/files.spec.ts`](tests/files.spec.ts) | 仅 shipped 的加载、home 覆盖、仅 home 的 workflow，以及每种畸形文件的拒绝 |
 | [`tests/definitions.spec.ts`](tests/definitions.spec.ts) | 逐 definition 的接受、review 与 security policy、确定性 |
 | [`tests/selector.spec.ts`](tests/selector.spec.ts) | 逐 workflow 的选择、优先级顺序、歧义与边界 |
 | [`tests/composer.spec.ts`](tests/composer.spec.ts) | 组合的接受与每条强制 node 的拒绝路径 |
-| [`tests/catalog-service.spec.ts`](tests/catalog-service.spec.ts) | 真实 Loader composition、service 应答与 disposal |
+| [`tests/catalog-service.spec.ts`](tests/catalog-service.spec.ts) | 真实 Loader composition、`$DSH_HOME` 覆盖、service 应答与 disposal |
 | [`tests/invariant.spec.ts`](tests/invariant.spec.ts) | Invariant companion 注册 |
 
 -----
@@ -134,9 +177,11 @@ Definition 文本是固定的源数据，在同一 workflow 的每次 run 中都
 - **实验性且私有** —— 本包排除在正式发布之外，不提供稳定性承诺。
 - **选择基于关键词而非语义** —— 措辞未使用任何规则词汇的 objective 会回退而不是被理解。该回退是显式且可见的，这正是设计中的失败方式，但更丰富的分类器能更常做出正确选择。
 - **只有英文关键词** —— selector 的规则是英文单词，因此非英文 objective 会走到回退。记录的理由仍会明白地说明这一点。
-- **Definition 是源码而非配置** —— 部署通过 profile catalog 改变 provider 与 model，绝不改变 graph 形状。新的形状是新的 definition，属于代码变更。
-- **`revision` 已记录但尚未强制** —— 该 field 的存在是为了让持久化的 run 能指明它 materialize 自哪个 definition 版本；目前还没有 consumer 在重新部署之间比较它。
-- **composer 只接受一种贡献形状** —— 调用方提供工作 node，并在末尾收到追加的强制链。需要把 verification 穿插在 graph 中段的组合无法表达，应改为新的 definition。
+- **部署通过 profile catalog 改变 provider 与 model，绝不改变 graph 形状** —— 新的 graph 形状意味着新的 workflow 文件。
+- **每个文件加载的 definition 的 `revision` 固定为 1** —— 文件本身不携带任何 revision；目前还没有 consumer 在重新部署之间比较 definition 版本。
+- **composer 只接受一种贡献形状** —— 调用方提供工作 node，并在末尾收到追加的强制链。需要把 verification 穿插在 graph 中段的组合无法表达，应改为新的 workflow 文件。
+- **仅存在于 home 的 workflow 需要 `--workflow <name>`** —— objective selector 永远只会返回六个内置 workflow 之一；selector 无法命名的 workflow 无法仅凭 objective 到达。
+- **没有浏览 workflow 或 role 的 UI** —— Web client 已经把 `workflowDefinitionId` 渲染为开放字符串，但目前还没有任何东西能列出一次部署所撰写的文件。
 
 <a id="dev-note"></a>
 ### 开发备注

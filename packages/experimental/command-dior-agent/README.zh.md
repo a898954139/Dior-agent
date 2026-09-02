@@ -49,9 +49,11 @@ kind: "package-reference"
 
 ### 命令行为
 
-在支持命令的 UI 中输入 `/create-task <objective> [--repository <path>] --target-branch <branch>`。`--target-branch` 是必需的——Dior-agent 从不默认为 `main` 或 `master`。`--repository` 是可选的；省略时，repository 默认取调用 agent 当前 session workspace（`agent.session.header.cwd`），这一步在 command 边界显式读取，而不是在 orchestration service 内部默认。识别出的 flag 之外的全部内容会重新拼接为 objective，并移除两侧空白。`command/run` 刻意省略原始输入，避免未验证的 objective 或粘贴的 secret 被重复持久化；验证后的 Dior domain event 才是权威来源。
+在支持命令的 UI 中输入 `/create-task <objective> [--repository <path>] --target-branch <branch> [--workflow <name>]`。`--target-branch` 是必需的——Dior-agent 从不默认为 `main` 或 `master`。`--repository` 是可选的；省略时，repository 默认取调用 agent 当前 session workspace（`agent.session.header.cwd`），这一步在 command 边界显式读取，而不是在 orchestration service 内部默认。识别出的 flag 之外的全部内容会重新拼接为 objective，并移除两侧空白。`command/run` 刻意省略原始输入，避免未验证的 objective 或粘贴的 secret 被重复持久化；验证后的 Dior domain event 才是权威来源。
 
 该 command 会根据 objective 确定性地选择 catalog workflow（`ctx.diorWorkflowCatalog.select`）、materialize 其 GraphSpec（`ctx.diorWorkflowCatalog.materialize`），并立即启动 run——selection 与 provisioning 之间没有 approval prompt。成功结果会写出 `Dior-agent`，并包含稳定的 run id、所选 workflow id、记录下来的 selection reason、node 数量与 run status。
+
+`--workflow <name>` 会显式选择一个 catalog workflow，完全跳过 objective selector；记录下来的 selection reason 会写明该 workflow 是 `chosen explicitly by --workflow`。这是启动仅存在于 home 的 workflow 的唯一方式——即在 `$DSH_HOME/dior/workflows` 下撰写、objective selector 无法命名的 workflow，因为它永远只会返回 catalog 六个内置 workflow 之一。当 `--workflow` 的值不是 catalog 认识的名字时，请求会被拒绝，并返回列出已知 workflow 的有界错误，既不会调用 catalog 的 `materialize`，也不会调用 orchestration service。
 
 空 objective、缺失 `--target-branch`、无法识别的 flag 缺少其值、重复的 flag、超长的 flag 值，或无法解析的 repository，都会在调用 catalog 或 orchestration service 之前返回有界的 usage 或校验错误。Dior business rejection 会根据 error code 返回有界且稳定的错误；raw message、路径、credential 与 control character 都不会复制到 command result。已经取消的命令会在 `command/run` 之前被拒绝，因此不会创建 command、Goal、Team 或 Dior 状态。调用方取消会通过 request signal 传达到 provisioning。HMR disposal 期间会停止新 admission，让 active handler 收到 lifecycle cancellation，并在其结算后才 unregister command。命令是直接 UI 工作：不会产生 model `turn`、`step` 或 `request` 事件。
 
@@ -75,7 +77,7 @@ kind: "package-reference"
 
 ### 运行流程
 
-注册表会在调用 handler 前记录不含原始 args 的 `command/run`。handler 将原始输入拆分为 objective 与 `--repository`/`--target-branch` flag 值，在调用任何服务之前拒绝无法识别的 flag、缺少值的 flag、重复的 flag、超长的 flag 值或缺失的 `--target-branch`。它从显式 flag 或调用 agent 的 session `cwd` 解析 repository，检查 handler 前取消，然后调用 `ctx.diorWorkflowCatalog.select(objective)` 得到确定性的 workflow 选择、`ctx.diorWorkflowCatalog.materialize(id, reason, profiles)` 得到已校验的 GraphSpec，以及 `ctx.diorOrchestration.start(agent, { objective, graphSpec, repository, targetBranch, signal })`。Dior 服务拥有 Goal 与逐 node 的 Team task commit，随后写入 `dior/run` snapshot；materialization 与 provisioning 之间没有 approval 步骤。服务 promise 返回后，handler 会输出包含 run id、所选 workflow id、selection reason、node 数量与 status 的精简成功结果；注册表随后记录 `command/done`。预期的 `DiorError` 会根据 code 转为有界 command error，意外失败则继续交给 command runtime 作为 implementation failure。disposal 期间会停止 admission，并在 unregister 前等待 active handler 结算。
+注册表会在调用 handler 前记录不含原始 args 的 `command/run`。handler 将原始输入拆分为 objective 与 `--repository`/`--target-branch`/`--workflow` flag 值，在调用任何服务之前拒绝无法识别的 flag、缺少值的 flag、重复的 flag、超长的 flag 值或缺失的 `--target-branch`。它从显式 flag 或调用 agent 的 session `cwd` 解析 repository，检查 handler 前取消，然后要么调用 `ctx.diorWorkflowCatalog.select(objective)` 得到确定性的 workflow 选择，要么——当 `--workflow` 命名了一个 `ctx.diorWorkflowCatalog.list()` 报告的 workflow 时——直接以显式理由构造该 selection，若该名字未知则在调用任何服务之前拒绝。随后调用 `ctx.diorWorkflowCatalog.materialize(id, reason, profiles)` 得到已校验的 GraphSpec，以及 `ctx.diorOrchestration.start(agent, { objective, graphSpec, repository, targetBranch, signal })`。Dior 服务拥有 Goal 与逐 node 的 Team task commit，随后写入 `dior/run` snapshot；materialization 与 provisioning 之间没有 approval 步骤。服务 promise 返回后，handler 会输出包含 run id、所选 workflow id、selection reason、node 数量与 status 的精简成功结果；注册表随后记录 `command/done`。预期的 `DiorError` 会根据 code 转为有界 command error，意外失败则继续交给 command runtime 作为 implementation failure。disposal 期间会停止 admission，并在 unregister 前等待 active handler 结算。
 
 </details>
 
@@ -127,7 +129,7 @@ kind: "package-reference"
 <a id="known-limitations-and-deferred-work"></a>
 
 - **单一固定命令**——本包只注册 `/create-task`；别名、子命令和面向模型的 tool call 都刻意缺失。
-- **不支持 custom composition**——命令只能从 catalog 六个命名 workflow 中选择；不暴露 catalog 的有界 custom composer。
+- **不支持 custom composition**——`--workflow` 可以选择 catalog 列出的任意 workflow（内置或仅存在于 home），但不暴露 catalog 的有界 custom composer。
 - **只负责 provisioning**——consumer 启动 Dior provisioning，但不执行、监视、重试或取消单个 node。
 - **由验证后的目标负责持久化**——`command/run` 省略原始输入；Dior domain 在验证后拥有 normalized objective，并写入权威 run event。
 - **依赖服务组合**——Goals、Agent Teams、Session persistence、Dior orchestration service 与 workflow catalog 必须另行组合；本包没有 fallback。

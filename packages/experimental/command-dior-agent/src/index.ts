@@ -5,13 +5,13 @@ import z from '@deepseek-ai/schemastery'
 import type { CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands'
 import { DiorError } from '@deepseek-ai/dsh-experimental-dior-agent'
 import type { DiorStartRequest } from '@deepseek-ai/dsh-experimental-dior-agent'
-import type {} from '@deepseek-ai/dsh-experimental-dior-workflow-catalog'
+import { DiorWorkflowId } from '@deepseek-ai/dsh-experimental-dior-workflow-catalog'
 import type { PhaseProfile } from '@deepseek-ai/dsh-experimental-dior-contracts/types'
 
 export const name = 'command-dior-agent'
 export const inject = ['commands', 'diorOrchestration', 'diorWorkflowCatalog']
 
-const USAGE = 'Usage: /create-task <objective> [--repository <path>] --target-branch <branch>'
+const USAGE = 'Usage: /create-task <objective> [--repository <path>] --target-branch <branch> [--workflow <name>]'
 const MAX_FLAG_VALUE_LENGTH = 1_024
 const PROFILE_FIELDS = ['provider', 'model', 'reasoningEffort'] as const
 const CONFIG_FIELDS = ['profiles'] as const
@@ -74,12 +74,14 @@ interface ParsedInvocation {
   readonly objective: string
   readonly repository: string | undefined
   readonly targetBranch: string
+  readonly workflow: string | undefined
 }
 
-/** Recognized `/create-task` flags; `--target-branch` is mandatory, `--repository` is optional. */
-const FLAGS = new Map<string, 'repository' | 'targetBranch'>([
+/** Recognized `/create-task` flags; `--target-branch` is mandatory, the rest are optional. */
+const FLAGS = new Map<string, 'repository' | 'targetBranch' | 'workflow'>([
   ['--repository', 'repository'],
   ['--target-branch', 'targetBranch'],
+  ['--workflow', 'workflow'],
 ])
 
 /**
@@ -93,7 +95,7 @@ const FLAGS = new Map<string, 'repository' | 'targetBranch'>([
 function parseInvocationLine(rawInput: string): ParsedInvocation | string {
   const tokens = rawInput.split(/\s+/u).filter(token => token.length > 0)
   const objectiveWords: string[] = []
-  const values = new Map<'repository' | 'targetBranch', string>()
+  const values = new Map<'repository' | 'targetBranch' | 'workflow', string>()
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index] as string
     const flag = FLAGS.get(token)
@@ -114,7 +116,7 @@ function parseInvocationLine(rawInput: string): ParsedInvocation | string {
   if (targetBranch === undefined) {
     return '/create-task requires --target-branch <branch>: Dior-agent never defaults to main or master.'
   }
-  return { objective, repository: values.get('repository'), targetBranch }
+  return { objective, repository: values.get('repository'), targetBranch, workflow: values.get('workflow') }
 }
 
 /**
@@ -147,8 +149,21 @@ async function executeCreateTask(
   if (signal.aborted) {
     return { kind: 'error', text: 'Dior-agent task creation cancelled.' }
   }
+  if (parsed.workflow !== undefined && !ctx.diorWorkflowCatalog.list().includes(DiorWorkflowId(parsed.workflow))) {
+    return {
+      kind: 'error',
+      text: `/create-task does not know workflow "${parsed.workflow}". `
+        + `Known workflows: ${ctx.diorWorkflowCatalog.list().join(', ')}.`,
+    }
+  }
   try {
-    const selection = ctx.diorWorkflowCatalog.select(parsed.objective)
+    const selection = parsed.workflow === undefined
+      ? ctx.diorWorkflowCatalog.select(parsed.objective)
+      : {
+        id: DiorWorkflowId(parsed.workflow),
+        reason: `selected ${parsed.workflow}: chosen explicitly by --workflow`,
+        ambiguous: false,
+      }
     const graphSpec = ctx.diorWorkflowCatalog.materialize(
       selection.id,
       selection.reason,
@@ -207,7 +222,7 @@ export function apply(ctx: Context, config: Config): void {
     const unregister = ctx.commands.register({
       name: 'create-task',
       description: 'Create a Dior-agent task',
-      input: { hint: '<objective> [--repository <path>] --target-branch <branch>' },
+      input: { hint: '<objective> [--repository <path>] --target-branch <branch> [--workflow <name>]' },
       recordInput: false,
       handler,
     })

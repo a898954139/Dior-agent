@@ -15,6 +15,7 @@ This private experimental package owns the shapes a Dior-agent run can take. It 
 
 - [Use this package](#use-this-package)
 - [The six definitions](#the-six-definitions)
+- [File-based workflows and roles](#file-based-workflows-and-roles)
 - [Selecting a workflow](#selecting-a-workflow)
 - [Composing a custom workflow](#composing-a-custom-workflow)
 - [Source map](#source-map)
@@ -65,6 +66,44 @@ Two graph rules shape these definitions rather than merely validating them. A co
 
 -----
 
+<a id="file-based-workflows-and-roles"></a>
+## File-based workflows and roles
+
+The six definitions above are not TypeScript literals: each ships as `workflows/<id>.yml` inside this package, and each node's kind, profile, title, and instructions come from a `roles/<name>.md` file the workflow references by name. This mirrors OMC's `agents/*.md` role files plus workflow config, so a Dior workflow is edited and authored the same way.
+
+A role file is Markdown with YAML frontmatter:
+
+```md
+---
+kind: plan              # one of the 8 DiorNodeKind values
+profile: reasoning      # reasoning | critique | implementation | host
+title: Plan the feature
+---
+The node's instructions, as Markdown body text.
+```
+
+A workflow file is YAML naming its nodes and, per node, the role that supplies its defaults:
+
+```yaml
+summary: One-line summary shown as the definition's summary.
+nodes:
+  - id: plan
+    role: plan-feature
+    dependsOn: []
+  - id: build
+    role: build-feature
+    dependsOn: [plan]
+    mutating: true
+    profile: implementation   # optional: overrides the role's own profile
+    title: Build it now       # optional: overrides the role's own title
+```
+
+At load, `$DSH_HOME/dior/workflows` and `$DSH_HOME/dior/roles` are read first, then this package's own shipped `workflows/`/`roles/` directories — **home-first-wins by file stem**, the reverse of `dsh-agent-presets`' shipped-first order (see the [Agent Note](../../../.agents/notes/implemented/architecture/2026-09-03-dior-file-based-workflows-and-roles.md) for why). A home file named `bug-fix.yml` therefore replaces the shipped `bug-fix` definition entirely; a home file named anything else adds a new, home-only workflow.
+
+Loading fails loud: an unreadable file, invalid YAML, an unknown or extra key, a role reference no file supplies, or a completed graph that fails `parseGraphSpec` (an unreviewed mutation, an ambiguous rejection route) throws naming the file, at catalog construction — never silently dropped. A home-only workflow is not reachable through `/create-task`'s objective selector (AC-003 covers the six built-ins only); start it with `--workflow <name>` instead.
+
+-----
+
 <a id="selecting-a-workflow"></a>
 ## Selecting a workflow
 
@@ -96,16 +135,20 @@ The appended review depends on every contributed terminal node, so a mutation on
 | File | Role |
 |---|---|
 | [`src/types.ts`](src/types.ts) | Definition, selection, and composition types; no runtime code |
-| [`src/definitions.ts`](src/definitions.ts) | The six definitions as pure data, plus the shared profile role names |
+| [`src/definitions.ts`](src/definitions.ts) | The six built-in identities, the shared profile role names, and placeholder profiles |
+| [`src/files.ts`](src/files.ts) | Loads `workflows/*.yml` + `roles/*.md`, home-first-wins, fail-loud |
+| [`workflows/*.yml`](workflows/) | The six shipped workflow files |
+| [`roles/*.md`](roles/) | The 33 shipped role files the workflow files reference |
 | [`src/selector.ts`](src/selector.ts) | Deterministic objective classification and its recorded reason |
 | [`src/materialize.ts`](src/materialize.ts) | Definition plus selection reason to validated GraphSpec |
 | [`src/composer.ts`](src/composer.ts) | Bounded `custom` composition and its rejection rules |
 | [`src/index.ts`](src/index.ts) | The `ctx.diorWorkflowCatalog` seam and its local provider |
 | [`src/invariant.ts`](src/invariant.ts) | Package invariant companion |
+| [`tests/files.spec.ts`](tests/files.spec.ts) | Shipped-only load, home override, home-only workflows, every malformed-file rejection |
 | [`tests/definitions.spec.ts`](tests/definitions.spec.ts) | Per-definition acceptance, review and security policy, determinism |
 | [`tests/selector.spec.ts`](tests/selector.spec.ts) | Selection per workflow, priority order, ambiguity, and bounds |
 | [`tests/composer.spec.ts`](tests/composer.spec.ts) | Composition acceptance and every mandatory-node rejection path |
-| [`tests/catalog-service.spec.ts`](tests/catalog-service.spec.ts) | Real Loader composition, service answers, and disposal |
+| [`tests/catalog-service.spec.ts`](tests/catalog-service.spec.ts) | Real Loader composition, `$DSH_HOME` overrides, service answers, and disposal |
 | [`tests/invariant.spec.ts`](tests/invariant.spec.ts) | Invariant companion registration |
 
 -----
@@ -134,9 +177,11 @@ Definition text is fixed source data and identical across every run of the same 
 - **Experimental and private** — the package is excluded from official releases and carries no stability promise.
 - **Selection is keyword-based, not semantic** — an objective phrased without any rule's vocabulary falls back rather than being understood. The fallback is explicit and visible, which is the intended failure, but a richer classifier would select correctly more often.
 - **English keywords only** — the selector's rules are English words, so a non-English objective reaches the fallback. The recorded reason still states that plainly.
-- **Definitions are source, not configuration** — a deployment varies providers and models through the profile catalog, never graph shape. A new shape is a new definition and a code change.
-- **`revision` is recorded but not yet enforced** — the field exists so a durable run can name the definition version it materialized from; no consumer compares it across a redeploy yet.
-- **The composer accepts one contribution shape** — callers supply work nodes and receive the mandatory chain appended at the end. A composition needing verification interleaved mid-graph is not expressible and would need a new definition instead.
+- **A deployment varies providers and models through the profile catalog, never graph shape** — a new graph shape is a new workflow file.
+- **`revision` is fixed at 1 for every file-loaded definition** — files carry no revision of their own; no consumer compares a definition version across a redeploy yet.
+- **The composer accepts one contribution shape** — callers supply work nodes and receive the mandatory chain appended at the end. A composition needing verification interleaved mid-graph is not expressible and would need a new workflow file instead.
+- **A home-only workflow needs `--workflow <name>`** — the objective selector only ever returns one of the six built-ins; a workflow the selector cannot name is unreachable from an objective alone.
+- **No UI for browsing workflows or roles** — the Web client renders `workflowDefinitionId` as an open string already, but nothing yet lists the files a deployment has authored.
 
 <a id="dev-note"></a>
 ### Dev Note

@@ -207,7 +207,7 @@ describe('@deepseek-ai/dsh-experimental-command-dior-agent registration', () => 
     expect(test.ctx.commands.list(test.agent)).toEqual([{
       name: 'create-task',
       description: 'Create a Dior-agent task',
-      input: { hint: '<objective> [--repository <path>] --target-branch <branch>' },
+      input: { hint: '<objective> [--repository <path>] --target-branch <branch> [--workflow <name>]' },
     }])
     expect(test.ctx.commands.find(test.agent, 'create-task')).toMatchObject({ recordInput: false })
     expect(test.ctx.commands.find(test.agent, 'dev')).toBeUndefined()
@@ -233,6 +233,25 @@ describe('/create-task human command', () => {
     expect(eventTypes(test)).toEqual(['command/run', 'team/task', 'dior/run', 'command/done'])
     expect(eventTypes(test).some(type => /(?:^|\/)(?:turn|step|request)(?:\/|$)/u.test(type))).toBe(false)
     expect(execution.commandId).toBe(runEvent?.type === 'command/run' ? runEvent.data.commandId : undefined)
+  })
+
+  it('selects the named workflow with --workflow, skipping the objective selector', async () => {
+    const test = await harness()
+    const execution = await run(test, '/create-task investigate the login flow --target-branch fix/login --workflow bug-fix')
+    expect(execution.result.kind).toBe('success')
+    if (execution.result.kind !== 'success') throw new Error('expected a successful create-task result')
+    expect(execution.result.text).toContain('workflow: bug-fix')
+    expect(execution.result.text).toContain('reason: selected bug-fix: chosen explicitly by --workflow')
+    expect((test.dior.lastRequest?.graphSpec as GraphSpec | undefined)?.workflowDefinitionId).toBe('bug-fix')
+  })
+
+  it('refuses an unknown --workflow name without calling the service', async () => {
+    const test = await harness()
+    const result = await run(test, '/create-task fix it --target-branch fix/x --workflow nope')
+    expect(result.result.kind).toBe('error')
+    if (result.result.kind !== 'error') throw new Error('expected a refusal')
+    expect(result.result.text).toContain('does not know workflow "nope"')
+    expect(eventTypes(test)).toEqual(['command/run', 'command/done'])
   })
 
   it('defaults repository to the session cwd and accepts an explicit --repository override', async () => {
@@ -292,7 +311,7 @@ describe('/create-task human command', () => {
     const empty = await run(test, '/create-task \t\n ')
     expect(empty.result).toEqual({
       kind: 'error',
-      text: 'Usage: /create-task <objective> [--repository <path>] --target-branch <branch>',
+      text: 'Usage: /create-task <objective> [--repository <path>] --target-branch <branch> [--workflow <name>]',
     })
     expect(eventTypes(test).filter(type => type === 'team/task')).toHaveLength(0)
   })

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { MAX_TITLE_LENGTH } from '@deepseek-ai/dsh-experimental-dior-contracts'
 import { WORKFLOW_IDS } from '../src/definitions.ts'
+import { shippedWorkflowDefinitions } from './shipped-definitions.ts'
 import { materializeWorkflow } from '../src/materialize.ts'
 import {
   DiorObjectiveError,
@@ -9,16 +10,18 @@ import {
   selectWorkflow,
   selectableWorkflows,
 } from '../src/selector.ts'
-import type { DiorWorkflowId } from '../src/types.ts'
+import { DiorWorkflowId } from '../src/types.ts'
 
 const CASES: readonly (readonly [DiorWorkflowId, string])[] = [
-  ['bug-fix', 'The parser crashes on an empty file; fix the defect.'],
-  ['new-feature', 'Add a command that exports the session log.'],
-  ['behavior-change', 'Change the retry limit from three attempts to five.'],
-  ['refactor', 'Refactor the controller into smaller modules without changing behavior.'],
-  ['research', 'Investigate how the session log is compacted today.'],
-  ['mvp', 'Build an MVP of the artifact browser from scratch.'],
+  [DiorWorkflowId('bug-fix'), 'The parser crashes on an empty file; fix the defect.'],
+  [DiorWorkflowId('new-feature'), 'Add a command that exports the session log.'],
+  [DiorWorkflowId('behavior-change'), 'Change the retry limit from three attempts to five.'],
+  [DiorWorkflowId('refactor'), 'Refactor the controller into smaller modules without changing behavior.'],
+  [DiorWorkflowId('research'), 'Investigate how the session log is compacted today.'],
+  [DiorWorkflowId('mvp'), 'Build an MVP of the artifact browser from scratch.'],
 ]
+
+const definitions = shippedWorkflowDefinitions()
 
 describe('deterministic selection', () => {
   it.each(CASES)('selects %s for its characteristic objective', (expected, objective) => {
@@ -91,10 +94,14 @@ describe('deterministic selection', () => {
   it('produces a reason every workflow accepts as its GraphSpec selectionReason', () => {
     for (const [id, objective] of CASES) {
       const selection = selectWorkflow(objective)
-      expect(materializeWorkflow(id, selection.reason).selectionReason).toBe(selection.reason)
+      const definition = definitions.get(id)
+      if (definition === undefined) throw new Error(`no shipped definition for "${id}"`)
+      expect(materializeWorkflow(definition, selection.reason).selectionReason).toBe(selection.reason)
     }
     const fallback = selectWorkflow('Tuesday')
-    expect(materializeWorkflow(fallback.id, fallback.reason).selectionReason).toBe(fallback.reason)
+    const fallbackDefinition = definitions.get(fallback.id)
+    if (fallbackDefinition === undefined) throw new Error(`no shipped definition for "${fallback.id}"`)
+    expect(materializeWorkflow(fallbackDefinition, fallback.reason).selectionReason).toBe(fallback.reason)
   })
 
   it('only ever returns a catalog identity', () => {

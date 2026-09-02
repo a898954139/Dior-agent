@@ -1,0 +1,27 @@
+summary: Plan new behavior, audit the plan before writing code, build it, and review the result.
+nodes:
+  - id: plan
+    role: plan-feature
+    dependsOn: []
+  - id: plan-audit
+    role: audit-plan
+    dependsOn:
+      - plan
+  - id: build
+    role: build-feature
+    dependsOn:
+      - plan-audit
+    mutating: true
+  - id: build-review
+    role: review-implementation
+    dependsOn:
+      - build
+  - id: security-review
+    role: security-review
+    dependsOn:
+      - build-review
+    conditional: true
+  - id: host-verify
+    role: host-verify
+    dependsOn:
+      - build-review

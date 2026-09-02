@@ -11,7 +11,8 @@
  */
 
 import { WORKFLOW_IDS } from './definitions.ts'
-import type { DiorWorkflowId, DiorWorkflowSelection } from './types.ts'
+import { DiorWorkflowId } from './types.ts'
+import type { DiorWorkflowSelection } from './types.ts'
 
 /** Longest objective the selector reads; longer input is rejected, never truncated. */
 export const MAX_OBJECTIVE_LENGTH = 4_096
@@ -22,7 +23,7 @@ export const MAX_OBJECTIVE_LENGTH = 4_096
  * unclassified objective gets the most scrutiny before code is written, not
  * the least.
  */
-export const FALLBACK_WORKFLOW_ID: DiorWorkflowId = 'new-feature'
+export const FALLBACK_WORKFLOW_ID: DiorWorkflowId = DiorWorkflowId('new-feature')
 
 /**
  * One classification rule. Rules are evaluated in array order and the first
@@ -49,32 +50,32 @@ interface ClassificationRule {
  */
 const RULES: readonly ClassificationRule[] = [
   {
-    id: 'research',
+    id: DiorWorkflowId('research'),
     keywords: ['research', 'investigate', 'investigation', 'explain', 'understand', 'compare', 'evaluate', 'why', 'how', 'audit', 'analyze', 'analyse', 'survey'],
     evidence: 'asks a question about existing code rather than for a change',
   },
   {
-    id: 'refactor',
+    id: DiorWorkflowId('refactor'),
     keywords: ['refactor', 'restructure', 'reorganize', 'reorganise', 'rename', 'extract', 'simplify', 'tidy', 'cleanup', 'deduplicate'],
     evidence: 'asks to restructure code without changing behavior',
   },
   {
-    id: 'bug-fix',
+    id: DiorWorkflowId('bug-fix'),
     keywords: ['bug', 'defect', 'fix', 'broken', 'crash', 'regression', 'fails', 'failing', 'error', 'incorrect', 'wrong', 'repair'],
     evidence: 'reports a defect to reproduce and repair',
   },
   {
-    id: 'mvp',
+    id: DiorWorkflowId('mvp'),
     keywords: ['mvp', 'prototype', 'from scratch', 'greenfield', 'minimum viable', 'proof of concept', 'bootstrap', 'scaffold'],
     evidence: 'asks for a new minimum product built from nothing',
   },
   {
-    id: 'behavior-change',
+    id: DiorWorkflowId('behavior-change'),
     keywords: ['change', 'modify', 'update', 'adjust', 'replace', 'migrate', 'convert', 'switch'],
     evidence: 'asks to alter behavior that already exists',
   },
   {
-    id: 'new-feature',
+    id: DiorWorkflowId('new-feature'),
     keywords: ['add', 'new', 'feature', 'implement', 'build', 'create', 'support', 'introduce'],
     evidence: 'asks for behavior that does not exist yet',
   },

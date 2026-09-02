@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -58,7 +58,7 @@ describe('workflow catalog through a real Loader composition', () => {
 })
 
 describe('local catalog provider', () => {
-  async function catalog(): Promise<Catalog.LocalWorkflowCatalog> {
+  async function catalog(): Promise<Catalog.WorkflowCatalog> {
     context = new Context()
     await context.plugin(Catalog.LocalWorkflowCatalog)
     return context.diorWorkflowCatalog
@@ -67,7 +67,7 @@ describe('local catalog provider', () => {
   it('answers list, definition, select, materialize, and compose from package data', async () => {
     const service = await catalog()
     expect([...service.list()]).toEqual([...WORKFLOW_IDS])
-    expect(service.definition('refactor').id).toBe('refactor')
+    expect(service.definition(Catalog.DiorWorkflowId('refactor')).id).toBe('refactor')
 
     const selection = service.select('Fix the crash in the parser')
     expect(selection.id).toBe('bug-fix')
@@ -77,7 +77,7 @@ describe('local catalog provider', () => {
     expect(spec.selectionReason).toBe(selection.reason)
 
     const composed = service.compose({
-      profiles: service.definition('bug-fix').profiles,
+      profiles: service.definition(Catalog.DiorWorkflowId('bug-fix')).profiles,
       nodes: [{
         id: 'work',
         kind: 'execute',
@@ -94,10 +94,62 @@ describe('local catalog provider', () => {
 
   it('serves concurrent callers from the same instance without holding run state', async () => {
     const service = await catalog()
-    const first = service.materialize('mvp', 'run one')
-    const second = service.materialize('mvp', 'run two')
+    const first = service.materialize(Catalog.DiorWorkflowId('mvp'), 'run one')
+    const second = service.materialize(Catalog.DiorWorkflowId('mvp'), 'run two')
     expect(first.selectionReason).toBe('run one')
     expect(second.selectionReason).toBe('run two')
     expect(JSON.stringify(first.nodes)).toBe(JSON.stringify(second.nodes))
+  })
+
+  it('throws on an unknown workflow identity', async () => {
+    const service = await catalog()
+    expect(() => service.definition(Catalog.DiorWorkflowId('not-a-real-workflow'))).toThrow(/unknown Dior workflow/u)
+  })
+})
+
+describe('$DSH_HOME overrides and home-only workflows', () => {
+  let home: string | undefined
+  let previousDshHome: string | undefined
+
+  afterEach(async () => {
+    if (previousDshHome === undefined) delete process.env['DSH_HOME']
+    else process.env['DSH_HOME'] = previousDshHome
+    previousDshHome = undefined
+    if (home !== undefined) await rm(home, { recursive: true, force: true })
+    home = undefined
+  })
+
+  it('lists a home-only workflow after the six built-ins and materializes an overridden one', async () => {
+    home = await mkdtemp(join(tmpdir(), 'dsh-dior-workflow-catalog-home-'))
+    const workflows = join(home, 'dior', 'workflows')
+    const roles = join(home, 'dior', 'roles')
+    await mkdir(workflows, { recursive: true })
+    await mkdir(roles, { recursive: true })
+    await writeFile(join(roles, 'plan.md'), '---\nkind: plan\nprofile: reasoning\ntitle: t\n---\nbody\n')
+    await writeFile(join(workflows, 'zzz-custom.yml'), 'summary: custom home workflow\nnodes:\n  - id: a\n    role: plan\n    dependsOn: []\n')
+    await writeFile(join(roles, 'security-review.md'), '---\nkind: security_review\nprofile: critique\ntitle: Overridden\n---\nOverridden home instructions.\n')
+    await writeFile(join(workflows, 'bug-fix.yml'), [
+      'summary: overridden bug-fix',
+      'nodes:',
+      '  - id: a',
+      '    role: security-review',
+      '    dependsOn: []',
+      '',
+    ].join('\n'))
+
+    previousDshHome = process.env['DSH_HOME']
+    process.env['DSH_HOME'] = home
+
+    const context = new Context()
+    try {
+      await context.plugin(Catalog.LocalWorkflowCatalog)
+      const service = context.diorWorkflowCatalog
+      expect([...service.list()].slice(0, WORKFLOW_IDS.length)).toEqual([...WORKFLOW_IDS])
+      expect([...service.list()]).toContain('zzz-custom')
+      expect(service.definition(Catalog.DiorWorkflowId('zzz-custom')).summary).toBe('custom home workflow')
+      expect(service.definition(Catalog.DiorWorkflowId('bug-fix')).summary).toBe('overridden bug-fix')
+    } finally {
+      await context.fiber.dispose()
+    }
   })
 })

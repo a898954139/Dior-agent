@@ -4,16 +4,25 @@
  * that produces a `custom` definition (AC-002, AC-003).
  */
 
+import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { GraphSpec, GraphSpecNode, PhaseProfile } from '@deepseek-ai/dsh-experimental-dior-contracts/types'
 
-/** Closed union of the six catalog-owned workflow identities. */
-export type DiorWorkflowId =
-  | 'bug-fix'
-  | 'new-feature'
-  | 'behavior-change'
-  | 'refactor'
-  | 'research'
-  | 'mvp'
+/**
+ * Identity of one catalog workflow: the six built-in ids, or any workflow
+ * file's stem loaded from `$DSH_HOME/dior/workflows` or the package's own
+ * shipped `workflows/` directory. Widened from a closed six-member union
+ * because a home-authored workflow file can name anything a file stem allows.
+ */
+export type DiorWorkflowId = Branded<'DiorWorkflowId'>
+
+/**
+ * Brand a workflow identity already known to be a loaded definition's id.
+ * @param id - a catalog workflow identity, either built-in or file-loaded.
+ * @returns the same string with the workflow-id brand.
+ */
+export function DiorWorkflowId(id: string): DiorWorkflowId {
+  return id as DiorWorkflowId
+}
 
 /**
  * One versioned catalog entry. `nodes` and `profiles` are the pure data a

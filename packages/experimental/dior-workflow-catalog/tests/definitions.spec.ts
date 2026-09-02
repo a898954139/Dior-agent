@@ -1,9 +1,25 @@
 import { describe, expect, it } from 'vitest'
 import { REVIEW_NODE_KINDS } from '@deepseek-ai/dsh-experimental-dior-contracts'
 import type { GraphSpec, GraphSpecNode } from '@deepseek-ai/dsh-experimental-dior-contracts/types'
-import { CUSTOM_WORKFLOW_ID, definitionFor, PROFILE_IDS, WORKFLOW_IDS } from '../src/definitions.ts'
+import { CUSTOM_WORKFLOW_ID, PROFILE_IDS, WORKFLOW_IDS } from '../src/definitions.ts'
+import { shippedWorkflowDefinitions } from './shipped-definitions.ts'
 import { materializeWorkflow } from '../src/materialize.ts'
-import type { DiorWorkflowId } from '../src/types.ts'
+import { DiorWorkflowId } from '../src/types.ts'
+import type { DiorWorkflowDefinition } from '../src/types.ts'
+
+const definitions = shippedWorkflowDefinitions()
+
+/** Look up one shipped built-in definition, failing the test if it is missing. */
+function definitionFor(id: DiorWorkflowId): DiorWorkflowDefinition {
+  const found = definitions.get(id)
+  if (found === undefined) throw new Error(`no shipped definition for "${id}"`)
+  return found
+}
+
+/** Materialize one shipped built-in workflow by id. */
+function materialize(id: DiorWorkflowId, reason: string): GraphSpec {
+  return materializeWorkflow(definitionFor(id), reason)
+}
 
 /** Node ids reachable forward from one node, excluding the node itself. */
 function descendants(spec: GraphSpec, from: string): ReadonlySet<string> {
@@ -29,7 +45,7 @@ function nodeById(spec: GraphSpec, id: string): GraphSpecNode {
   return found
 }
 
-const MUTATING_WORKFLOWS: readonly DiorWorkflowId[] = ['bug-fix', 'new-feature', 'behavior-change', 'refactor', 'mvp']
+const MUTATING_WORKFLOWS: readonly DiorWorkflowId[] = WORKFLOW_IDS.filter(id => id !== 'research')
 
 describe('catalog definitions', () => {
   it('exposes exactly the six specified workflow identities', () => {
@@ -39,7 +55,7 @@ describe('catalog definitions', () => {
   })
 
   it.each(WORKFLOW_IDS)('materializes %s into a spec that passes every contract validator', (id) => {
-    const spec = materializeWorkflow(id, `selected ${id}: acceptance test`)
+    const spec = materialize(id, `selected ${id}: acceptance test`)
     expect(spec.version).toBe(1)
     expect(spec.workflowDefinitionId).toBe(id)
     expect(spec.nodes.length).toBeGreaterThan(0)
@@ -64,7 +80,7 @@ describe('catalog definitions', () => {
   })
 
   it.each(MUTATING_WORKFLOWS)('%s reviews every mutating node with an unconditional review-kind descendant', (id) => {
-    const spec = materializeWorkflow(id, 'acceptance test')
+    const spec = materialize(id, 'acceptance test')
     const mutating = spec.nodes.filter(node => node.mutating)
     expect(mutating.length).toBeGreaterThan(0)
     for (const node of mutating) {
@@ -76,7 +92,7 @@ describe('catalog definitions', () => {
   })
 
   it.each(MUTATING_WORKFLOWS)('%s ships a conditional security review and an unconditional host verification', (id) => {
-    const spec = materializeWorkflow(id, 'acceptance test')
+    const spec = materialize(id, 'acceptance test')
     const security = spec.nodes.filter(node => node.kind === 'security_review')
     expect(security).toHaveLength(1)
     expect(security[0]!.conditional).toBe(true)
@@ -90,41 +106,41 @@ describe('catalog definitions', () => {
   })
 
   it('gives research no mutating node, no review chain, and no security trigger surface', () => {
-    const spec = materializeWorkflow('research', 'acceptance test')
+    const spec = materialize(DiorWorkflowId('research'), 'acceptance test')
     expect(spec.nodes.some(node => node.mutating)).toBe(false)
     expect(spec.nodes.some(node => REVIEW_NODE_KINDS.includes(node.kind))).toBe(false)
     expect(spec.nodes.some(node => node.kind === 'execute')).toBe(false)
   })
 
   it('reproduces before repairing in bug-fix, reviewing each mutation separately', () => {
-    const spec = materializeWorkflow('bug-fix', 'acceptance test')
+    const spec = materialize(DiorWorkflowId('bug-fix'), 'acceptance test')
     expect(nodeById(spec, 'reproduce').mutating).toBe(true)
     expect(nodeById(spec, 'repair').dependsOn).toEqual(['reproduction-review'])
     expect(descendants(spec, 'reproduce').has('repair')).toBe(true)
   })
 
   it('fans mvp out into two parallel build branches that rejoin at integration', () => {
-    const spec = materializeWorkflow('mvp', 'acceptance test')
+    const spec = materialize(DiorWorkflowId('mvp'), 'acceptance test')
     expect(nodeById(spec, 'build-core').dependsOn).toEqual(['scope-audit'])
     expect(nodeById(spec, 'build-surface').dependsOn).toEqual(['scope-audit'])
     expect([...nodeById(spec, 'integrate').dependsOn].sort()).toEqual(['core-review', 'surface-review'])
   })
 
   it('pins behavior before restructuring in refactor', () => {
-    const spec = materializeWorkflow('refactor', 'acceptance test')
+    const spec = materialize(DiorWorkflowId('refactor'), 'acceptance test')
     expect(nodeById(spec, 'pin-behavior').mutating).toBe(true)
     expect(nodeById(spec, 'restructure').dependsOn).toEqual(['pin-review'])
   })
 
   it('records the current behavior read-only before changing it in behavior-change', () => {
-    const spec = materializeWorkflow('behavior-change', 'acceptance test')
+    const spec = materialize(DiorWorkflowId('behavior-change'), 'acceptance test')
     expect(nodeById(spec, 'capture-current').kind).toBe('research')
     expect(nodeById(spec, 'capture-current').mutating).toBe(false)
     expect(nodeById(spec, 'apply-change').mutating).toBe(true)
   })
 
   it('audits the plan before any mutation in new-feature', () => {
-    const spec = materializeWorkflow('new-feature', 'acceptance test')
+    const spec = materialize(DiorWorkflowId('new-feature'), 'acceptance test')
     expect(nodeById(spec, 'plan-audit').kind).toBe('audit')
     expect(nodeById(spec, 'build').dependsOn).toEqual(['plan-audit'])
   })
@@ -139,21 +155,21 @@ describe('catalog definitions', () => {
 
 describe('materialization determinism', () => {
   it.each(WORKFLOW_IDS)('serializes %s identically across repeated calls', (id) => {
-    const first = materializeWorkflow(id, 'stable reason')
-    const second = materializeWorkflow(id, 'stable reason')
+    const first = materialize(id, 'stable reason')
+    const second = materialize(id, 'stable reason')
     expect(JSON.stringify(second)).toBe(JSON.stringify(first))
   })
 
   it('detaches each materialized spec from the definition it came from', () => {
-    const definition = definitionFor('bug-fix')
-    const spec = materializeWorkflow('bug-fix', 'detachment test')
+    const definition = definitionFor(DiorWorkflowId('bug-fix'))
+    const spec = materialize(DiorWorkflowId('bug-fix'), 'detachment test')
     expect(spec.nodes).not.toBe(definition.nodes)
     expect(spec.nodes[0]!.dependsOn).not.toBe(definition.nodes[0]!.dependsOn)
     expect(spec.profiles).not.toBe(definition.profiles)
   })
 
   it('records the caller-supplied selection reason verbatim', () => {
-    const spec = materializeWorkflow('research', 'selected research: objective asks a question ("investigate")')
+    const spec = materialize(DiorWorkflowId('research'), 'selected research: objective asks a question ("investigate")')
     expect(spec.selectionReason).toBe('selected research: objective asks a question ("investigate")')
   })
 
@@ -164,13 +180,13 @@ describe('materialization determinism', () => {
       [PROFILE_IDS.implementation]: { provider: 'deepseek' as const, model: 'fixture-implementation', reasoningEffort: 'low' },
       [PROFILE_IDS.host]: { provider: 'deepseek' as const, model: 'fixture-host', reasoningEffort: 'none' },
     }
-    const spec = materializeWorkflow('new-feature', 'substitution test', substituted)
+    const spec = materializeWorkflow(definitionFor(DiorWorkflowId('new-feature')), 'substitution test', substituted)
     expect(spec.profiles[PROFILE_IDS.critique]!.model).toBe('fixture-critique')
-    expect(spec.nodes.map(node => node.id)).toEqual(definitionFor('new-feature').nodes.map(node => node.id))
+    expect(spec.nodes.map(node => node.id)).toEqual(definitionFor(DiorWorkflowId('new-feature')).nodes.map(node => node.id))
   })
 
   it('rejects a substituted catalog that omits a role a node names', () => {
-    expect(() => materializeWorkflow('new-feature', 'incomplete catalog', {
+    expect(() => materializeWorkflow(definitionFor(DiorWorkflowId('new-feature')), 'incomplete catalog', {
       [PROFILE_IDS.reasoning]: { provider: 'deepseek', model: 'fixture', reasoningEffort: 'high' },
     })).toThrow(/unknown profile/u)
   })
