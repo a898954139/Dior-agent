@@ -389,13 +389,27 @@ export class Session implements SessionFace {
    * Execute one slash-command line against this session's agent — pure
    * admission semantics (the host executor durably logs the lifecycle;
    * outcomes render as flow nodes, never as a response echo).
+   *
+   * `rejection` carries a matched command's own refusal text so a caller with
+   * no flow to render — the hero composer before its first turn — can still
+   * say why the line did nothing. It stays undefined for a command that
+   * succeeded, whose outcome the flow owns.
    * @param line - the full command line, leading slash included.
    * @returns the admission result, or the error branch on transport failure.
    */
-  async command(line: string): Promise<RemoteResult<{ matched: boolean }>> {
+  async command(line: string): Promise<RemoteResult<{ matched: boolean; rejection?: string }>> {
     const result = await this.remote.commands.execute(this.sessionId, line, [])
     if (!result.ok) return result
-    return { ok: true, value: { matched: result.value !== undefined } }
+    if (result.value === undefined) return { ok: true, value: { matched: false } }
+    // The Remote face types the execution as a bare object, so its CommandResult
+    // is read defensively here rather than re-declared across the wire.
+    const outcome: unknown = (result.value as Record<string, unknown>)['result']
+    const rejection = typeof outcome === 'object' && outcome !== null
+      && (outcome as { kind?: unknown }).kind === 'error'
+      && typeof (outcome as { text?: unknown }).text === 'string'
+      ? (outcome as { text: string }).text
+      : undefined
+    return { ok: true, value: { matched: true, ...rejection === undefined ? {} : { rejection } } }
   }
 
   /** First open: pull the tail page (idempotent — in-flight/already-open returns the existing promise). */

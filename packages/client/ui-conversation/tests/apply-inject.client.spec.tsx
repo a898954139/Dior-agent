@@ -27,6 +27,7 @@ function sessionFakeFor() {
     loadOlder: vi.fn<ISession['loadOlder']>(() => Promise.resolve()),
     prompt: vi.fn<ISession['prompt']>(() => Promise.resolve({ ok: true, value: { accepted: true } })),
     cancel: vi.fn<ISession['cancel']>(() => Promise.resolve({ ok: true, value: { accepted: true } })),
+    command: vi.fn<ISession['command']>(() => Promise.resolve({ ok: true, value: { matched: true } })),
   } satisfies SessionBehaviorOverrides
 }
 
@@ -154,6 +155,46 @@ describe('Conversation inject API', () => {
     const stop = injectBar(ROOT).stop!
     await b.feature.dispose()
     expect(() => { stop() }).toThrow(/unavailable through the session scope/)
+    await b.runtime.dispose()
+  })
+
+  it('tells the writer why a command line went nowhere instead of consuming it silently', async () => {
+    const b = await bench()
+    const notices = () => b.composerApi(ROOT).hooks.notices.getSnapshot()
+
+    // A line no registered command claims: without a notice this reads as the
+    // composer ignoring the key, which is what made a rejected /create-task
+    // look like nothing happened at all.
+    b.sessionFake.command.mockResolvedValueOnce({ ok: true, value: { matched: false } })
+    expect(await b.composerApi(ROOT).command!('/nope')).toBe(false)
+    expect(notices()?.level).toBe('error')
+    expect(notices()?.text).toContain('/nope')
+
+    // A line that never reached the host at all.
+    b.sessionFake.command.mockResolvedValueOnce({
+      ok: false, error: { code: 'internal', message: 'transport died', details: {} },
+    })
+    const beforeTransport = notices()?.seq ?? 0
+    expect(await b.composerApi(ROOT).command!('/create-task x')).toBe(false)
+    expect(notices()?.level).toBe('error')
+    expect(notices()?.seq).toBeGreaterThan(beforeTransport)
+
+    // A matched command that refused: the hero composer has no flow to render
+    // that outcome, so the refusal has to reach the writer here or it reads as
+    // the line being ignored.
+    b.sessionFake.command.mockResolvedValueOnce({
+      ok: true,
+      value: { matched: true, rejection: 'Dior-agent already has a run for this agent.' },
+    })
+    expect(await b.composerApi(ROOT).command!('/create-task x')).toBe(false)
+    expect(notices()?.level).toBe('error')
+    expect(notices()?.text).toBe('Dior-agent already has a run for this agent.')
+
+    // A matched command that succeeded settles through its own durable
+    // outcome; the composer adds no notice of its own.
+    const beforeMatched = notices()?.seq ?? 0
+    expect(await b.composerApi(ROOT).command!('/create-task x')).toBe(true)
+    expect(notices()?.seq).toBe(beforeMatched)
     await b.runtime.dispose()
   })
 

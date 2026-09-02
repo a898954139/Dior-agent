@@ -738,3 +738,32 @@ describe('snapshot ownership', () => {
     expect(windowAfter.change).toMatchObject({ kind: 'append' })
   })
 })
+
+describe('command admission', () => {
+  it('carries a matched command refusal so a caller without a flow can state it', async () => {
+    const { api, session } = makeSession()
+
+    // No registered command claimed the line.
+    api.onCommand = () => Promise.resolve({ ok: true, value: undefined })
+    expect(await session.command('/nope')).toEqual({ ok: true, value: { matched: false } })
+
+    // A matched command that refused: the text travels so a caller with no
+    // flow node to render — the hero composer — can still say why.
+    api.onCommand = () => Promise.resolve({
+      ok: true,
+      value: { commandId: 'cmd-1', result: { kind: 'error', text: '已经有一个 run 了' } },
+    })
+    expect(await session.command('/create-task x')).toEqual({
+      ok: true,
+      value: { matched: true, rejection: '已经有一个 run 了' },
+    })
+
+    // A matched command that succeeded owns its outcome through the flow, so
+    // no rejection travels with it.
+    api.onCommand = () => Promise.resolve({
+      ok: true,
+      value: { commandId: 'cmd-2', result: { kind: 'success', text: 'ok' } },
+    })
+    expect(await session.command('/create-task x')).toEqual({ ok: true, value: { matched: true } })
+  })
+})

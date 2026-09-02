@@ -121,10 +121,13 @@ export interface ISession {
   /**
    * Execute one slash-command line against this session's agent — pure
    * admission semantics (the host executor durably logs the lifecycle).
+   *
+   * `rejection` carries a matched command's own refusal text, for a caller
+   * with no flow node to render it; it is absent when the command succeeded.
    * @param line - the full command line, leading slash included.
    * @returns the admission result, or the Remote face's error branch.
    */
-  command(line: string): Promise<RemoteResult<{ matched: boolean }>>
+  command(line: string): Promise<RemoteResult<{ matched: boolean; rejection?: string }>>
 }
 
 /**
